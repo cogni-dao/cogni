@@ -122,15 +122,13 @@ export async function POST(_request: Request, routeArgs: RouteParams) {
     }
   }
 
-  // Idempotent: already active means return without re-opening (mirror publish's already-published short).
-  if (node.status === "active") {
-    return NextResponse.json({
-      node: activationNodePayload(node),
-      alreadyActive: true,
-    });
-  }
-
-  if (node.status !== "wallet_ready" && node.status !== "payments_ready") {
+  // task.5504: an `active` row (e.g. a catalog-born node) can still lack payments in its repo-spec.
+  // The writer is idempotent (`no_changes` when the spec is already active), so it decides, not status.
+  if (
+    node.status !== "wallet_ready" &&
+    node.status !== "payments_ready" &&
+    node.status !== "active"
+  ) {
     return NextResponse.json(
       {
         error: "invalid state for payment activation",

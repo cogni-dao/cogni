@@ -85,14 +85,7 @@ async function readDeployment(
   },
   homepageUrl: string | null
 ): Promise<DeploymentModule> {
-  if (row.status !== "active") {
-    return {
-      state: "available",
-      status: deriveNodeOperationsStatus(row.status, []),
-      homepageUrl: null,
-      environments: [],
-    };
-  }
+  // task.5504: every node reads its deploy state; status no longer hides Deployments.
 
   const capability = getContainer().deployCapability;
   if (!capability) return { state: "unavailable" };

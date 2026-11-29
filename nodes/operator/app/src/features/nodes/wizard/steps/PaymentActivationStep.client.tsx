@@ -318,11 +318,9 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
   const activationPrUrl =
     activationResult?.prUrl ?? node.paymentActivation?.activationPrUrl ?? null;
   const activationPrIsMerged =
-    node.status === "active" ||
     node.paymentActivation?.repoSpecActive === true ||
     node.paymentActivation?.activationPrState === "merged";
   const activationIsReady =
-    node.status === "active" ||
     node.paymentActivation?.productionMatchesSource === true;
   const repoWriteIsDone =
     repoPhase === "DONE" ||
@@ -336,7 +334,7 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
   const canDeploySplit =
     isReady &&
     splitPhase === "IDLE" &&
-    node.status === "wallet_ready" &&
+    (node.status === "wallet_ready" || node.status === "active") &&
     !!walletAddress;
 
   const { operatorAllocation, treasuryAllocation } = calculateSplitAllocations(
@@ -781,7 +779,8 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
               </p>
             ) : null}
 
-            {node.status === "published" && !node.operatorWalletAddress ? (
+            {(node.status === "published" || node.status === "active") &&
+            !node.operatorWalletAddress ? (
               <NodeWalletCreate
                 nodeId={node.id}
                 slug={node.slug}
