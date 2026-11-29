@@ -5,7 +5,7 @@
  * Module: `@scripts/db/migrate`
  * Purpose: Shared Postgres migrator runner invoked as the per-node Deployment initContainer. Wraps drizzle-orm/postgres-js/migrator in a blocking pg_advisory_lock so concurrent initContainers serialize cleanly, then reports what it applied.
  * Scope: Per-node Postgres migrations only. Does not migrate Doltgres (separate script for poly's knowledge plane). Does not run drizzle-kit (CLI is dev-only).
- * Invariants: One physical session owns the lock and 0063 guards. SQL and ledger stay immutable. Success follows shutdown.
+ * Invariants: One physical session owns the lock and 0063 guards. SQL and ledger stay immutable. Success follows shutdown. A divergent ledger (not a prefix of the journal) is refused unless MIGRATION_DIVERGENCE=report|reset (reset: candidate-a only; see migration-divergence.mjs).
  * Side-effects: IO (Postgres connect, advisory lock, migrate, read drizzle ledger, unlock).
  * Notes: COPY'd into each runtime image at /app/nodes/<node>/app/migrate.mjs. LOCK_KEY shared safely — advisory locks are database-scoped.
  * Links: https://node-template.cognidao.org/knowledge/database-migration-contract §2 Migration Strategy, nodes/operator/app/src/shared/migrations/migration-receipt.ts (the parser twin)
@@ -22,6 +22,15 @@ import { readMigrationFiles } from "drizzle-orm/migrator";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
+import {
+  firstDivergentIndex,
+  OPEN_ALLOCATION_STATES,
+  planAllocations,
+  planDivergence,
+  planWipe,
+  resolveDivergenceMode,
+  withWipeRetries,
+} from "./migration-divergence.mjs";
 
 const NODE = process.env.NODE_NAME?.trim() || "unknown";
 
@@ -44,6 +53,13 @@ if (!migrationsFolder) {
  * sides. A v2 payload gets a NEW marker rather than a changed shape.
  */
 const RECEIPT_MARKER = "COGNI_MIGRATION_RECEIPT_V1";
+
+/**
+ * Reset marker. TWIN of `MIGRATION_RESET_MARKER` in migration-receipt.ts (same standalone-copy rule).
+ * Printed once, right after the wipe commits, so a reset is evidenced even if the migrate that
+ * follows fails. Carries no secrets: node, reason, an index, and allocation keys / provider handles.
+ */
+const RESET_MARKER = "COGNI_MIGRATION_RESET_V1";
 
 // Fixed protection for exercised destructive history, not a schema verifier.
 // The two variants differ only in comments. Never normalize an applied hash.
@@ -238,6 +254,146 @@ async function reportReceipt(sqlClient, folder) {
   }
 }
 
+/**
+ * story.5036: a ledger that is not a prefix of this image's journal is DIVERGENT (another build's
+ * migration is applied here). `refuse` (default) keeps today's behavior and runs no new check;
+ * `report` logs and continues; `reset` (candidate-a only) wipes this node's objects and re-migrates.
+ */
+const DIVERGENCE_MODE = resolveDivergenceMode(
+  process.env.MIGRATION_DIVERGENCE,
+  process.env.DEPLOY_ENVIRONMENT?.trim()
+);
+
+async function readLedger(client) {
+  const relation = await client`
+    SELECT c.relkind FROM pg_catalog.pg_class c
+    WHERE c.oid = pg_catalog.to_regclass('drizzle.__drizzle_migrations')`;
+  if (relation.length === 0) return [];
+  if (relation[0].relkind !== "r") refuse("migration_ledger_not_table");
+  const rows = await client`
+    SELECT hash, created_at FROM drizzle.__drizzle_migrations
+    ORDER BY created_at ASC, id ASC`;
+  return rows.map((row) => ({
+    hash: String(row.hash),
+    when: Number(row.created_at),
+  }));
+}
+
+async function detectDivergence(client, folder) {
+  const journal = readMigrationFiles({ migrationsFolder: folder }).map((m) => ({
+    hash: m.hash,
+    when: m.folderMillis,
+  }));
+  return firstDivergentIndex(
+    await readLedger(client),
+    journal,
+    new Map([[AUTHORITY_WHEN, AUTHORITY_HASHES]])
+  );
+}
+
+/** Open paid-lease receipts. Fail closed: a table that exists but cannot be read refuses the reset. */
+async function readOpenAllocations(client) {
+  const [present] = await client`
+    SELECT pg_catalog.to_regclass('public.akash_tx_allocations') IS NOT NULL AS present`;
+  if (!present?.present) return [];
+  return await client`
+    SELECT cogni_key AS "cogniKey", external_name AS "externalName"
+    FROM public.akash_tx_allocations
+    WHERE state IN ${client(OPEN_ALLOCATION_STATES)}
+    ORDER BY created_at ASC, cogni_key ASC`;
+}
+
+/** Catalog enumeration of schemas public + drizzle: every object plus its owner. */
+async function readWipeObjects(tx) {
+  return await tx`
+    SELECT n.nspname AS schema,
+      CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'matview'
+        WHEN 'f' THEN 'foreign_table' WHEN 'S' THEN 'sequence' ELSE 'table' END AS kind,
+      c.relname AS name, '' AS args,
+      pg_catalog.pg_get_userbyid(c.relowner) AS owner,
+      (c.relispartition OR EXISTS (
+        SELECT 1 FROM pg_catalog.pg_depend d
+        WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid
+          AND d.deptype IN ('a', 'i'))) AS dependent
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname IN ('public', 'drizzle') AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_depend d
+        WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+    UNION ALL
+    SELECT n.nspname,
+      CASE p.prokind WHEN 'p' THEN 'procedure' WHEN 'a' THEN 'aggregate' ELSE 'function' END,
+      p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid),
+      pg_catalog.pg_get_userbyid(p.proowner), false
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname IN ('public', 'drizzle')
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_depend d
+        WHERE d.classid = 'pg_catalog.pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+    UNION ALL
+    SELECT n.nspname, CASE t.typtype WHEN 'd' THEN 'domain' ELSE 'type' END,
+      t.typname, '', pg_catalog.pg_get_userbyid(t.typowner), false
+    FROM pg_catalog.pg_type t
+    JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+    WHERE n.nspname IN ('public', 'drizzle')
+      AND (t.typtype IN ('e', 'd', 'r') OR (t.typtype = 'c' AND EXISTS (
+        SELECT 1 FROM pg_catalog.pg_class k WHERE k.oid = t.typrelid AND k.relkind = 'c')))
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_depend d
+        WHERE d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
+    UNION ALL
+    SELECT 'drizzle', 'schema', 'drizzle', '', pg_catalog.pg_get_userbyid(nspowner), false
+    FROM pg_catalog.pg_namespace WHERE nspname = 'drizzle'`;
+}
+
+/**
+ * T1. One transaction under the advisory lock: lock_timeout 30s, at most 3 tries. Drops each
+ * app-owned object by name (never DROP OWNED BY: that would erase grants and default privileges)
+ * and schema drizzle; schema public stays. A foreign owner refuses before any DROP runs.
+ */
+async function wipeOwnedObjects(client, wipe) {
+  await withWipeRetries(
+    () =>
+      client.begin(async (tx) => {
+        await tx`SELECT pg_catalog.set_config('lock_timeout', ${wipe.lockTimeout}, true)`;
+        const [{ role }] = await tx`SELECT current_user AS role`;
+        for (const statement of planWipe(await readWipeObjects(tx), role))
+          await tx.unsafe(statement);
+      }),
+    { maxTries: wipe.maxTries }
+  );
+}
+
+/** Returns true when the database was reset (the normal migrate then runs on an empty one). */
+async function followBuild(client, folder) {
+  if (DIVERGENCE_MODE === "refuse") return false;
+  const index = await detectDivergence(client, folder);
+  const plan = planDivergence({ mode: DIVERGENCE_MODE, index });
+  if (plan.action === "none") return false;
+  if (plan.action === "report") {
+    console.log(
+      `WARN(${NODE}): migration_divergence_reported firstDivergentIndex=${plan.firstDivergentIndex}`
+    );
+    return false;
+  }
+  const abandoned = planAllocations(
+    await readOpenAllocations(client),
+    process.env.MIGRATION_RESET_ABANDON_ALLOCATIONS
+  );
+  await wipeOwnedObjects(client, plan.wipe);
+  console.log(
+    `${RESET_MARKER} ${JSON.stringify({
+      node: NODE,
+      reason: "divergent",
+      firstDivergentIndex: plan.firstDivergentIndex,
+      abandonedAllocations: abandoned,
+    })}`
+  );
+  return true;
+}
+
 // Postgres advisory lock — single-writer guard so concurrent initContainers
 // (replicas > 1, HPA scale-out, rolling-update overlap) don't race the same
 // migration. Blocking acquire: peer waits, then drizzle's journal makes the
@@ -269,6 +425,8 @@ try {
   await sql`SELECT pg_catalog.pg_advisory_lock(${LOCK_KEY})`;
   locked = true;
   try {
+    // Divergence is judged first: the authority preflight refuses an unknown tip.
+    await followBuild(sql, migrationsFolder);
     const before = artifact ? await authorityPreflight(sql, artifact) : null;
     // Actual-runner CI pauses here with the native inspector, never a prod flag.
     await migrate(drizzle(sql), { migrationsFolder });

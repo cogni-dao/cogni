@@ -166,6 +166,8 @@ USER nextjs
 # invoke `node migrate.mjs` directly. task.0370 step 1.
 COPY --from=builder --chown=nextjs:nodejs /app/nodes/operator/app/src/adapters/server/db/migrations /app/nodes/operator/app/migrations
 COPY --from=builder --chown=nextjs:nodejs /app/scripts/db/migrate.mjs /app/nodes/operator/app/migrate.mjs
+# Pure divergence/reset decisions, sibling-imported by migrate.mjs (story.5036).
+COPY --from=builder --chown=nextjs:nodejs /app/scripts/db/migration-divergence.mjs /app/nodes/operator/app/migration-divergence.mjs
 # Doltgres migrate runner — task.0423: applies @cogni/operator-doltgres-schema
 # migrations against `knowledge_operator`, then stamps a dolt_commit so DDL
 # lands in dolt_log.

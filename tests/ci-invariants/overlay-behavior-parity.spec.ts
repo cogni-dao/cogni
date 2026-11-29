@@ -346,6 +346,16 @@ const BEHAVIOR_EXCEPTIONS: Record<string, Rule[]> = {
       pattern:
         /^patch\[ConfigMap\/node-app-config\] add \/data\/NODE_ADMIN_SYNC_WRITE$/,
     },
+    {
+      why:
+        "CANDIDATE DATABASE FOLLOWS THE FLIGHTED BUILD (story.5036): candidate-a is a one-slot lane, so a " +
+        "build whose journal lacks another PR's applied migration resets its own database instead of " +
+        "crash-looping (bug.5650). Production keeps the default `refuse`: a divergent production " +
+        "database must stop the rollout. tests/ci-invariants/migration-divergence-binding.spec.ts pins " +
+        "that only this overlay sets the two bindings.",
+      pattern:
+        /^patch\[Deployment\/node-app\] add \/spec\/template\/spec\/initContainers\/0\/env\/[12]\.(name|value)$/,
+    },
   ],
   "scheduler-worker": [
     {

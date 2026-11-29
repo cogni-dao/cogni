@@ -29,6 +29,13 @@
  */
 export const MIGRATION_RECEIPT_MARKER = "COGNI_MIGRATION_RECEIPT_V1";
 
+/**
+ * Line prefix the migrator prints once when a candidate-a database was reset because its ledger was
+ * not a prefix of the flighted build's journal (story.5036). TWIN of `RESET_MARKER` in
+ * `scripts/db/migrate.mjs`. Never carries a secret.
+ */
+export const MIGRATION_RESET_MARKER = "COGNI_MIGRATION_RESET_V1";
+
 import type { AppliedMigration } from "@/types/migration-receipt";
 
 export type { AppliedMigration };
@@ -133,4 +140,56 @@ export function hasMissingMigrations(
   drift: MigrationDrift | null | undefined
 ): boolean {
   return (drift?.missing.length ?? 0) > 0;
+}
+
+/** What a reset line says: which node, why, where the ledger diverged, which paid allocations were abandoned. */
+export interface MigrationReset {
+  readonly node: string;
+  readonly reason: "divergent";
+  readonly firstDivergentIndex: number;
+  readonly abandonedAllocations: readonly {
+    readonly cogniKey: string;
+    readonly externalName: string | null;
+  }[];
+}
+
+/** Extract the LAST reset line from a migrator's stdout, or null. A malformed line is ABSENT. */
+export function parseMigrationReset(stdout: string): MigrationReset | null {
+  let found: MigrationReset | null = null;
+  for (const line of stdout.split("\n")) {
+    const at = line.indexOf(MIGRATION_RESET_MARKER);
+    if (at < 0) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(
+        line.slice(at + MIGRATION_RESET_MARKER.length).trim()
+      );
+    } catch {
+      continue;
+    }
+    if (typeof parsed !== "object" || parsed === null) continue;
+    const body = parsed as Record<string, unknown>;
+    if (
+      body.reason !== "divergent" ||
+      typeof body.firstDivergentIndex !== "number" ||
+      !Array.isArray(body.abandonedAllocations)
+    )
+      continue;
+    const abandoned = body.abandonedAllocations.filter(
+      (a): a is { cogniKey: string; externalName: string | null } =>
+        typeof a === "object" &&
+        a !== null &&
+        typeof (a as { cogniKey?: unknown }).cogniKey === "string" &&
+        ((a as { externalName?: unknown }).externalName === null ||
+          typeof (a as { externalName?: unknown }).externalName === "string")
+    );
+    if (abandoned.length !== body.abandonedAllocations.length) continue;
+    found = {
+      node: typeof body.node === "string" ? body.node : "unknown",
+      reason: "divergent",
+      firstDivergentIndex: body.firstDivergentIndex,
+      abandonedAllocations: abandoned,
+    };
+  }
+  return found;
 }
