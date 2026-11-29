@@ -1335,6 +1335,40 @@ export class AkashTxActuator implements AkashTxActuatorPort {
       )
     );
     if (cells.length === 0) return;
+    // bug.5670: the guard judges the release that BINDS the cell. The node-deploy sequencer states a
+    // worker with `spec.databaseBinding: "none"`; absent means judged as the binder (fail closed). This
+    // runs only after a cell is found, so a node with no cell logs nothing. A release that retains
+    // storage is never skipped, and a release carrying the binder's own name is always judged.
+    if (input.spec) {
+      const named = cells.some(
+        (receipt) => receipt.binding.nodeSlug === input.workload
+      );
+      if (retainsStorage(input.spec) && !named) {
+        this.log.warn(
+          {
+            cogniKey: input.cogniKey,
+            workload: input.workload,
+            reason: "retained_non_binder",
+          },
+          "akash_tx_identity_conflict"
+        );
+        throw new AkashTxError(
+          "identity_conflict",
+          "retained storage release is not the admitted cell binder"
+        );
+      }
+      if (input.spec.databaseBinding === "none" && !named) {
+        this.log.info(
+          {
+            cogniKey: input.cogniKey,
+            workload: input.workload,
+            environment: input.environment,
+          },
+          "akash_tx_cell_guard_skipped"
+        );
+        return;
+      }
+    }
     const cell = cells[0];
     if (
       cells.length !== 1 ||
