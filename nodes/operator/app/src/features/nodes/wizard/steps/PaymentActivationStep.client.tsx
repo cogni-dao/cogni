@@ -321,6 +321,8 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
     node.paymentActivation?.repoSpecActive === true ||
     node.paymentActivation?.activationPrState === "merged";
   const activationIsReady =
+    (node.status === "active" &&
+      node.paymentActivation?.repoSpecActive === true) ||
     node.paymentActivation?.productionMatchesSource === true;
   const repoWriteIsDone =
     repoPhase === "DONE" ||
@@ -583,7 +585,9 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
   }, [node.id, openActivationPr, splitAddress, splitPhase, txHash]);
 
   useEffect(() => {
+    // task.5504: never auto-open an activation PR for an `active` row on page view; it needs a click.
     if (
+      node.status === "active" ||
       !isReady ||
       !node.splitAddress ||
       repoWriteIsDone ||
@@ -595,6 +599,7 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
     void openActivationPr();
   }, [
     isReady,
+    node.status,
     node.splitAddress,
     openActivationPr,
     repoPhase,
