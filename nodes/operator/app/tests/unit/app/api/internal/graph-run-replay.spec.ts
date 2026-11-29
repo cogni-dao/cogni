@@ -41,15 +41,14 @@ describe("cachedRunResponse (VERDICT_SURVIVES_REPLAY)", () => {
     const response = cachedRunResponse({
       runId: "run-4",
       traceId: null,
-      ok: false,
-      errorCode: code,
+      ok: true,
+      errorCode: null,
       structuredOutput: boundStructuredOutput(receipt),
     });
     expect(InternalGraphRunOutputSchema.parse(response)).toEqual({
-      ok: false,
+      ok: true,
       runId: "run-4",
       traceId: null,
-      error: code,
       structuredOutput: receipt,
     });
   });

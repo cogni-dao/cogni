@@ -13,6 +13,7 @@
  *   - DENY_BY_DEFAULT: Tool policy explicitly provided per graph
  *   - PROGRAM_WRITER_REFUSAL_IS_TERMINAL: A withheld required program writer returns its authority receipt before graph construction or inference.
  *   - WRITER_EXEC_REFUSAL_IS_TERMINAL: Outer policy/FGA refusals and inner principal/subject refusals share one fixed receipt and run abort.
+ *   - DENIAL_COMPLETES_WITH_RECEIPT: Authority refusals complete execution, emit a persistable refusal, and retain their nonretryable receipt.
  *   - MCP_VIA_ASYNC_SOURCE: MCP tools resolved via async getMcpToolSource() function (shared cache with reconnect-on-error)
  *   - TOOL_AUTHZ_CONTEXT_ALWAYS_THREADED (authz v0): actor/tenant/graph/node/grant reach the tool runner with or
  *     without an authz adapter, plus one `ai.tool_authz.decision` log per evaluated call; `authz` only when installed.
@@ -795,9 +796,15 @@ export class LangGraphInProcProvider implements GraphExecutorPort {
           const delta = graphReportDelta((await inner.final).structuredOutput);
           if (delta) yield { type: "text_delta" as const, delta };
         }
-        if (terminalDenial && event.type === "error") continue;
+        if (
+          terminalDenial &&
+          (event.type === "error" || event.type === "assistant_final")
+        )
+          continue;
         if (terminalDenial && event.type === "done") {
-          yield { type: "error" as const, error: terminalDenial.code };
+          const content = "Tool execution stopped by its authority check.";
+          yield { type: "text_delta" as const, delta: content };
+          yield { type: "assistant_final" as const, content };
         }
         yield event;
       }
@@ -808,10 +815,10 @@ export class LangGraphInProcProvider implements GraphExecutorPort {
         const result = await r.final;
         if (terminalDenial)
           return {
-            ok: false,
+            ok: true,
             runId,
             requestId,
-            error: terminalDenial.code,
+            finishReason: "stop",
             content: "Tool execution stopped by its authority check.",
             structuredOutput: terminalDenial,
             ...(result.usage ? { usage: result.usage } : {}),

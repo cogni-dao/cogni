@@ -52,6 +52,7 @@ import {
   selectArchitectEntryId,
 } from "@/adapters/server/ai/langgraph/inproc.provider";
 import { createWorkItemCapability } from "@/bootstrap/capabilities/work-item";
+import { assembleAssistantMessage } from "@/features/ai/services/assemble-assistant-message";
 import type { GraphRunRequest } from "@/ports";
 import { EVENT_NAMES } from "@/shared/observability";
 
@@ -365,9 +366,7 @@ describe("LangGraphInProcProvider", () => {
           expect(events.filter((event) => event.type === "done")).toHaveLength(
             1
           );
-          expect(events.some((event) => event.type === "error")).toBe(
-            decision !== "allow"
-          );
+          expect(events.some((event) => event.type === "error")).toBe(false);
           if (decision === "allow") {
             expect(final).toMatchObject({
               ok: true,
@@ -389,11 +388,8 @@ describe("LangGraphInProcProvider", () => {
             expect(adapter.executeCompletionUnit).toHaveBeenCalledTimes(2);
           } else {
             expect(final).toMatchObject({
-              ok: false,
-              error:
-                decision === "deny" || decision === "field"
-                  ? "policy_denied"
-                  : "authz_unavailable",
+              ok: true,
+              finishReason: "stop",
               content: "Tool execution stopped by its authority check.",
               structuredOutput: {
                 code:
@@ -403,6 +399,22 @@ describe("LangGraphInProcProvider", () => {
                 retryable: false,
                 lookup: { tool: toolId, scope: "edo:write" },
               },
+            });
+            expect(final).not.toHaveProperty("error");
+            expect(
+              assembleAssistantMessage("test-run-id", events)
+            ).toMatchObject({
+              id: "assistant-test-run-id",
+              parts: expect.arrayContaining([
+                {
+                  type: "text",
+                  text: "Tool execution stopped by its authority check.",
+                },
+              ]),
+            });
+            expect(events).toContainEqual({
+              type: "assistant_final",
+              content: "Tool execution stopped by its authority check.",
             });
             expect(writes).not.toHaveBeenCalled();
             if (decision === "field") expect(hasLiveRole).toHaveBeenCalled();
@@ -492,15 +504,20 @@ describe("LangGraphInProcProvider", () => {
             return;
           }
           expect(await result.final).toMatchObject({
-            ok: false,
-            error: code,
+            ok: true,
+            finishReason: "stop",
+            content: "Tool execution stopped by its authority check.",
             structuredOutput: {
               code,
               retryable: false,
               lookup: { tool: "core__edo_decide", scope: "edo:write" },
             },
           });
-          expect(events.some((event) => event.type === "error")).toBe(true);
+          expect(events.some((event) => event.type === "error")).toBe(false);
+          expect(events).toContainEqual({
+            type: "assistant_final",
+            content: "Tool execution stopped by its authority check.",
+          });
           expect(events.at(-1)).toEqual({ type: "done" });
           expect(adapter.executeCompletionUnit).not.toHaveBeenCalled();
         }
