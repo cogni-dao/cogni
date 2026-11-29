@@ -3,53 +3,184 @@
 
 /**
  * Module: `@app/(app)/nodes/[id]/page`
- * Purpose: Single registered node — server fetch + the always-mounted wizard shell.
- * Scope: Owner-scoped DB read; projects the row + external URLs into the client `NodeWizard`.
- *   The wizard frame owns identity + progress; no separate header/technical chrome.
- * Links: src/features/nodes/wizard/NodeWizard.client.tsx, task.5083
+ * Purpose: Helps the node owner decide the next thing to do for this node: deploy, finish setup, or grant access.
+ *   Every owned node shows the same panels (Deployments, Setup, Access), then the governance footer and the
+ *   danger zone.
+ * Scope: Owner-only (`readOwnedNode`). One repo-spec read (`readNodeSetup`) feeds the Setup checklist and the
+ *   header's "Setup N of M"; one single-node operations read feeds Deployments and the production build the
+ *   Payments item checks. Each panel streams in its own Suspense boundary with loading and error states.
+ * Invariants: SPEC_FACTS_NOT_STATUS (task.5504): no status field chooses between panels or decides an action.
+ *   The row's `failed` status only adds the failure item and keeps the reset control visible.
+ * Links: https://cognidao.org/knowledge/operator-node-page, src/features/nodes/setup-facts.ts, task.5504
  * @public
  */
 
-import type { NodeDeployState } from "@cogni/ai-tools";
 import { getDaoUrl } from "@cogni/node-shared";
 import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import type { ReactElement } from "react";
-import { listAccessibleNodeOperations } from "@/app/_facades/nodes/operations.server";
-import { readOwnedNode } from "@/app/_lib/owned-node-read";
-import { createNodeRepoWriter } from "@/bootstrap/capabilities/node-repo-write";
+import { cache, type ReactElement, Suspense } from "react";
+import { readAccessibleNodeOperation } from "@/app/_facades/nodes/operations.server";
 import {
-  getContainer,
-  resolveNodeDistributionConfigResolver,
-  resolveServiceDb,
-} from "@/bootstrap/container";
-import { PageContainer } from "@/components";
+  readNodeSetup,
+  readPaymentActivation,
+} from "@/app/_lib/node-setup.server";
+import { readOwnedNode } from "@/app/_lib/owned-node-read";
+import { resolveServiceDb } from "@/bootstrap/container";
+import { PageContainer, SectionCard, Skeleton } from "@/components";
 import { NodeAccess } from "@/features/nodes/access/NodeAccess";
 import { listAccessRequests } from "@/features/nodes/access-requests";
-import { DistributionsCard } from "@/features/nodes/DistributionsCard.client";
-import { FLIGHT_ENVS } from "@/features/nodes/flight-status";
 import { nodeRepoUrlForSlug } from "@/features/nodes/launch-pack";
 import { NodeOperationsDetail } from "@/features/nodes/operations/NodeOperationsTable.client";
 import { ResetDaoDangerZone } from "@/features/nodes/ResetDaoDangerZone.client";
-import { NodeWizard } from "@/features/nodes/wizard/NodeWizard.client";
+import { NodeFooter } from "@/features/nodes/setup/NodeFooter";
+import { NodeSetupPanel } from "@/features/nodes/setup/NodeSetupPanel";
+import {
+  deriveSetupChecklist,
+  type ProductionBuildFacts,
+} from "@/features/nodes/setup-facts";
 import type { WizardNode } from "@/features/nodes/wizard/types";
 import { getServerSessionUser } from "@/lib/auth/server";
-import { getNodeId, getNodeTokenomicsConfig } from "@/shared/config";
-import type { NodeStatus } from "@/shared/db/nodes";
 import { serverEnv } from "@/shared/env";
 import {
   buildNodeKnowledgeRemote,
   knowledgeRemoteWebUrl,
 } from "@/shared/node-app-scaffold/knowledge-remote";
 
-import { NODE_STATUS_DISPLAY } from "../node-display";
-
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 interface PageProps {
   params: Promise<{ id: string }>;
+}
+
+type OwnedNode = NonNullable<Awaited<ReturnType<typeof readOwnedNode>>>;
+
+/** One single-node operations read per request, shared by the Deployments and Setup panels. */
+const readOperation = cache((userId: string, nodeId: string) =>
+  readAccessibleNodeOperation(userId, nodeId)
+);
+
+type Operation = Awaited<ReturnType<typeof readOperation>>;
+
+/** What production serves, from the one deploy-state reader. `null` = the deploy read failed. */
+function productionBuildFacts(
+  operation: Operation
+): ProductionBuildFacts | null {
+  if (!operation || operation.modules.deployment.state !== "available") {
+    return null;
+  }
+  const production = operation.modules.deployment.environments.find(
+    (environment) => environment.env === "production"
+  );
+  return { buildSha: production?.buildSha ?? null };
+}
+
+function PanelSkeleton({ title }: { readonly title: string }): ReactElement {
+  return (
+    <SectionCard title={title} className="w-full">
+      <div className="space-y-3" aria-busy="true">
+        <Skeleton className="h-5 w-full" />
+        <Skeleton className="h-5 w-3/4" />
+      </div>
+    </SectionCard>
+  );
+}
+
+function PanelError({ title }: { readonly title: string }): ReactElement {
+  return (
+    <SectionCard title={title} className="w-full">
+      <p className="text-destructive text-sm" role="alert">
+        Could not load {title.toLowerCase()}. Reload to try again.
+      </p>
+    </SectionCard>
+  );
+}
+
+async function DeploymentsPanel({
+  node,
+  userId,
+}: {
+  readonly node: OwnedNode;
+  readonly userId: string;
+}): Promise<ReactElement> {
+  try {
+    const [operation, setup] = await Promise.all([
+      readOperation(userId, node.id),
+      readNodeSetup(node),
+    ]);
+    if (!operation) return <PanelError title="Deployments" />;
+    const checklist = deriveSetupChecklist(
+      setup,
+      node,
+      productionBuildFacts(operation)
+    );
+    return (
+      <NodeOperationsDetail
+        node={operation}
+        setupSummary={`Setup ${checklist.doneCount} of ${checklist.totalCount}`}
+        deploymentControls={
+          operation.modules.deployment.state === "available"
+            ? {
+                nodeId: node.id,
+                environments: operation.modules.deployment.environments.map(
+                  (environment) => ({
+                    env: environment.env,
+                    inReach: environment.declared,
+                  })
+                ),
+              }
+            : undefined
+        }
+      />
+    );
+  } catch {
+    return <PanelError title="Deployments" />;
+  }
+}
+
+async function SetupPanel({
+  node,
+  userId,
+  wizardNode,
+}: {
+  readonly node: OwnedNode;
+  readonly userId: string;
+  readonly wizardNode: Omit<WizardNode, "paymentActivation">;
+}): Promise<ReactElement> {
+  try {
+    const [setup, operation, paymentActivation] = await Promise.all([
+      readNodeSetup(node),
+      readOperation(userId, node.id).catch(() => null),
+      readPaymentActivation(node),
+    ]);
+    const checklist = deriveSetupChecklist(
+      setup,
+      node,
+      productionBuildFacts(operation)
+    );
+    return (
+      <NodeSetupPanel
+        checklist={checklist}
+        node={{ ...wizardNode, paymentActivation }}
+      />
+    );
+  } catch {
+    return <PanelError title="Setup" />;
+  }
+}
+
+async function AccessPanel({
+  nodeId,
+}: {
+  readonly nodeId: string;
+}): Promise<ReactElement> {
+  try {
+    const requests = await listAccessRequests(resolveServiceDb(), nodeId);
+    return <NodeAccess nodeId={nodeId} requests={requests} />;
+  } catch {
+    return <PanelError title="Access" />;
+  }
 }
 
 export default async function NodeDashboardPage({
@@ -70,8 +201,6 @@ export default async function NodeDashboardPage({
     notFound();
   }
 
-  const status = node.status as NodeStatus;
-  const display = NODE_STATUS_DISPLAY[status];
   const env = serverEnv();
   const nodeRepoUrl = nodeRepoUrlForSlug({
     slug: node.slug,
@@ -92,118 +221,24 @@ export default async function NodeDashboardPage({
       ? getDaoUrl(node.chainId, node.daoAddress)
       : null;
 
-  // Owner-only developer/deploy dashboard, mounted once the node is handed off to an AI dev.
-  // Wallet/payments statuses are still handoff/dashboard states; payments activation is an action,
-  // not a replacement for the RBAC approval and environment visibility surface.
-  const showDevelopers = [
-    "published",
-    "wallet_ready",
-    "payments_ready",
-    "active",
-  ].includes(status);
-  const accessRequests = showDevelopers
-    ? await listAccessRequests(resolveServiceDb(), node.id)
-    : [];
-
-  // SEE flow: read which envs this node is live in. Probe-backed (public surface), so only fetch once
-  // the node is published — earlier statuses serve nowhere. Degrade to null if the capability is
-  // unwired (no base domain) so the page never breaks.
-  const deployCapability = getContainer().deployCapability;
-  const deployEnvs: NodeDeployState[] | null =
-    showDevelopers && deployCapability
-      ? await Promise.all(
-          FLIGHT_ENVS.map((deployEnv) =>
-            deployCapability.getDeployState({
-              env: deployEnv,
-              node: node.slug,
-            })
-          )
-        )
-      : null;
-  let paymentActivation: WizardNode["paymentActivation"] = null;
-  if (node.operatorWalletAddress && node.splitAddress && env.NODE_MINT_OWNER) {
-    try {
-      const status = await createNodeRepoWriter(
-        env
-      ).getPaymentsActivationStatus({
-        owner: env.NODE_MINT_OWNER,
-        repo: node.slug,
-        slug: node.slug,
-        nodeWalletAddress: node.operatorWalletAddress,
-        splitAddress: node.splitAddress,
-      });
-      const production = deployEnvs?.find(
-        (deployEnv) => deployEnv.env === "production"
-      );
-      const productionMatchesSource =
-        status.repoSpecActive &&
-        status.mainSha !== null &&
-        production?.buildSha === status.mainSha;
-      paymentActivation = {
-        repoSpecActive: status.repoSpecActive,
-        sourceSha: status.mainSha,
-        activationPrUrl: status.activationPr?.url ?? null,
-        activationPrState: status.activationPr?.state ?? null,
-        productionBuildSha: production?.buildSha ?? null,
-        productionMatchesSource,
-      };
-    } catch {
-      // Best-effort activation projection: a GitHub/App hiccup must not break the dashboard.
-      paymentActivation = null;
-    }
-  }
-  // Distribution SETUP state (git-authoritative): is the node activated for distributions, and has a
-  // distributor already been deployed + recorded? The node-page setup sequence uses these to show
-  // step state and to skip completed steps. Best-effort — a spec-read hiccup must not break the page,
-  // and the client still drives the live flow from the wallet + in-session deploy state.
-  let distributionsActive = false;
-  let recordedDistributorAddress: string | null = null;
-  if (node.daoAddress != null && showDevelopers) {
-    // OWN-NODE SHORTCUT: when the viewed node IS the app's own node (this operator/node
-    // instance), read its setup state from the local repo-spec directly — the operator
-    // gateway (App-read of a foreign repo) is the wrong source for your own node and is
-    // unavailable off-plane (local dev / no App install). For OTHER nodes, use the gateway.
-    if (node.id === getNodeId()) {
-      const own = getNodeTokenomicsConfig();
-      distributionsActive = own.distributionsActive;
-      recordedDistributorAddress = own.distributorAddress;
-    } else {
-      try {
-        const resolved =
-          await resolveNodeDistributionConfigResolver().resolveForNode(node.id);
-        distributionsActive = resolved.distribution !== null;
-        recordedDistributorAddress =
-          resolved.distribution?.distributorAddress ?? null;
-      } catch {
-        // Transient spec-read failure (registry/App-read): treat as "unknown", let the client drive.
-        distributionsActive = false;
-        recordedDistributorAddress = null;
-      }
-    }
-  }
-
-  const statusLabel =
-    paymentActivation?.productionMatchesSource === true
-      ? NODE_STATUS_DISPLAY.active.label
-      : node.splitAddress && status !== "active"
-        ? "Activating payments"
-        : display.label;
-
-  const operationsNode =
-    status === "active"
-      ? ((await listAccessibleNodeOperations(session.id)).nodes.find(
-          (candidate) => candidate.id === node.id
-        ) ?? null)
-      : null;
-
-  const hasManagement =
-    showDevelopers || node.daoAddress != null || status !== "dao_pending";
+  const wizardNode = {
+    id: node.id,
+    slug: node.slug,
+    daoAddress: node.daoAddress,
+    chainId: node.chainId,
+    operatorWalletAddress: node.operatorWalletAddress,
+    splitAddress: node.splitAddress,
+    pendingNodeWalletAddress: node.pendingNodeWalletAddress,
+    publishPrUrl: node.publishPrUrl,
+    failureReason: node.failureReason,
+    nodeRepoUrl,
+    knowledgeRepoUrl,
+    daoUrl,
+    repoSpecUrl,
+  };
 
   return (
-    <PageContainer
-      maxWidth={operationsNode ? "full" : "3xl"}
-      className={operationsNode ? "max-w-6xl" : ""}
-    >
+    <PageContainer maxWidth="3xl">
       <Link
         href="/nodes"
         className="inline-flex items-center gap-1.5 text-muted-foreground text-sm hover:text-foreground"
@@ -212,71 +247,30 @@ export default async function NodeDashboardPage({
         Nodes
       </Link>
 
-      {operationsNode ? (
-        <NodeOperationsDetail
-          node={operationsNode}
-          deploymentControls={
-            operationsNode.modules.deployment.state === "available"
-              ? {
-                  nodeId: node.id,
-                  environments:
-                    operationsNode.modules.deployment.environments.map(
-                      (environment) => ({
-                        env: environment.env,
-                        inReach: environment.declared,
-                      })
-                    ),
-                }
-              : undefined
-          }
-        />
-      ) : (
-        <NodeWizard
-          statusLabel={statusLabel}
-          node={{
-            id: node.id,
-            slug: node.slug,
-            status,
-            daoAddress: node.daoAddress,
-            chainId: node.chainId,
-            operatorWalletAddress: node.operatorWalletAddress,
-            splitAddress: node.splitAddress,
-            pendingNodeWalletAddress: node.pendingNodeWalletAddress,
-            publishPrUrl: node.publishPrUrl,
-            failureReason: node.failureReason,
-            nodeRepoUrl,
-            knowledgeRepoUrl,
-            daoUrl,
-            repoSpecUrl,
-            paymentActivation,
-          }}
-        />
-      )}
+      <Suspense fallback={<PanelSkeleton title={node.slug} />}>
+        <DeploymentsPanel node={node} userId={session.id} />
+      </Suspense>
 
-      {hasManagement ? (
-        <div className="mt-6 w-full space-y-4">
-          {showDevelopers ? (
-            <NodeAccess nodeId={node.id} requests={accessRequests} />
-          ) : null}
+      <Suspense fallback={<PanelSkeleton title="Setup" />}>
+        <SetupPanel node={node} userId={session.id} wizardNode={wizardNode} />
+      </Suspense>
 
-          {node.daoAddress != null && showDevelopers ? (
-            <DistributionsCard
-              nodeId={node.id}
-              slug={node.slug}
-              repoSpecUrl={repoSpecUrl}
-              tokenAddress={node.tokenAddress}
-              daoAddress={node.daoAddress}
-              pluginAddress={node.pluginAddress}
-              chainId={node.chainId}
-              distributionsActive={distributionsActive}
-              recordedDistributorAddress={recordedDistributorAddress}
-            />
-          ) : null}
+      <Suspense fallback={<PanelSkeleton title="Access" />}>
+        <AccessPanel nodeId={node.id} />
+      </Suspense>
 
-          {node.daoAddress != null || status !== "dao_pending" ? (
-            <ResetDaoDangerZone nodeId={node.id} slug={node.slug} />
-          ) : null}
-        </div>
+      <NodeFooter
+        nodeId={node.id}
+        links={[
+          { label: "DAO", href: daoUrl },
+          { label: "Node repo", href: nodeRepoUrl },
+          { label: "Repo spec", href: repoSpecUrl },
+          { label: "Knowledge hub", href: knowledgeRepoUrl },
+        ]}
+      />
+
+      {node.daoAddress != null || node.status === "failed" ? (
+        <ResetDaoDangerZone nodeId={node.id} slug={node.slug} />
       ) : null}
     </PageContainer>
   );

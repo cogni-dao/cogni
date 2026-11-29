@@ -78,6 +78,10 @@ export const EVENT_NAMES = {
   // outcome (created | adopted | existing | error), walletAddress (public, only when a wallet exists), status (HTTP),
   // errorCode, durationMs. Never the owner public key, its hash, a Privy id or err.message (err.name only).
   NODE_WALLET_CREATE_COMPLETE: "node.wallet_create.complete",
+  // Node page setup read (task.5504): ONE terminal event per `readNodeSetup` call. Fields: nodeId, outcome
+  // (spec | absent | unknown), reason (closed enum, only for absent / unknown), durationMs. Never a repo-spec body,
+  // an address, a URL or err.message.
+  NODE_SETUP_READ_COMPLETE: "node.setup.read_complete",
   // defineScheduledJob dispatcher: one cron fire of a registered scheduled job.
   SCHEDULED_JOB_DISPATCH_RECEIVED: "feature.scheduled_job.dispatch_received",
   SCHEDULED_JOB_DISPATCH_COMPLETE: "feature.scheduled_job.dispatch_complete",

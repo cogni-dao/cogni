@@ -12,17 +12,22 @@
  *   node's repo (the gap this closes).
  * Invariants:
  *   - GH_APP_INSTALL_REQUIRED, NODE_SOVEREIGNTY (PR only; never force-push to node main).
- *   - SINGLE_HOME: targets the node's OWN repo (`NODE_MINT_OWNER`/slug, built like `publish` - never
- *     `getGithubRepo()` which is hardcoded to the operator monorepo), writes ONLY `.cogni/repo-spec.yaml`.
+ *   - SPEC_FACTS_NOT_STATUS (task.5504): the row's `status` gates nothing. The route needs the row's wallet
+ *     and Split, and "already active" is only what the repo-spec says (`payments_in.credits_topup`).
+ *   - SINGLE_HOME: targets the node's OWN repo through the shared locator `resolveNodeSpecLocation` (the same
+ *     one the node page, payment-prereqs and node-wallet read) - never `getGithubRepo()` which is hardcoded
+ *     to the operator monorepo. It writes ONLY the repo-root `.cogni/repo-spec.yaml`; a spec under a path
+ *     prefix (an in-repo node) is 409 `unsupported_repo_spec_path`.
  *   - WALLET_CUSTODY: operator never holds node keys; this only records addresses.
  *   - WALLET_MATCHES_GIT (bug.5656): before opening the PR, the repo-spec `operator_wallet.address` on
  *     `main` must equal the row's `operatorWalletAddress` (case-insensitive), else 409 `wallet_mismatch`.
  *   - OWNER_OR_DEVELOPER: node owner session OR `node.flight` authorizes activation.
- *   - IDEMPOTENT: re-running detects an already-active spec (`no_changes`) and returns the existing PR.
- *   - NO_FALSE_READY: opening a PR is not readiness. Status advances only after repo-spec main and
- *     production deployment are verified by a server-side follow-up.
+ *   - IDEMPOTENT: re-running detects an already-active spec (`alreadyActive`) or an already-spliced PR (`no_changes`).
+ *   - NO_FALSE_READY: opening a PR is not readiness. Readiness is the node page's Payments item: the spec
+ *     declares `payments_in` AND production serves that build.
  * Side-effects: IO (GitHub REST API, Postgres)
- * Links: src/adapters/server/vcs/github-repo-write.ts, src/app/api/v1/nodes/[id]/publish/route.ts, task.5083
+ * Links: src/adapters/server/vcs/github-repo-write.ts, src/features/nodes/setup-facts.ts,
+ *   src/app/api/v1/nodes/[id]/publish/route.ts, task.5083, task.5504
  * @public
  */
 
@@ -34,7 +39,10 @@ import { resolveNodeAndAuthorize } from "@/app/_lib/node-rbac";
 import { createNodeRepoWriter } from "@/bootstrap/capabilities/node-repo-write";
 import { resolveServiceDb } from "@/bootstrap/container";
 import { nodeIdOrSlug } from "@/features/nodes/node-lookup";
-import { resolveNodeSpecLocation } from "@/features/nodes/payment-prereqs";
+import {
+  isRootSpecLocation,
+  resolveNodeSpecLocation,
+} from "@/features/nodes/setup-facts";
 import { nodes } from "@/shared/db/nodes";
 import { serverEnv } from "@/shared/env";
 
@@ -56,6 +64,14 @@ function activationNodePayload(node: typeof nodes.$inferSelect) {
   };
 }
 
+/** Fixed reason: upstream error text can embed hosts or credentials. */
+function specUnreadable(): NextResponse {
+  return NextResponse.json(
+    { error: "node repo-spec read failed", reason: "repo_spec_unreadable" },
+    { status: 502 }
+  );
+}
+
 export async function POST(_request: Request, routeArgs: RouteParams) {
   const auth = await resolveRouteIdentity(getSessionUser);
   if (!auth.ok) {
@@ -74,19 +90,6 @@ export async function POST(_request: Request, routeArgs: RouteParams) {
       {
         error: "operator not configured for repo write",
         reason: "GH_REVIEW_APP_ID + GH_REVIEW_APP_PRIVATE_KEY_BASE64 required",
-      },
-      { status: 503 }
-    );
-  }
-  // Mint owner is env-scoped + FAIL CLOSED - the node's OWN repo is `NODE_MINT_OWNER/slug`, never
-  // derived from the operator's monorepo org (mirrors publish/route.ts). A test/candidate operator
-  // must have zero access to the real org.
-  const mintOwner = env.NODE_MINT_OWNER;
-  if (!mintOwner) {
-    return NextResponse.json(
-      {
-        error: "operator not configured for node minting",
-        reason: "NODE_MINT_OWNER required (env-scoped node-repo owner)",
       },
       { status: 503 }
     );
@@ -122,26 +125,6 @@ export async function POST(_request: Request, routeArgs: RouteParams) {
     }
   }
 
-  // Idempotent: already active means return without re-opening (mirror publish's already-published short).
-  if (node.status === "active") {
-    return NextResponse.json({
-      node: activationNodePayload(node),
-      alreadyActive: true,
-    });
-  }
-
-  if (node.status !== "wallet_ready" && node.status !== "payments_ready") {
-    return NextResponse.json(
-      {
-        error: "invalid state for payment activation",
-        reason:
-          "payment activation can only run after the operator wallet exists",
-        currentStatus: node.status,
-      },
-      { status: 409 }
-    );
-  }
-
   // Both addresses must be present on the row: the node wallet (own Privy/operator wallet) and the
   // deployed Split. Activation cannot write a half-configured rail.
   if (!node.operatorWalletAddress || !node.splitAddress) {
@@ -155,40 +138,61 @@ export async function POST(_request: Request, routeArgs: RouteParams) {
     );
   }
 
-  const writer = createNodeRepoWriter(env);
-
-  // WALLET_MATCHES_GIT: the wallet the Split was built from must be the one the node declares in git.
-  const location = resolveNodeSpecLocation(node, mintOwner);
+  // The SAME locator every setup route and the node page use. Mint owner is env-scoped + FAIL CLOSED for
+  // wizard-born rows: a test/candidate operator must have zero access to the real org.
+  const location = resolveNodeSpecLocation(node, env.NODE_MINT_OWNER);
   if (!location) {
     return NextResponse.json(
-      { error: "node repo-spec location unknown" },
+      {
+        error: "operator not configured for node minting",
+        reason: "NODE_MINT_OWNER required (env-scoped node-repo owner)",
+      },
       { status: 503 }
     );
   }
-  let declaredWallet: string | undefined;
+  // The writer edits `.cogni/repo-spec.yaml` at the repo root; an in-repo node's spec lives under a prefix.
+  if (!isRootSpecLocation(location)) {
+    return NextResponse.json(
+      {
+        error: "unsupported_repo_spec_path",
+        reason:
+          "payment activation writes the repo-root .cogni/repo-spec.yaml; this node's spec lives under a path prefix",
+      },
+      { status: 409 }
+    );
+  }
+
+  const writer = createNodeRepoWriter(env);
+
+  let specText: string | null;
   try {
-    const specText = await writer.fetchFileText({
+    specText = await writer.fetchFileText({
       owner: location.owner,
       repo: location.repo,
       path: location.path,
       ref: "main",
     });
-    if (specText === null) {
-      return NextResponse.json(
-        { error: "node repo-spec read failed", reason: "repo_spec_unreadable" },
-        { status: 502 }
-      );
-    }
-    declaredWallet = extractOperatorWalletConfig(
-      parseRepoSpec(specText)
-    )?.address;
   } catch {
-    // Fixed reason: upstream error text can embed hosts or credentials.
-    return NextResponse.json(
-      { error: "node repo-spec read failed", reason: "repo_spec_unreadable" },
-      { status: 502 }
-    );
+    return specUnreadable();
   }
+  if (specText === null) return specUnreadable();
+  let spec: ReturnType<typeof parseRepoSpec>;
+  try {
+    spec = parseRepoSpec(specText);
+  } catch {
+    return specUnreadable();
+  }
+
+  // Idempotent: "already active" is what the node's repo-spec says, never the row status.
+  if (spec.payments_in?.credits_topup) {
+    return NextResponse.json({
+      node: activationNodePayload(node),
+      alreadyActive: true,
+    });
+  }
+
+  // WALLET_MATCHES_GIT: the wallet the Split was built from must be the one the node declares in git.
+  const declaredWallet = extractOperatorWalletConfig(spec)?.address;
   if (
     !declaredWallet ||
     declaredWallet.toLowerCase() !== node.operatorWalletAddress.toLowerCase()
@@ -208,8 +212,8 @@ export async function POST(_request: Request, routeArgs: RouteParams) {
   let result: Awaited<ReturnType<typeof writer.openPaymentsActivationPr>>;
   try {
     result = await writer.openPaymentsActivationPr({
-      owner: mintOwner,
-      repo: node.slug,
+      owner: location.owner,
+      repo: location.repo,
       slug: node.slug,
       nodeWalletAddress: node.operatorWalletAddress,
       splitAddress: node.splitAddress,

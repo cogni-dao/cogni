@@ -30,7 +30,7 @@ Authenticated node management and formation wizard routes. `/nodes` is the app-o
 
 - **Routes:**
   - `/nodes` [GET] - DB-backed node registration + formation wizard
-  - `/nodes/[id]` [GET] - canonical per-node setup wizard
+  - `/nodes/[id]` [GET] - one node page: Deployments, Setup checklist (from repo-spec facts) and Access
   - `/nodes/[id]/payments` [GET] - node-scoped payment activation page
   - `/nodes/payments` [GET] - compatibility redirect for old node payment links
 - **Exports:** none (page components only)

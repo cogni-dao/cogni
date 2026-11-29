@@ -4,8 +4,9 @@
 /**
  * Module: `@app/api/v1/nodes/[id]/payment-prereqs`
  * Purpose: Read the node's OWN repo-spec on `main`, verify the wallet + DAO prerequisites it
- *   declares, and copy them onto the registry row (`published` -> `wallet_ready`). The ONE writer of
- *   `operatorWalletAddress` and of the `wallet_provisioned` transition (bug.5656).
+ *   declares, and copy them onto the registry row. The ONE writer of `operatorWalletAddress` and of the
+ *   `wallet_provisioned` transition (bug.5656). The row's `status` gates nothing (task.5504): any status
+ *   records NULL columns; only a `published` row also advances to `wallet_ready`.
  * Scope: Bearer/session auth + owner-or-developer gating (mirror of activate-payments). The request
  *   carries NO addresses: git is the source, the operator only copies it.
  * Invariants:
@@ -15,6 +16,8 @@
  *   - NEVER_OVERWRITE: a non-null row address that differs from git is 409 `prereq_mismatch`.
  *   - CONDITIONAL_ADVANCE: `published -> wallet_ready` is `UPDATE ... WHERE id = ? AND status =
  *     'published'`; zero rows (a concurrent call won) is 409 `concurrent_update`, safe to retry.
+ *   - NULL_COLUMNS_ONLY: any other status records only the columns that are still NULL
+ *     (`UPDATE ... WHERE status = <read status> AND <column> IS NULL`); a differing value is `prereq_mismatch`.
  *   - OWNER_OR_DEVELOPER: node owner session OR `node.flight`.
  *   - ONE_TERMINAL_EVENT: exactly one `node.payment_prereqs.complete` per call (addresses never logged).
  * Side-effects: IO (GitHub REST read, Base RPC read, Postgres)
@@ -36,11 +39,10 @@ import { withRootSpan } from "@/bootstrap/otel";
 import { nodeIdOrSlug } from "@/features/nodes/node-lookup";
 import {
   evaluatePaymentPrereqs,
-  gatePrereqStatus,
   type PaymentPrereqAddresses,
   planPrereqRecord,
-  resolveNodeSpecLocation,
 } from "@/features/nodes/payment-prereqs";
+import { resolveNodeSpecLocation } from "@/features/nodes/setup-facts";
 import { transition } from "@/features/nodes/state-machine";
 import { nodes } from "@/shared/db/nodes";
 import { serverEnv } from "@/shared/env";
@@ -62,7 +64,7 @@ interface RouteParams {
   params: Promise<{ id: string }>;
 }
 
-type PrereqOutcome = "recorded" | "unchanged" | "no_change" | "error";
+type PrereqOutcome = "recorded" | "unchanged" | "error";
 
 function nodePayload(node: typeof nodes.$inferSelect) {
   return {
@@ -195,28 +197,6 @@ async function handlePaymentPrereqs(
           errorCode: gate.errorCode,
         });
       }
-    }
-
-    // State gate first: later statuses never re-read git or the chain.
-    const statusGate = gatePrereqStatus(node.status);
-    if (statusGate.action === "invalid_state") {
-      return finish(
-        409,
-        {
-          error: "invalid_state",
-          reason:
-            "payment prerequisites can only be read once the node is published",
-          currentStatus: node.status,
-        },
-        { outcome: "error", errorCode: "invalid_state" }
-      );
-    }
-    if (statusGate.action === "no_change") {
-      return finish(
-        200,
-        { node: nodePayload(node), outcome: "no_change" },
-        { outcome: "no_change" }
-      );
     }
 
     const env = serverEnv();
@@ -385,14 +365,14 @@ async function handlePaymentPrereqs(
     }
 
     if (plan.kind === "record_null_columns") {
-      // wallet_ready: fill only the NULL columns, status unchanged.
+      // Any status but `published`: fill only the NULL columns, status unchanged.
       const rows = await db
         .update(nodes)
         .set({ ...plan.columns, updatedAt: new Date() })
         .where(
           and(
             eq(nodes.id, node.id),
-            eq(nodes.status, "wallet_ready"),
+            eq(nodes.status, node.status),
             // The target columns must still be NULL: never overwrite a value a concurrent call wrote.
             ...(Object.keys(plan.columns) as (keyof typeof plan.columns)[]).map(
               (column) => isNull(nodes[column])
