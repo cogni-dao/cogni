@@ -1335,6 +1335,16 @@ export class AkashTxActuator implements AkashTxActuatorPort {
       )
     );
     if (cells.length === 0) return;
+    // bug.5670: the guard protects the release that BINDS the cell. create/update find the node's
+    // cell by nodeId for every workload of the node, so a sibling (a sandbox or worker) that binds
+    // no database must not be judged as the app. Retained storage is never exempt: the cell's own
+    // spec keeps its stricter guard. Observe has no spec and already matches by workload name.
+    if (
+      input.spec &&
+      !retainsStorage(input.spec) &&
+      !bindsDatabaseCell(input.spec, cells, input.workload)
+    )
+      return;
     const cell = cells[0];
     if (
       cells.length !== 1 ||
@@ -2265,6 +2275,28 @@ export class AkashTxActuator implements AkashTxActuatorPort {
     );
     return new AkashTxError(code, "allocation ledger unavailable");
   }
+}
+
+/**
+ * True when a release is the one a node's applied database cell admits: it carries the cell's
+ * workload name (the node slug) or any database consumer env (a `DATABASE_*` key, or any value that
+ * is a Postgres URL or a reference to a `DATABASE_*` secret). Anything else holds no cell credential
+ * and is not judged as the app (bug.5670).
+ */
+function bindsDatabaseCell(
+  spec: ProvisionSpec,
+  cells: readonly { binding: { nodeSlug: string } }[],
+  workload: string
+): boolean {
+  if (cells.some((cell) => cell.binding.nodeSlug === workload)) return true;
+  return spec.services.some((service) =>
+    Object.entries(service.env ?? {}).some(
+      ([key, value]) =>
+        key.startsWith("DATABASE_") ||
+        /^postgres(ql)?:\/\//i.test(value) ||
+        value.includes("DATABASE_")
+    )
+  );
 }
 
 /** Persistent volumes cannot opt out of retention by omitting a caller flag. */

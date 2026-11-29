@@ -1480,6 +1480,120 @@ describe("qualified cell app releases", () => {
     expect(ledger.rows.get("app")?.identity.compositeGeneration).toBe(4);
     expect(api.updateCalls).toBe(0);
   });
+  describe("a sibling workload that binds no database cell (bug.5670)", () => {
+    const sandboxAt = (
+      env: Record<string, string>,
+      extra: Partial<ProvisionSpec["services"][number]> = {}
+    ): ProvisionSpec => ({
+      name: "sandbox",
+      services: [
+        {
+          name: "sandbox",
+          image: "ghcr.io/cogni-dao/sandbox:sha-abc",
+          cpuUnits: 0.5,
+          memoryMi: 512,
+          storageMi: 1024,
+          expose: [{ port: 3000, as: 80, global: true }],
+          env,
+          ...extra,
+        },
+      ],
+    });
+    it.each([
+      { COGNI_REPO_SHA: otherSha, HOST: "0.0.0.0" },
+      { COGNI_REPO_SHA: qualifiedSha },
+      { HOST: "0.0.0.0" },
+    ])("allows a sandbox beside a cell-backed app on create and update: %j", async (env) => {
+      const { actuator, api } = withCell();
+      await actuator.create({
+        cogniKey: "sandbox",
+        environment: "production",
+        identity: IDENTITY,
+        spec: sandboxAt(env),
+      });
+      expect(api.allocateCalls).toBe(1);
+      await actuator.update({
+        cogniKey: "sandbox",
+        externalName: "7001",
+        environment: "production",
+        identity: { ...IDENTITY, compositeGeneration: 4 },
+        spec: sandboxAt({ ...env, EXTRA: "1" }),
+      });
+      expect(api.updateCalls).toBe(1);
+    });
+    it("allows a sandbox beside an app admitted with audited runtime bounds", async () => {
+      const { actuator, api } = withBoundedManualCell();
+      await actuator.create({
+        cogniKey: "sandbox",
+        environment: "production",
+        identity: IDENTITY,
+        spec: sandboxAt({ COGNI_REPO_SHA: otherSha }),
+      });
+      expect(api.allocateCalls).toBe(1);
+    });
+    it("keeps the cell-backed app guarded in the same ledger the sandbox was allowed in", async () => {
+      const { actuator, ledger, api } = withCell();
+      await actuator.create({
+        cogniKey: "sandbox",
+        environment: "production",
+        identity: IDENTITY,
+        spec: sandboxAt({ COGNI_REPO_SHA: otherSha }),
+      });
+      for (const spec of [SPEC, specAt(otherSha)]) {
+        await expect(
+          actuator.create({
+            cogniKey: "app",
+            environment: "production",
+            identity: IDENTITY,
+            spec,
+          })
+        ).rejects.toMatchObject({ code: "identity_conflict" });
+      }
+      expect(ledger.rows.has("app")).toBe(false);
+      expect(api.allocateCalls).toBe(1);
+    });
+    it.each([
+      { DATABASE_URL: "postgresql://other.example.org/wrong" },
+      { DATABASE_SERVICE_URL: "x" },
+      { DB: "postgresql://other.example.org/wrong" },
+      { DB: "{{ toks9-compute-env-secrets:cogni-production:DATABASE_URL }}" },
+    ])("still guards a differently named workload that carries database env: %j", async (env) => {
+      const { actuator, api } = withCell();
+      await expect(
+        actuator.create({
+          cogniKey: "sandbox",
+          environment: "production",
+          identity: IDENTITY,
+          spec: sandboxAt({ COGNI_REPO_SHA: otherSha, ...env }),
+        })
+      ).rejects.toMatchObject({ code: "identity_conflict" });
+      expect(api.allocateCalls).toBe(0);
+    });
+    it("never exempts a spec with retained storage", async () => {
+      const { actuator, api } = withCell();
+      await expect(
+        actuator.create({
+          cogniKey: "sandbox",
+          environment: "production",
+          identity: IDENTITY,
+          spec: sandboxAt(
+            { COGNI_REPO_SHA: otherSha },
+            {
+              volumes: [
+                {
+                  name: "data",
+                  sizeMi: 1024,
+                  mountPath: "/data",
+                  tier: "nvme" as const,
+                },
+              ],
+            }
+          ),
+        })
+      ).rejects.toMatchObject({ code: "identity_conflict" });
+      expect(api.allocateCalls).toBe(0);
+    });
+  });
   it("refuses an unqualified production migration before the release Job runs, including before app allocation", async () => {
     const { actuator, migration } = withCell();
     for (const sha of [undefined, otherSha]) {
