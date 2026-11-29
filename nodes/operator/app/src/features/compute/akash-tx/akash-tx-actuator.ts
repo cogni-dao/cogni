@@ -107,6 +107,7 @@ import {
   type ComputeCostStorePort,
   type NodeMigrationReportStorePort,
 } from "@/ports";
+import { SUBSTRATE_RESERVED_KEYS } from "@/shared/secrets/node-secrets-reserved.data";
 import type { DatabaseCellAppliedCustody } from "@/types/database-cell";
 import { runMigrationStep } from "./akash-tx-migration-step";
 import {
@@ -2278,10 +2279,41 @@ export class AkashTxActuator implements AkashTxActuatorPort {
 }
 
 /**
+ * Environment names that carry database material: the canonical substrate-reserved DB credential
+ * names (`SUBSTRATE_RESERVED_KEYS`, one list, never a second hand-kept copy) plus any
+ * case-insensitive DATABASE_/DB_/PG*\/POSTGRES_/APP_DB_/DOLTGRES_/AKASH_DATABASE_ name.
+ */
+const DATABASE_KEY =
+  /^(?:DATABASE|DB|PG|POSTGRES|POSTGRESQL|APP_DB|DOLTGRES|AKASH_DATABASE)_|^PG[A-Z]+$/i;
+const RESERVED_DATABASE_KEYS: ReadonlySet<string> = new Set(
+  [...SUBSTRATE_RESERVED_KEYS].filter((key) =>
+    /DATABASE|DB_|DOLTGRES|POSTGRES/.test(key)
+  )
+);
+/** A Postgres DSN scheme anywhere in a value (also `jdbc:postgresql://` and `postgresql+driver://`). */
+const POSTGRES_SCHEME = /postgres(?:ql)?(?:\+\w+)?:\/\//i;
+/** A scheme-less `user:password@host:port/db` DSN and a libpq `host=... dbname|password=...` string. */
+const SCHEMELESS_DSN = /[^\s/@:]+:[^\s/@]*@[^\s/@:]+:\d{2,5}\/\S+/;
+const LIBPQ_DSN = /\b(?:host|hostaddr)=\S+[\s\S]*\b(?:dbname|password)=/i;
+/** An unresolved secret reference: node-deploy never emits one for a worker, whatever key it names. */
+const SECRET_REFERENCE = /\{\{[^}]*\}\}/;
+
+function carriesDatabaseMaterial(value: string): boolean {
+  return (
+    POSTGRES_SCHEME.test(value) ||
+    SCHEMELESS_DSN.test(value) ||
+    LIBPQ_DSN.test(value) ||
+    SECRET_REFERENCE.test(value) ||
+    /\$\{?(?:DATABASE|DB|PG)_/i.test(value)
+  );
+}
+
+/**
  * True when a release is the one a node's applied database cell admits: it carries the cell's
- * workload name (the node slug) or any database consumer env (a `DATABASE_*` key, or any value that
- * is a Postgres URL or a reference to a `DATABASE_*` secret). Anything else holds no cell credential
- * and is not judged as the app (bug.5670).
+ * workload name (the node slug), or any service holds database material in a channel the container
+ * receives: an env name or value, `command` or `args`. Anything else holds no cell credential and is
+ * not judged as the app (bug.5670). The image itself cannot be scanned; keeping a credential out of a
+ * worker image and env stays with node-deploy (WORKER_GETS_ITS_OWN_SECRETS_ONLY), this is the last line.
  */
 function bindsDatabaseCell(
   spec: ProvisionSpec,
@@ -2289,13 +2321,17 @@ function bindsDatabaseCell(
   workload: string
 ): boolean {
   if (cells.some((cell) => cell.binding.nodeSlug === workload)) return true;
-  return spec.services.some((service) =>
-    Object.entries(service.env ?? {}).some(
-      ([key, value]) =>
-        key.startsWith("DATABASE_") ||
-        /^postgres(ql)?:\/\//i.test(value) ||
-        value.includes("DATABASE_")
-    )
+  return spec.services.some(
+    (service) =>
+      Object.entries(service.env ?? {}).some(
+        ([key, value]) =>
+          DATABASE_KEY.test(key) ||
+          RESERVED_DATABASE_KEYS.has(key.toUpperCase()) ||
+          carriesDatabaseMaterial(value)
+      ) ||
+      [...(service.command ?? []), ...(service.args ?? [])].some(
+        carriesDatabaseMaterial
+      )
   );
 }
 

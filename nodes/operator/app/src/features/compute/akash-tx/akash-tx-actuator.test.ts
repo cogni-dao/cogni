@@ -45,6 +45,7 @@ import type {
   RecordNodeMigrationReportInput,
 } from "@/ports";
 import { AkashTxError } from "@/ports";
+import { SUBSTRATE_RESERVED_KEYS } from "@/shared/secrets/node-secrets-reserved.data";
 import type { DatabaseCellAppliedCustody } from "@/types/database-cell";
 
 import {
@@ -1552,12 +1553,32 @@ describe("qualified cell app releases", () => {
       expect(ledger.rows.has("app")).toBe(false);
       expect(api.allocateCalls).toBe(1);
     });
+    const dsn = "postgresql://u:p@cell.example.org:5432/cogni_toks9";
     it.each([
-      { DATABASE_URL: "postgresql://other.example.org/wrong" },
+      { DATABASE_URL: dsn },
       { DATABASE_SERVICE_URL: "x" },
-      { DB: "postgresql://other.example.org/wrong" },
+      { database_url: "u:p@cell.example.org:5432/cogni_toks9" },
+      { PGHOST: "cell.example.org" },
+      { PGPASSWORD: "p" },
+      { pguser: "app_toks9" },
+      { APP_DB_PASSWORD: "p" },
+      { APP_DB_MIGRATION_PASSWORD: "p" },
+      { DB_HOST: "cell.example.org" },
+      { POSTGRES_PASSWORD: "p" },
+      { DOLTGRES_URL: "x" },
+      { DB: dsn },
+      { DB: ` ${dsn}` },
+      { DB: `jdbc:${dsn}` },
+      { DB: `{"dsn":"${dsn}"}` },
+      { DB: "postgresql+asyncpg://u:p@cell.example.org/db" },
+      { DB: "u:p@cell.example.org:5432/cogni_toks9" },
+      { DB: "host=cell.example.org port=5432 dbname=cogni_toks9 user=u" },
       { DB: "{{ toks9-compute-env-secrets:cogni-production:DATABASE_URL }}" },
-    ])("still guards a differently named workload that carries database env: %j", async (env) => {
+      {
+        SANDBOX_PG:
+          "{{ toks9-compute-env-secrets:cogni-production:SANDBOX_PG }}",
+      },
+    ])("still guards a differently named workload that carries database material: %j", async (env) => {
       const { actuator, api } = withCell();
       await expect(
         actuator.create({
@@ -1568,6 +1589,104 @@ describe("qualified cell app releases", () => {
         })
       ).rejects.toMatchObject({ code: "identity_conflict" });
       expect(api.allocateCalls).toBe(0);
+    });
+    it.each([
+      { command: ["psql", dsn] },
+      { args: ["--db", `jdbc:${dsn}`] },
+      { command: ["sh", "-c", "psql $DATABASE_URL"] },
+    ])("still guards a credential in command or args: %j", async (extra) => {
+      const { actuator, api } = withCell();
+      await expect(
+        actuator.create({
+          cogniKey: "sandbox",
+          environment: "production",
+          identity: IDENTITY,
+          spec: sandboxAt({ COGNI_REPO_SHA: otherSha }, extra),
+        })
+      ).rejects.toMatchObject({ code: "identity_conflict" });
+      expect(api.allocateCalls).toBe(0);
+    });
+    it("still guards a credential in a second service of the spec", async () => {
+      const { actuator, api } = withCell();
+      const base = sandboxAt({ COGNI_REPO_SHA: otherSha });
+      const first = base.services[0];
+      if (!first) throw new Error("missing fixture");
+      await expect(
+        actuator.create({
+          cogniKey: "sandbox",
+          environment: "production",
+          identity: IDENTITY,
+          spec: {
+            ...base,
+            services: [
+              first,
+              { ...first, name: "sidecar", env: { PGPASSWORD: "p" } },
+            ],
+          },
+        })
+      ).rejects.toMatchObject({ code: "identity_conflict" });
+      expect(api.allocateCalls).toBe(0);
+    });
+    it("catches every database credential name the substrate reserves", async () => {
+      const names = [...SUBSTRATE_RESERVED_KEYS].filter((key) =>
+        /DATABASE|DB_|DOLTGRES|POSTGRES/.test(key)
+      );
+      expect(names.length).toBeGreaterThan(20);
+      for (const name of names) {
+        const { actuator, api } = withCell();
+        await expect(
+          actuator.create({
+            cogniKey: "sandbox",
+            environment: "production",
+            identity: IDENTITY,
+            spec: sandboxAt({ COGNI_REPO_SHA: otherSha, [name]: "x" }),
+          })
+        ).rejects.toMatchObject({ code: "identity_conflict" });
+        expect(api.allocateCalls).toBe(0);
+      }
+    });
+    it.each([
+      { name: SPEC.name, env: {} },
+      { name: SPEC.name, env: { COGNI_REPO_SHA: otherSha } },
+      { name: SPEC.name, env: { HOST: "0.0.0.0", COGNI_REPO_SHA: otherSha } },
+    ])("keeps a spec named like the node slug guarded with no database env: %j", async ({
+      name,
+      env,
+    }) => {
+      const { actuator, api } = withCell();
+      await expect(
+        actuator.create({
+          cogniKey: "app",
+          environment: "production",
+          identity: IDENTITY,
+          spec: { ...sandboxAt(env), name },
+        })
+      ).rejects.toMatchObject({ code: "identity_conflict" });
+      expect(api.allocateCalls).toBe(0);
+    });
+    it("allows poly's resolved sandbox env: worker env plus its declared variables and token", async () => {
+      const { actuator, api } = withCell();
+      await actuator.create({
+        cogniKey: "sandbox",
+        environment: "production",
+        identity: IDENTITY,
+        spec: sandboxAt({
+          HOST: "0.0.0.0",
+          PORT: "8080",
+          DEPLOY_ENVIRONMENT: "production",
+          COGNI_REPO_SHA: "f".repeat(40),
+          SANDBOX_EXECD_TOKEN: "t0ken",
+          GIT_AUTHOR_NAME: "poly AI",
+          GIT_AUTHOR_EMAIL: "poly@ai.cognidao.org",
+          GIT_COMMITTER_NAME: "poly AI",
+          GIT_COMMITTER_EMAIL: "poly@ai.cognidao.org",
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "credential.https://github.com.helper",
+          GIT_CONFIG_VALUE_0:
+            '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f',
+        }),
+      });
+      expect(api.allocateCalls).toBe(1);
     });
     it("never exempts a spec with retained storage", async () => {
       const { actuator, api } = withCell();
