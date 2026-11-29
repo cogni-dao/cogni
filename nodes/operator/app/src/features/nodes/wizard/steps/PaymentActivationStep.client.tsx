@@ -324,36 +324,6 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
     [node.id, node.slug, node.nodeRepoUrl, node.repoSpecUrl]
   );
 
-  // task.5504: the operator merges the activation PR from this step; no agent handoff prompt.
-  const [mergePhase, setMergePhase] = useState<"IDLE" | "MERGING" | "DONE">(
-    "IDLE"
-  );
-  const mergeActivationPr = useCallback(async () => {
-    const prNumber = Number(activationPrUrl?.match(/\/pull\/(\d+)/)?.[1]);
-    if (!prNumber) return;
-    setMergePhase("MERGING");
-    setErrorMessage(null);
-    try {
-      const response = await fetch("/api/v1/vcs/merge", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prNumber, method: "squash", nodeId: node.id }),
-      });
-      if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as {
-          error?: string;
-        };
-        throw new Error(body.error ?? `HTTP ${response.status}`);
-      }
-      setMergePhase("DONE");
-    } catch (error) {
-      setMergePhase("IDLE");
-      setErrorMessage(
-        error instanceof Error ? error.message : "activation PR merge failed"
-      );
-    }
-  }, [activationPrUrl, node.id]);
-
   const readNodeRepoSpec = useCallback(async () => {
     setReadPhase("READING");
     setReadError(null);
@@ -635,7 +605,7 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
     : activationPrIsMerged
       ? "Repo-spec main has the payment rail."
       : activationPrIsStarted
-        ? "Merge the activation PR below."
+        ? "The operator merges it when its checks pass."
         : "Starts automatically after the Split deploy.";
 
   const handleReset = () => {
@@ -894,22 +864,20 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
                     ? "Payments are live"
                     : activationPrIsMerged
                       ? "Activation PR merged. Deploy production from Deployments above."
-                      : "Activation PR is open"}
+                      : "Activation PR opened. The operator merges it when its checks pass."}
                 </p>
-                {!activationIsReady && !activationPrIsMerged ? (
-                  <Button
-                    type="button"
-                    onClick={mergeActivationPr}
-                    disabled={mergePhase !== "IDLE"}
-                    className="gap-2"
+                {!activationIsReady &&
+                !activationPrIsMerged &&
+                activationPrUrl ? (
+                  <a
+                    href={activationPrUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-primary hover:underline"
                   >
-                    {mergePhase === "MERGING" ? (
-                      <Loader2 className="size-4 animate-spin" />
-                    ) : null}
-                    {mergePhase === "DONE"
-                      ? "Merge queued"
-                      : "Merge activation PR"}
-                  </Button>
+                    View PR
+                    <ExternalLink className="size-3.5" />
+                  </a>
                 ) : null}
               </div>
             ) : null}
