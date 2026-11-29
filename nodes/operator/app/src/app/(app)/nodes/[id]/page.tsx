@@ -231,7 +231,8 @@ export default async function NodeDashboardPage({
         />
       ) : null}
 
-      <div className={operationsNode ? "mt-6" : ""}>
+      {/* task.5504: one Setup area — payments (wizard) and distributions share one column. */}
+      <div className={operationsNode ? "mt-6 space-y-4" : "space-y-4"}>
         <NodeWizard
           statusLabel={statusLabel}
           node={{
@@ -252,26 +253,25 @@ export default async function NodeDashboardPage({
             paymentActivation,
           }}
         />
+        {node.daoAddress != null && showDevelopers ? (
+          <DistributionsCard
+            nodeId={node.id}
+            slug={node.slug}
+            repoSpecUrl={repoSpecUrl}
+            tokenAddress={node.tokenAddress}
+            daoAddress={node.daoAddress}
+            pluginAddress={node.pluginAddress}
+            chainId={node.chainId}
+            distributionsActive={distributionsActive}
+            recordedDistributorAddress={recordedDistributorAddress}
+          />
+        ) : null}
       </div>
 
       {hasManagement ? (
         <div className="mt-6 w-full space-y-4">
           {showDevelopers ? (
             <NodeAccess nodeId={node.id} requests={accessRequests} />
-          ) : null}
-
-          {node.daoAddress != null && showDevelopers ? (
-            <DistributionsCard
-              nodeId={node.id}
-              slug={node.slug}
-              repoSpecUrl={repoSpecUrl}
-              tokenAddress={node.tokenAddress}
-              daoAddress={node.daoAddress}
-              pluginAddress={node.pluginAddress}
-              chainId={node.chainId}
-              distributionsActive={distributionsActive}
-              recordedDistributorAddress={recordedDistributorAddress}
-            />
           ) : null}
 
           {node.daoAddress != null || status !== "dao_pending" ? (
