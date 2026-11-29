@@ -189,12 +189,11 @@ export default async function NodeDashboardPage({
         ? "Activating payments"
         : display.label;
 
+  // task.5504: every node shows Deployments AND its setup step; no status-driven either/or.
   const operationsNode =
-    status === "active"
-      ? ((await listAccessibleNodeOperations(session.id)).nodes.find(
-          (candidate) => candidate.id === node.id
-        ) ?? null)
-      : null;
+    (await listAccessibleNodeOperations(session.id)).nodes.find(
+      (candidate) => candidate.id === node.id
+    ) ?? null;
 
   const hasManagement =
     showDevelopers || node.daoAddress != null || status !== "dao_pending";
@@ -230,7 +229,9 @@ export default async function NodeDashboardPage({
               : undefined
           }
         />
-      ) : (
+      ) : null}
+
+      <div className={operationsNode ? "mt-6" : ""}>
         <NodeWizard
           statusLabel={statusLabel}
           node={{
@@ -251,7 +252,7 @@ export default async function NodeDashboardPage({
             paymentActivation,
           }}
         />
-      )}
+      </div>
 
       {hasManagement ? (
         <div className="mt-6 w-full space-y-4">
