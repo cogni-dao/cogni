@@ -32,7 +32,8 @@ import { resolveRouteIdentity } from "@/app/_lib/auth/route-identity";
 import { getSessionUser } from "@/app/_lib/auth/session";
 import { resolveNodeAndAuthorize } from "@/app/_lib/node-rbac";
 import { createNodeRepoWriter } from "@/bootstrap/capabilities/node-repo-write";
-import { resolveServiceDb } from "@/bootstrap/container";
+import { stubVcsCapability } from "@/bootstrap/capabilities/vcs";
+import { getContainer, resolveServiceDb } from "@/bootstrap/container";
 import { nodeIdOrSlug } from "@/features/nodes/node-lookup";
 import { resolveNodeSpecLocation } from "@/features/nodes/payment-prereqs";
 import { nodes } from "@/shared/db/nodes";
@@ -221,8 +222,34 @@ export async function POST(_request: Request, routeArgs: RouteParams) {
     );
   }
 
+  // task.5504: the operator validates and merges its own activation PR. Auto-merge (or the merge
+  // queue) lands it when the node repo's required checks pass; no human or agent handoff.
+  let autoMerge: "enqueued" | "merged" | "unavailable" | "failed" =
+    "unavailable";
+  if (result.status === "pr_opened") {
+    const vcs = getContainer().vcsCapability;
+    if (vcs !== stubVcsCapability) {
+      try {
+        const merge = await vcs.mergePr({
+          owner: mintOwner,
+          repo: node.slug,
+          prNumber: result.prNumber,
+          method: "squash",
+        });
+        autoMerge = merge.merged
+          ? "merged"
+          : merge.enqueued
+            ? "enqueued"
+            : "failed";
+      } catch {
+        autoMerge = "failed";
+      }
+    }
+  }
+
   return NextResponse.json({
     node: activationNodePayload(node),
     activation: result,
+    autoMerge,
   });
 }
