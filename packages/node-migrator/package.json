@@ -1,0 +1,49 @@
+{
+  "name": "@cogni-dao/node-migrator",
+  "version": "0.1.0",
+  "description": "The one node Postgres migrator: prefix check against the image journal, refuse/report/reset modes, and the V1 receipt.",
+  "license": "LicenseRef-PolyForm-Shield-1.0.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cogni-dao/node-template.git",
+    "directory": "packages/node-migrator"
+  },
+  "type": "module",
+  "sideEffects": [
+    "./dist/cli.js"
+  ],
+  "bin": {
+    "node-migrator": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./cli": {
+      "types": "./dist/cli.d.ts",
+      "import": "./dist/cli.js",
+      "default": "./dist/cli.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsup && tsc -b --force",
+    "typecheck": "tsc --noEmit --emitDeclarationOnly false"
+  },
+  "peerDependencies": {
+    "drizzle-orm": "^0.44.7",
+    "postgres": "^3.4.5"
+  },
+  "devDependencies": {
+    "drizzle-orm": "^0.44.7",
+    "postgres": "^3.4.5",
+    "tsup": "^8.5.1",
+    "typescript": "^5"
+  }
+}

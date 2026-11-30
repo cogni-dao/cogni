@@ -1,0 +1,459 @@
+{
+  "_comment": "Shared fixtures: the package unit test and the operator-twin parity test (tests/packages/node-migrator/parity.test.ts) run THESE cases through both implementations. firstDivergentIndex's third arg is {when: [hashes]} and becomes a Map<number, Set<string>>.",
+  "cases": [
+    {
+      "name": "reset on candidate-a",
+      "fn": "resolveDivergenceMode",
+      "args": ["reset", "candidate-a"],
+      "returns": "reset"
+    },
+    {
+      "name": "reset on preview is refuse",
+      "fn": "resolveDivergenceMode",
+      "args": ["reset", "preview"],
+      "returns": "refuse"
+    },
+    {
+      "name": "reset on production is refuse",
+      "fn": "resolveDivergenceMode",
+      "args": ["reset", "production"],
+      "returns": "refuse"
+    },
+    {
+      "name": "reset with no env is refuse",
+      "fn": "resolveDivergenceMode",
+      "args": ["reset", null],
+      "returns": "refuse"
+    },
+    {
+      "name": "report honored everywhere",
+      "fn": "resolveDivergenceMode",
+      "args": ["report", "production"],
+      "returns": "report"
+    },
+    {
+      "name": "report padded",
+      "fn": "resolveDivergenceMode",
+      "args": [" report ", "preview"],
+      "returns": "report"
+    },
+    {
+      "name": "unset is refuse",
+      "fn": "resolveDivergenceMode",
+      "args": [null, "candidate-a"],
+      "returns": "refuse"
+    },
+    {
+      "name": "empty is refuse",
+      "fn": "resolveDivergenceMode",
+      "args": ["", "candidate-a"],
+      "returns": "refuse"
+    },
+    {
+      "name": "reset-always is not a mode here",
+      "fn": "resolveDivergenceMode",
+      "args": ["reset-always", "candidate-a"],
+      "returns": "refuse"
+    },
+    {
+      "name": "mode is case sensitive",
+      "fn": "resolveDivergenceMode",
+      "args": ["RESET", "candidate-a"],
+      "returns": "refuse"
+    },
+
+    {
+      "name": "empty ledger is a prefix",
+      "fn": "firstDivergentIndex",
+      "args": [
+        [],
+        [
+          { "hash": "a", "when": 1 },
+          { "hash": "b", "when": 2 },
+          { "hash": "c", "when": 3 }
+        ]
+      ],
+      "returns": null
+    },
+    {
+      "name": "partial ledger is a prefix",
+      "fn": "firstDivergentIndex",
+      "args": [
+        [{ "hash": "a", "when": 1 }],
+        [
+          { "hash": "a", "when": 1 },
+          { "hash": "b", "when": 2 },
+          { "hash": "c", "when": 3 }
+        ]
+      ],
+      "returns": null
+    },
+    {
+      "name": "full ledger is a prefix",
+      "fn": "firstDivergentIndex",
+      "args": [
+        [
+          { "hash": "a", "when": 1 },
+          { "hash": "b", "when": 2 },
+          { "hash": "c", "when": 3 }
+        ],
+        [
+          { "hash": "a", "when": 1 },
+          { "hash": "b", "when": 2 },
+          { "hash": "c", "when": 3 }
+        ]
+      ],
+      "returns": null
+    },
+    {
+      "name": "first differing row",
+      "fn": "firstDivergentIndex",
+      "args": [
+        [{ "hash": "a", "when": 1 }, { "hash": "x", "when": 2 }],
+        [
+          { "hash": "a", "when": 1 },
+          { "hash": "b", "when": 2 },
+          { "hash": "c", "when": 3 }
+        ]
+      ],
+      "returns": 1
+    },
+    {
+      "name": "ledger longer than journal",
+      "fn": "firstDivergentIndex",
+      "args": [
+        [
+          { "hash": "a", "when": 1 },
+          { "hash": "b", "when": 2 },
+          { "hash": "c", "when": 3 },
+          { "hash": "d", "when": 4 }
+        ],
+        [
+          { "hash": "a", "when": 1 },
+          { "hash": "b", "when": 2 },
+          { "hash": "c", "when": 3 }
+        ]
+      ],
+      "returns": 3
+    },
+    {
+      "name": "accepted hash at its own slot",
+      "fn": "firstDivergentIndex",
+      "args": [
+        [{ "hash": "a", "when": 1 }, { "hash": "b2", "when": 2 }],
+        [
+          { "hash": "a", "when": 1 },
+          { "hash": "b", "when": 2 },
+          { "hash": "c", "when": 3 }
+        ],
+        { "2": ["b2"] }
+      ],
+      "returns": null
+    },
+    {
+      "name": "accepted hash at the wrong slot",
+      "fn": "firstDivergentIndex",
+      "args": [
+        [{ "hash": "b2", "when": 1 }],
+        [
+          { "hash": "a", "when": 1 },
+          { "hash": "b", "when": 2 },
+          { "hash": "c", "when": 3 }
+        ],
+        { "2": ["b2"] }
+      ],
+      "returns": 0
+    },
+    {
+      "name": "accepted hash with a different when",
+      "fn": "firstDivergentIndex",
+      "args": [
+        [{ "hash": "a", "when": 1 }, { "hash": "b2", "when": 9 }],
+        [
+          { "hash": "a", "when": 1 },
+          { "hash": "b", "when": 2 },
+          { "hash": "c", "when": 3 }
+        ],
+        { "2": ["b2"] }
+      ],
+      "returns": 1
+    },
+
+    {
+      "name": "prefix never plans a reset (refuse)",
+      "fn": "planDivergence",
+      "args": [{ "mode": "refuse", "index": null }],
+      "returns": { "action": "none" }
+    },
+    {
+      "name": "prefix never plans a reset (report)",
+      "fn": "planDivergence",
+      "args": [{ "mode": "report", "index": null }],
+      "returns": { "action": "none" }
+    },
+    {
+      "name": "prefix never plans a reset (reset)",
+      "fn": "planDivergence",
+      "args": [{ "mode": "reset", "index": null }],
+      "returns": { "action": "none" }
+    },
+    {
+      "name": "divergent + refuse throws",
+      "fn": "planDivergence",
+      "args": [{ "mode": "refuse", "index": 2 }],
+      "throws": "migration_history_unknown"
+    },
+    {
+      "name": "divergent + report reports",
+      "fn": "planDivergence",
+      "args": [{ "mode": "report", "index": 2 }],
+      "returns": { "action": "report", "firstDivergentIndex": 2 }
+    },
+    {
+      "name": "divergent + reset plans the wipe",
+      "fn": "planDivergence",
+      "args": [{ "mode": "reset", "index": 4 }],
+      "returns": {
+        "action": "reset",
+        "firstDivergentIndex": 4,
+        "wipe": {
+          "keepSchema": "public",
+          "dropSchemas": ["drizzle"],
+          "lockTimeout": "30s",
+          "maxTries": 3
+        }
+      }
+    },
+
+    {
+      "name": "no open allocations",
+      "fn": "planAllocations",
+      "args": [[], null],
+      "returns": []
+    },
+    {
+      "name": "open allocation without binding refuses",
+      "fn": "planAllocations",
+      "args": [
+        [{ "walletScope": "w", "cogniKey": "nd:k", "externalName": "777" }],
+        null
+      ],
+      "throws": "migration_reset_open_allocations"
+    },
+    {
+      "name": "open allocation with wrong binding refuses",
+      "fn": "planAllocations",
+      "args": [
+        [{ "walletScope": "w", "cogniKey": "nd:k", "externalName": "777" }],
+        "prod"
+      ],
+      "throws": "migration_reset_open_allocations"
+    },
+    {
+      "name": "test-fleet binding lists every abandoned allocation",
+      "fn": "planAllocations",
+      "args": [
+        [
+          { "walletScope": "w", "cogniKey": "nd:k", "externalName": "777" },
+          { "walletScope": "w", "cogniKey": "nd:j", "externalName": null }
+        ],
+        "test-fleet"
+      ],
+      "returns": [
+        { "walletScope": "w", "cogniKey": "nd:k", "externalName": "777" },
+        { "walletScope": "w", "cogniKey": "nd:j", "externalName": null }
+      ]
+    },
+
+    {
+      "name": "wipe drops app-owned objects by name in kind order, then schema drizzle",
+      "fn": "planWipe",
+      "args": [
+        [
+          {
+            "schema": "public",
+            "kind": "type",
+            "name": "we\"ird",
+            "args": "",
+            "owner": "app_x"
+          },
+          {
+            "schema": "public",
+            "kind": "function",
+            "name": "touch",
+            "args": "integer",
+            "owner": "app_x"
+          },
+          {
+            "schema": "public",
+            "kind": "table",
+            "name": "users",
+            "args": "",
+            "owner": "app_x"
+          },
+          {
+            "schema": "public",
+            "kind": "sequence",
+            "name": "owned_seq",
+            "args": "",
+            "owner": "app_x",
+            "dependent": true
+          },
+          {
+            "schema": "public",
+            "kind": "view",
+            "name": "v",
+            "args": "",
+            "owner": "app_x"
+          },
+          {
+            "schema": "drizzle",
+            "kind": "table",
+            "name": "__drizzle_migrations",
+            "args": "",
+            "owner": "app_x"
+          },
+          {
+            "schema": "drizzle",
+            "kind": "schema",
+            "name": "drizzle",
+            "args": "",
+            "owner": "app_x"
+          }
+        ],
+        "app_x"
+      ],
+      "returns": [
+        "DROP VIEW IF EXISTS public.\"v\" CASCADE",
+        "DROP TABLE IF EXISTS public.\"users\" CASCADE",
+        "DROP FUNCTION IF EXISTS public.\"touch\"(integer) CASCADE",
+        "DROP TYPE IF EXISTS public.\"we\"\"ird\" CASCADE",
+        "DROP SCHEMA IF EXISTS drizzle CASCADE"
+      ]
+    },
+    {
+      "name": "wipe skips exactly the recovery probe",
+      "fn": "planWipe",
+      "args": [
+        [
+          {
+            "schema": "public",
+            "kind": "function",
+            "name": "database_recovery_probe",
+            "args": "",
+            "owner": "postgres"
+          },
+          {
+            "schema": "public",
+            "kind": "table",
+            "name": "t",
+            "args": "",
+            "owner": "app_x"
+          }
+        ],
+        "app_x"
+      ],
+      "returns": ["DROP TABLE IF EXISTS public.\"t\" CASCADE"]
+    },
+    {
+      "name": "the probe name with arguments is foreign",
+      "fn": "planWipe",
+      "args": [
+        [
+          {
+            "schema": "public",
+            "kind": "function",
+            "name": "database_recovery_probe",
+            "args": "integer",
+            "owner": "postgres"
+          }
+        ],
+        "app_x"
+      ],
+      "throws": "migration_reset_foreign_owner"
+    },
+    {
+      "name": "the probe name as a table is foreign",
+      "fn": "planWipe",
+      "args": [
+        [
+          {
+            "schema": "public",
+            "kind": "table",
+            "name": "database_recovery_probe",
+            "args": "",
+            "owner": "postgres"
+          }
+        ],
+        "app_x"
+      ],
+      "throws": "migration_reset_foreign_owner"
+    },
+    {
+      "name": "any other foreign owner refuses",
+      "fn": "planWipe",
+      "args": [
+        [
+          {
+            "schema": "public",
+            "kind": "table",
+            "name": "t",
+            "args": "",
+            "owner": "app_x"
+          },
+          {
+            "schema": "public",
+            "kind": "table",
+            "name": "other",
+            "args": "",
+            "owner": "postgres"
+          }
+        ],
+        "app_x"
+      ],
+      "throws": "migration_reset_foreign_owner"
+    },
+    {
+      "name": "a foreign-owned schema drizzle refuses",
+      "fn": "planWipe",
+      "args": [
+        [
+          {
+            "schema": "drizzle",
+            "kind": "schema",
+            "name": "drizzle",
+            "args": "",
+            "owner": "postgres"
+          }
+        ],
+        "app_x"
+      ],
+      "throws": "migration_reset_foreign_owner"
+    },
+    {
+      "name": "an empty database plans nothing",
+      "fn": "planWipe",
+      "args": [[], "app_x"],
+      "returns": []
+    },
+
+    {
+      "name": "lock timeout retries",
+      "fn": "isRetryableWipeError",
+      "args": [{ "code": "55P03" }],
+      "returns": true
+    },
+    {
+      "name": "deadlock retries",
+      "fn": "isRetryableWipeError",
+      "args": [{ "code": "40P01" }],
+      "returns": true
+    },
+    {
+      "name": "a refusal never retries",
+      "fn": "isRetryableWipeError",
+      "args": [{ "code": "migration_reset_foreign_owner" }],
+      "returns": false
+    }
+  ]
+}

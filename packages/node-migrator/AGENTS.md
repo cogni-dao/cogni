@@ -1,0 +1,63 @@
+# node-migrator · AGENTS.md
+
+> Scope: this directory only. Keep ≤150 lines. Do not restate root policies.
+
+## Metadata
+
+- **Owners:** @Cogni-DAO
+- **Status:** draft
+
+## Purpose
+
+The one node Postgres migrator, published as `@cogni-dao/node-migrator` so a sovereign node pins it by exact version instead of carrying a per-fork copy of `migrate.mjs`. Under one advisory lock it checks the drizzle ledger against the image journal, applies the divergence mode, runs drizzle `migrate()`, and prints the V1 receipt. Owner work item: [story.5036](https://cognidao.org/work/items/story.5036), slice 3a.
+
+## Pointers
+
+- [Design: candidate data follows the flighted build](https://cognidao.org/knowledge/candidate-data-follows-build)
+- [How a shared package publishes](https://cognidao.org/knowledge/publish-shared-runtime-core)
+- [Adopt one immutable package release](https://cognidao.org/knowledge/adopt-node-package-release)
+- Operator twin: `scripts/db/migration-divergence.mjs` (pure decisions) and `scripts/db/migrate.mjs`
+
+## Boundaries
+
+```json
+{
+  "layer": "packages",
+  "may_import": [],
+  "must_not_import": [
+    "app",
+    "features",
+    "ports",
+    "core",
+    "adapters",
+    "shared",
+    "services"
+  ]
+}
+```
+
+**External deps:** `drizzle-orm` and `postgres` are peers (one instance in the node image, so `instanceof DrizzleQueryError` holds).
+
+## Public Surface
+
+- **`runMigrations({databaseUrl, migrationsFolder, nodeName, env})`** — throws an Error whose `code` is a safe diagnostic (`diagnosticCode(err)`); never print `err.message`.
+- **`@cogni-dao/node-migrator/cli`** — the runnable entry and `bin`. A node image's `/app/app/migrate.mjs` is the one-line shim `import "@cogni-dao/node-migrator/cli";`. Reads `DATABASE_URL`, `NODE_NAME`, argv[2] (migrations dir); exit 2 for missing input, 1 for failure.
+- **Pure functions** (`divergence.ts`): `resolveDivergenceMode`, `firstDivergentIndex`, `planDivergence`, `planAllocations`, `planWipe`, `withWipeRetries`, `parseAcceptedHashes`.
+- **Lines** (`receipt.ts`): `COGNI_MIGRATION_RECEIPT_V1 {node, declared, applied, capabilities: ["reset"]}` and `COGNI_MIGRATION_RESET_V1 {node, reason, firstDivergentIndex, abandonedAllocations}`.
+
+## Behavior
+
+- **Modes** (`MIGRATION_DIVERGENCE`): `refuse` (default; unknown values too) fails `migration_history_unknown`; `report` logs and continues; `reset` wipes and re-migrates, honored only when `DEPLOY_ENVIRONMENT=candidate-a`.
+- **Accepted hashes:** `migrations/meta/accepted-hashes.json`, `{"accepted":[{"when":<journal when>,"tag":"<optional>","hashes":["<64 hex>"]}]}`. Absent means none. A slot the journal does not declare, a bad hash or a duplicate slot refuses `migration_accepted_hashes_invalid`.
+- **Reset (T1):** under the lock, `lock_timeout` 30 s, at most 3 tries, one DROP per object the app role owns in `public`, then schema `drizzle`. Never `DROP OWNED BY`; schema `public` stays, so grants and default privileges survive. Skips only `public.database_recovery_probe()`; any other foreign owner refuses `migration_reset_foreign_owner`. T2 is the normal `migrate()`.
+- **Allocation guard:** a table `akash_tx_allocations` with open rows (`preparing`, `allocated`) refuses `migration_reset_open_allocations` unless `MIGRATION_RESET_ABANDON_ALLOCATIONS=test-fleet`. A node without the table has nothing to guard.
+
+## Invariants
+
+- The pure functions are twinned in the cogni monorepo (`scripts/db/migration-divergence.mjs`); `tests/packages/node-migrator/parity.test.ts` runs `tests/fixtures/divergence-cases.json` through both. Change both, or neither.
+- No new boot failure for preview or production: those keep `refuse`/`report` from the operator binding; `reset` never leaves candidate-a.
+- Not in scope: Doltgres, seeds, Temporal schedule reconciliation, the explicit reset request id.
+
+## Publish
+
+Registry entry in `cogni-dao/node-template` `.github/workflows/publish-packages.yml`: `{"name":"@cogni-dao/node-migrator","dir":"packages/node-migrator","tagPrefix":"node-migrator-v"}` plus the `node-migrator-v*` tag filter; tag `node-migrator-v<package.json version>`. Distribution is a Release asset, not a registry.
