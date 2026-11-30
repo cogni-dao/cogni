@@ -52,12 +52,18 @@ The one node Postgres migrator, published as `@cogni-dao/node-migrator` so a sov
 - **Reset (T1):** under the lock, `lock_timeout` 30 s, at most 3 tries, one DROP per object the app role owns in `public`, then schema `drizzle`. Never `DROP OWNED BY`; schema `public` stays, so grants and default privileges survive. Skips only `public.database_recovery_probe()`; any other foreign owner refuses `migration_reset_foreign_owner`. T2 is the normal `migrate()`.
 - **Allocation guard:** a table `akash_tx_allocations` with open rows (`preparing`, `allocated`) refuses `migration_reset_open_allocations` unless `MIGRATION_RESET_ABANDON_ALLOCATIONS=test-fleet`. A node without the table has nothing to guard.
 
+## Responsibilities
+
+- This directory **does**: ledger-versus-journal prefix check, the refuse/report/reset modes, the T1 app-owned wipe, drizzle `migrate()` under an advisory lock, the V1 receipt and reset lines
+- This directory **does not**: migrate Doltgres, seed data, reconcile Temporal schedules, read a request id, or decide which environment gets which mode (the operator binding does)
+
 ## Invariants
 
 - The pure functions are twinned in the cogni monorepo (`scripts/db/migration-divergence.mjs`); `tests/packages/node-migrator/parity.test.ts` runs `tests/fixtures/divergence-cases.json` through both. Change both, or neither.
 - No new boot failure for preview or production: those keep `refuse`/`report` from the operator binding; `reset` never leaves candidate-a.
 - Not in scope: Doltgres, seeds, Temporal schedule reconciliation, the explicit reset request id.
 
-## Publish
+## Notes
 
+**Publish.** 
 Registry entry in `cogni-dao/node-template` `.github/workflows/publish-packages.yml`: `{"name":"@cogni-dao/node-migrator","dir":"packages/node-migrator","tagPrefix":"node-migrator-v"}` plus the `node-migrator-v*` tag filter; tag `node-migrator-v<package.json version>`. Distribution is a Release asset, not a registry.
