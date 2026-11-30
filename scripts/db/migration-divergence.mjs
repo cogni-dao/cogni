@@ -93,6 +93,7 @@ export function planAllocations(open, abandonBinding) {
   if (abandonBinding?.trim() !== ABANDON_ALLOCATIONS_BINDING)
     throw refuse("migration_reset_open_allocations");
   return open.map((row) => ({
+    walletScope: String(row.walletScope),
     cogniKey: String(row.cogniKey),
     // `akash_tx_allocations.external_name` is the provider handle (dseq); it exists for every
     // allocation that reached the provider, unlike compute_provider_outcomes.lease_id (boot outcomes only).

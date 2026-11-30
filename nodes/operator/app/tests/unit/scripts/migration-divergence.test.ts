@@ -109,7 +109,7 @@ describe("planDivergence", () => {
 });
 
 describe("planAllocations", () => {
-  const open = [{ cogniKey: "nd:k", externalName: "777" }];
+  const open = [{ walletScope: "w", cogniKey: "nd:k", externalName: "777" }];
 
   it("passes when nothing is open and refuses open ones without the binding", () => {
     expect(planAllocations([], undefined)).toEqual([]);
@@ -124,12 +124,12 @@ describe("planAllocations", () => {
   it("lists every abandoned key and provider handle under the test-fleet binding", () => {
     expect(
       planAllocations(
-        [...open, { cogniKey: "nd:j", externalName: null }],
+        [...open, { walletScope: "w", cogniKey: "nd:j", externalName: null }],
         "test-fleet"
       )
     ).toEqual([
-      { cogniKey: "nd:k", externalName: "777" },
-      { cogniKey: "nd:j", externalName: null },
+      { walletScope: "w", cogniKey: "nd:k", externalName: "777" },
+      { walletScope: "w", cogniKey: "nd:j", externalName: null },
     ]);
   });
 });

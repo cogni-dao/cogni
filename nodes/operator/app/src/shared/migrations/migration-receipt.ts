@@ -148,6 +148,7 @@ export interface MigrationReset {
   readonly reason: "divergent";
   readonly firstDivergentIndex: number;
   readonly abandonedAllocations: readonly {
+    readonly walletScope: string;
     readonly cogniKey: string;
     readonly externalName: string | null;
   }[];
@@ -176,9 +177,16 @@ export function parseMigrationReset(stdout: string): MigrationReset | null {
     )
       continue;
     const abandoned = body.abandonedAllocations.filter(
-      (a): a is { cogniKey: string; externalName: string | null } =>
+      (
+        a
+      ): a is {
+        walletScope: string;
+        cogniKey: string;
+        externalName: string | null;
+      } =>
         typeof a === "object" &&
         a !== null &&
+        typeof (a as { walletScope?: unknown }).walletScope === "string" &&
         typeof (a as { cogniKey?: unknown }).cogniKey === "string" &&
         ((a as { externalName?: unknown }).externalName === null ||
           typeof (a as { externalName?: unknown }).externalName === "string")

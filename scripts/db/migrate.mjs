@@ -291,15 +291,22 @@ async function detectDivergence(client, folder) {
   );
 }
 
-/** Open paid-lease receipts. Fail closed: a table that exists but cannot be read refuses the reset. */
-async function readOpenAllocations(client) {
-  const [present] = await client`
+/**
+ * Open paid-lease receipts, read INSIDE a T1 attempt after the table is locked ACCESS EXCLUSIVE:
+ * a writer mid-transaction finishes first and a new one waits for commit, so no allocation opens
+ * between this read and the wipe. Fail closed: a table that exists but cannot be read refuses.
+ */
+async function readOpenAllocations(tx) {
+  const [present] = await tx`
     SELECT pg_catalog.to_regclass('public.akash_tx_allocations') IS NOT NULL AS present`;
   if (!present?.present) return [];
-  return await client`
-    SELECT cogni_key AS "cogniKey", external_name AS "externalName"
+  await tx.unsafe(
+    "LOCK TABLE public.akash_tx_allocations IN ACCESS EXCLUSIVE MODE"
+  );
+  return await tx`
+    SELECT wallet_scope AS "walletScope", cogni_key AS "cogniKey", external_name AS "externalName"
     FROM public.akash_tx_allocations
-    WHERE state IN ${client(OPEN_ALLOCATION_STATES)}
+    WHERE state IN ${tx(OPEN_ALLOCATION_STATES)}
     ORDER BY created_at ASC, cogni_key ASC`;
 }
 
@@ -349,18 +356,25 @@ async function readWipeObjects(tx) {
 }
 
 /**
- * T1. One transaction under the advisory lock: lock_timeout 30s, at most 3 tries. Drops each
- * app-owned object by name (never DROP OWNED BY: that would erase grants and default privileges)
- * and schema drizzle; schema public stays. A foreign owner refuses before any DROP runs.
+ * T1. One transaction under the advisory lock: lock_timeout 30s, at most 3 tries. Plans the drops
+ * (a foreign owner refuses before any lock or DROP), locks and reads the open allocations
+ * (refusing unless the test-fleet binding is set), then drops each app-owned object by name
+ * (never DROP OWNED BY: that would erase grants and default privileges) and schema drizzle;
+ * schema public stays. Returns the abandoned allocations of the committed attempt.
  */
-async function wipeOwnedObjects(client, wipe) {
-  await withWipeRetries(
+async function wipeOwnedObjects(client, wipe, abandonBinding) {
+  return await withWipeRetries(
     () =>
       client.begin(async (tx) => {
         await tx`SELECT pg_catalog.set_config('lock_timeout', ${wipe.lockTimeout}, true)`;
         const [{ role }] = await tx`SELECT current_user AS role`;
-        for (const statement of planWipe(await readWipeObjects(tx), role))
-          await tx.unsafe(statement);
+        const statements = planWipe(await readWipeObjects(tx), role);
+        const abandoned = planAllocations(
+          await readOpenAllocations(tx),
+          abandonBinding
+        );
+        for (const statement of statements) await tx.unsafe(statement);
+        return abandoned;
       }),
     { maxTries: wipe.maxTries }
   );
@@ -378,11 +392,11 @@ async function followBuild(client, folder) {
     );
     return false;
   }
-  const abandoned = planAllocations(
-    await readOpenAllocations(client),
+  const abandoned = await wipeOwnedObjects(
+    client,
+    plan.wipe,
     process.env.MIGRATION_RESET_ABANDON_ALLOCATIONS
   );
-  await wipeOwnedObjects(client, plan.wipe);
   console.log(
     `${RESET_MARKER} ${JSON.stringify({
       node: NODE,

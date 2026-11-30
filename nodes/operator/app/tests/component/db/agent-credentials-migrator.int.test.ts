@@ -2083,7 +2083,11 @@ describe("actual operator migration runner", { timeout: 30_000 }, () => {
     });
     expect(allowed.code, allowed.output).toBe(0);
     expect(parseMigrationReset(allowed.output)?.abandonedAllocations).toEqual([
-      { cogniKey: "nd:fixture:open:1", externalName: "dseq-777" },
+      {
+        walletScope: `akash-console:akash1${"a".repeat(38)}`,
+        cogniKey: "nd:fixture:open:1",
+        externalName: "dseq-777",
+      },
     ]);
     expect(await markerExists(f)).toBe(false);
   });

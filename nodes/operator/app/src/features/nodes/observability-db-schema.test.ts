@@ -72,7 +72,13 @@ describe("parseMigrationReset", () => {
     node: "operator",
     reason: "divergent",
     firstDivergentIndex: 72,
-    abandonedAllocations: [{ cogniKey: "nd:k", externalName: "777" }],
+    abandonedAllocations: [
+      {
+        walletScope: "akash-console:akash1x",
+        cogniKey: "nd:k",
+        externalName: "777",
+      },
+    ],
   };
 
   it("reads the last well-formed reset line", () => {
