@@ -156,6 +156,7 @@ import {
 import { type MeshPlane, meshSecretName } from "./mesh-plane";
 import type { NodeSubstrateGrant } from "./mesh-policy";
 import {
+  MIGRATION_OWNED_KEYS,
   nodeAppEnv,
   nodeAppSecretKeys,
   nodeAppSubstrateBinding,
@@ -1126,6 +1127,14 @@ export class NodeDeploySequencer {
     if (nodeApp && w.bindings.some((b) => b.env === "DOMAIN"))
       throw new DependencyNotReady(
         "DOMAIN is reserved for the operator issuer"
+      );
+    // story.5036: a state binding is applied after nodeAppEnv, so it must not name a migrator key either.
+    const ownedBinding = nodeApp
+      ? w.bindings.find((b) => MIGRATION_OWNED_KEYS.has(b.env))
+      : undefined;
+    if (ownedBinding)
+      throw new DependencyNotReady(
+        `${ownedBinding.env} is reserved for the operator's database reset control`
       );
     const states = [...new Set(w.bindings.map((b) => b.workload))];
     for (const stateName of states) {

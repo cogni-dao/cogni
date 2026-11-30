@@ -22,7 +22,8 @@
  *     is `reset_unsupported` until its request row and schedule step ship (design cohort 0b).
  *   - SHARED_DATABASE_GUARD: the node's candidate database is shared with its open test envs (story.5159). While
  *     any is held, 409 `reset_blocked_test_envs` lists them; the caller closes them first.
- *   - ONE_RESET_PER_10_MIN: a reset release recorded under 10 minutes ago is 429 `reset_rate_limited`.
+ *   - ONE_RESET_PER_10_MIN: when the lane's current release is a reset under 10 minutes old, 429
+ *     `reset_rate_limited`. A newer flight in between is a new build, and a reset of it is a new request.
  *   - NEW_RELEASE_EVERY_CALL: each call records a new release row (a new id), so a repeat call is a new request and
  *     a restart of one release never resets twice.
  *   - AUDIT: `deploy.database.reset_requested {nodeId, env, actor}` after the release is recorded.

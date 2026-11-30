@@ -294,6 +294,11 @@ const MIGRATION_RESERVED_KEYS = [
 const MIGRATION_REQUEST_FIELDS = {
   MIGRATION_RESET_REQUEST_ID: (requestId: string) => requestId,
 };
+/** Every migrator key the operator owns; a state binding may not name one either (sequencer). */
+export const MIGRATION_OWNED_KEYS: ReadonlySet<string> = new Set([
+  ...MIGRATION_RESERVED_KEYS,
+  ...Object.keys(MIGRATION_REQUEST_FIELDS),
+]);
 
 function fieldValues<T>(
   fields: Readonly<Record<string, (input: T) => string>>,
@@ -511,11 +516,7 @@ export function nodeAppEnv(input: NodeAppEnvInput): Record<string, string> {
   // CANDIDATE_DATA_FOLLOWS_BUILD (explicit-only): after the bucket, drop every migrator key a bucket may carry
   // (a declared secret named MIGRATION_DIVERGENCE would turn automatic reset back on; a forged request id would
   // wipe without a request). Then only a reset release on candidate-a carries its own request id.
-  for (const key of [
-    ...MIGRATION_RESERVED_KEYS,
-    ...Object.keys(MIGRATION_REQUEST_FIELDS),
-  ])
-    delete e[key];
+  for (const key of MIGRATION_OWNED_KEYS) delete e[key];
   if (
     input.env === MIGRATION_RESET_ENV &&
     !input.testEnv &&

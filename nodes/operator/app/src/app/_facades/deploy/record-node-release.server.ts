@@ -98,6 +98,9 @@ import {
 import { EVENT_NAMES } from "@/shared/observability";
 import { canWriteSecretsLane } from "@/shared/secrets/secrets-lane-trust.data";
 
+/** RESET_PENDING: a reset release this young may not have run its migrator yet (story.5036). */
+const RESET_PENDING_MS = 10 * 60 * 1000;
+
 /**
  * G4 canary-only exception: the one production state workload admitted before backups exist. It
  * holds only for the operator's OWN node (`getNodeId()`), never for another node's `canary-db`.
@@ -313,6 +316,28 @@ export async function recordNodeRelease(
       workload,
     });
     if (existing) return refused(409, { error: "state_workload_exists" });
+  }
+
+  // RESET_PENDING (story.5036): a test env shares the node's candidate database; one opened while a reset
+  // release is still young would be wiped under it.
+  if (input.testEnv) {
+    const appDesired = await store.getDesired({
+      nodeId: node.id,
+      env,
+      workload: TEST_ENV_SOURCE_WORKLOAD,
+    });
+    const appRelease = appDesired
+      ? await store.getRelease(appDesired.releaseId)
+      : undefined;
+    if (
+      appRelease?.spec.resetRequested &&
+      Date.now() - appRelease.createdAt.getTime() < RESET_PENDING_MS
+    )
+      return refused(409, {
+        error: "reset_pending",
+        message:
+          "this node's candidate database has a reset in progress; open the test env after it lands",
+      });
   }
 
   // CAP (story.5159): a refusal, never a queue. Counted before any side effect (secret generation, the row).

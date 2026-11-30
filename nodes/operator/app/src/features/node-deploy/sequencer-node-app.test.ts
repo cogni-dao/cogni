@@ -893,6 +893,31 @@ describe("node app runtime env (task.5405)", () => {
     expect(JSON.stringify(h.log.lines)).toContain("DOMAIN is reserved");
   });
 
+  it("refuses a state binding targeting a migrator key (story.5036) before paying", async () => {
+    const h = harness();
+    await h.store.recordRelease({
+      nodeId: POLY_ID,
+      env: ENV,
+      workload: "canary",
+      sourceSha: SHA_1,
+      spec: canaryApp({
+        secretKeys: DECLARED,
+        bindings: [
+          { env: "MIGRATION_RESET_REQUEST_ID", workload: "canary-db" },
+        ],
+        expose: { http: { host: POLY_HOST } },
+      }),
+      createdBy: "test",
+    });
+    expect(await h.seq.step(h.key(POLY_ID, "canary"))).toBe(
+      "waiting_dependency"
+    );
+    expect(appCreates(h)).toHaveLength(0);
+    expect(JSON.stringify(h.log.lines)).toContain(
+      "MIGRATION_RESET_REQUEST_ID is reserved"
+    );
+  });
+
   it("a fleet-inherited key present in the bucket but not declared is NOT injected; a declared secret_ref is", async () => {
     const h = harness();
     await stateUp(h, POLY_ID);
