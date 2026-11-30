@@ -1544,6 +1544,31 @@ describe("qualified cell app releases", () => {
       expect(skips(log)[0]?.fields).toMatchObject({ workload: "sandbox" });
     });
 
+    it("refuses a worker marked none that carries a binder database key, before any receipt", async () => {
+      for (const key of [
+        "DATABASE_URL",
+        "DATABASE_SERVICE_URL",
+        "DATABASE_MIGRATION_URL",
+      ]) {
+        const { actuator, ledger, api, log } = withCell();
+        const base = sibling("sandbox", { databaseBinding: "none" });
+        const spec: ProvisionSpec = {
+          ...base,
+          services: base.services.map((service) => ({
+            ...service,
+            env: { ...service.env, [key]: "postgresql://cell.example/poly" },
+          })),
+        };
+        await expect(actuator.create(production(spec))).rejects.toMatchObject({
+          code: "identity_conflict",
+          message: "worker release carries a cell binder database key",
+        });
+        expect(ledger.rows.has("sandbox")).toBe(false);
+        expect(api.allocateCalls).toBe(0);
+        expect(skips(log)).toHaveLength(0);
+      }
+    });
+
     it("judges the same release without the field: refused before any receipt (absent means binder)", async () => {
       const { actuator, ledger, api, log } = withCell();
       for (const name of ["sandbox", "canary"])

@@ -1338,7 +1338,8 @@ export class AkashTxActuator implements AkashTxActuatorPort {
     // bug.5670: the guard judges the release that BINDS the cell. The node-deploy sequencer states a
     // worker with `spec.databaseBinding: "none"`; absent means judged as the binder (fail closed). This
     // runs only after a cell is found, so a node with no cell logs nothing. A release that retains
-    // storage is never skipped, and a release carrying the binder's own name is always judged.
+    // storage or a binder database key is never skipped, and a release carrying the binder's own
+    // name is always judged.
     if (input.spec) {
       const named = cells.some(
         (receipt) => receipt.binding.nodeSlug === input.workload
@@ -1358,6 +1359,27 @@ export class AkashTxActuator implements AkashTxActuatorPort {
         );
       }
       if (input.spec.databaseBinding === "none" && !named) {
+        // The claim must be true at the last gate before a paid effect: a release that carries a
+        // binder database key is not a worker, whatever its sender says.
+        const carried = input.spec.services.some((service) =>
+          CELL_BINDER_DATABASE_KEYS.some(
+            (key) => service.env?.[key] !== undefined
+          )
+        );
+        if (carried) {
+          this.log.warn(
+            {
+              cogniKey: input.cogniKey,
+              workload: input.workload,
+              reason: "worker_carries_binder_key",
+            },
+            "akash_tx_identity_conflict"
+          );
+          throw new AkashTxError(
+            "identity_conflict",
+            "worker release carries a cell binder database key"
+          );
+        }
         this.log.info(
           {
             cogniKey: input.cogniKey,
@@ -2300,6 +2322,13 @@ export class AkashTxActuator implements AkashTxActuatorPort {
     return new AkashTxError(code, "allocation ledger unavailable");
   }
 }
+
+/** The cell's Postgres keys the operator binds only into the binder (bug.5670). */
+const CELL_BINDER_DATABASE_KEYS = [
+  "DATABASE_URL",
+  "DATABASE_SERVICE_URL",
+  "DATABASE_MIGRATION_URL",
+] as const;
 
 /** Persistent volumes cannot opt out of retention by omitting a caller flag. */
 function retainsStorage(spec: ProvisionSpec): boolean {
