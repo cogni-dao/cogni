@@ -210,16 +210,6 @@ async function withConnection(fn) {
   }
 }
 
-/** One-time operator cutover: native absence precedes any migrator write. */
-export async function auditOperatorProducerDrain(sql) {
-  if (process.env.NODE_NAME !== "operator")
-    throw new Error("operator_drain_identity_mismatch");
-  const declared = decodeURIComponent(new URL(url).pathname.slice(1));
-  if (declared !== "knowledge_operator")
-    throw new Error("operator_drain_database_mismatch");
-  return auditDoltProducerDrain(sql, declared);
-}
-
 /**
  * Internal native audit for a runner-verified owning-node maintenance boundary.
  * expectedDatabase comes from the immutable catalog slug's canonical normalizer,
@@ -435,27 +425,6 @@ async function migrate(folder, before) {
 /** Runtime init uses the same owner/guard realm as ordinary repaired writers. */
 export async function migrateDoltgres(folder) {
   return migrate(folder);
-}
-
-// Only the three operator overlay declarations call this one-time entry.
-// Generic fork/node CLI migration never opts into owner cutover authority.
-export async function migrateOperatorAfterNativeDrain(folder) {
-  // Covers connection, prime and reserve, not only SQL after acquisition.
-  const deadline = setTimeout(() => {
-    console.error("operator_drain_native_audit_deadline");
-    process.exit(1);
-  }, 90_000);
-  try {
-    await migrate(folder, async (sql) => {
-      await auditOperatorProducerDrain(sql);
-      clearTimeout(deadline);
-    });
-  } catch (error) {
-    // This export is the explicit operator init entry, not a general library API.
-    terminateMigration(error);
-  } finally {
-    clearTimeout(deadline);
-  }
 }
 
 if (
