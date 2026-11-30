@@ -204,14 +204,39 @@ describe("operator database connection envelope", () => {
     ).toContain("operator-control-v1");
   });
 
-  function assertBoundedOverlay(document: ReturnType<typeof parse>) {
-    // bug.5018: no overlay may override replicas or the rollout strategy; base RollingUpdate 0/1 is the budget.
-    expect(yaml.stringify(document)).not.toMatch(
+  /** bug.5018 PREVIEW_NO_SURGE: the one allowed strategy patch, preview operator only. */
+  const PREVIEW_RECREATE = {
+    op: "replace",
+    path: "/spec/strategy",
+    value: { type: "Recreate" },
+  };
+
+  function assertBoundedOverlay(
+    document: ReturnType<typeof parse>,
+    allowRecreate = false
+  ) {
+    const copy = structuredClone(document);
+    for (const patch of copy.patches ?? []) {
+      if (typeof patch.patch !== "string") continue;
+      const operations = yaml.parse(patch.patch);
+      if (!Array.isArray(operations)) continue;
+      const strategy = operations.filter((op) =>
+        String(op.path).startsWith("/spec/strategy")
+      );
+      if (!strategy.length) continue;
+      expect(allowRecreate).toBe(true);
+      expect(strategy).toEqual([PREVIEW_RECREATE]);
+      patch.patch = yaml.stringify(
+        operations.filter((op) => !strategy.includes(op))
+      );
+    }
+    // no overlay may override replicas or the rollout strategy; base RollingUpdate 0/1 is the budget.
+    expect(yaml.stringify(copy)).not.toMatch(
       /\b(?:replicas|maxSurge|maxUnavailable)\s*:|\/spec\/(?:replicas|strategy)/u
     );
   }
 
-  it("refuses replica and rollout-strategy overrides in every operator overlay", () => {
+  it("refuses replica and rollout-strategy overrides; only preview keeps its PREVIEW_NO_SURGE Recreate", () => {
     expect(parse("infra/k8s/base/node-app/deployment.yaml").spec.replicas).toBe(
       1
     );
@@ -219,21 +244,22 @@ describe("operator database connection envelope", () => {
       const overlay = parse(
         `infra/k8s/overlays/${env}/operator/kustomization.yaml`
       );
-      assertBoundedOverlay(overlay);
+      assertBoundedOverlay(overlay, env === "preview");
       const extra = structuredClone(overlay);
       extra.patches.push({
         target: { kind: "Deployment", name: "node-app" },
         patch: "- op: replace\n  path: /spec/replicas\n  value: 2",
       });
-      expect(() => assertBoundedOverlay(extra)).toThrow();
-      const recreate = structuredClone(overlay);
-      recreate.patches.push({
-        target: { kind: "Deployment", name: "node-app" },
-        patch:
-          "- op: replace\n  path: /spec/strategy\n  value: {type: Recreate}",
-      });
-      expect(() => assertBoundedOverlay(recreate)).toThrow();
+      expect(() => assertBoundedOverlay(extra, env === "preview")).toThrow();
     }
+    const candidate = parse(
+      "infra/k8s/overlays/candidate-a/operator/kustomization.yaml"
+    );
+    candidate.patches.push({
+      target: { kind: "Deployment", name: "node-app" },
+      patch: "- op: replace\n  path: /spec/strategy\n  value: {type: Recreate}",
+    });
+    expect(() => assertBoundedOverlay(candidate)).toThrow();
   });
 
   it("keeps service capacity beyond both advisory reservations and preserves app-role actuator access", () => {
