@@ -47,6 +47,11 @@
  *     copy that is not a plain stateless http app (422 `test_env_unsupported`), refuses over the cap (409
  *     `test_env_cap`, counted before any side effect and again after the row exists, so racing requests cannot
  *     leave more than `cap`), and returns the host. Without `testEnv` the v1 path is byte for byte unchanged.
+ *   - DATABASE_RESET (story.5036 slice 2, `POST /api/v1/deploy/databases/reset`): with `databaseReset: true` the
+ *     writer refuses 409 `reset_unsupported` unless the node's repo-spec AT `sourceSha` declares
+ *     `state.database.reset: supported` (CD1: a request the node's migrator cannot honor is never accepted),
+ *     then records the release with `spec.resetRequested: true` (the sequencer turns it into
+ *     `MIGRATION_RESET_REQUEST_ID=<releaseId>`). Always a NEW release row, so a repeat call is a new request.
  *   - G4_STATE_ADMISSION: a new production `state` workload is refused 422 `state_admission_refused`
  *     until the off-provider backup debt row closes; the only exception is the operator node's own
  *     `canary-db`.
@@ -68,6 +73,7 @@ import { createOperatorSecretsPlane } from "@/bootstrap/capabilities/operator-se
 import type { DeployWorkloadInput } from "@/contracts/deploy.workloads.v1.contract";
 import {
   DeclarationError,
+  declaresDatabaseReset,
   generatedSecretRecipes,
   resolveWorkloadDeclaration,
 } from "@/features/node-deploy/declarations";
@@ -112,6 +118,12 @@ export interface RecordNodeReleaseInput {
     info(fields: object, msg: string): void;
   };
   readonly reqId?: string;
+  /**
+   * Record this release as an explicit candidate database reset request (story.5036 slice 2). ABSENT on every
+   * v1 and test-env call. The caller (`POST /api/v1/deploy/databases/reset`) has already pinned `env` to
+   * candidate-a and `workload` to the node's `app`.
+   */
+  readonly databaseReset?: true | undefined;
   /**
    * Record a TEST ENV of the node's `app` instead of the named workload (story.5159, `POST /api/v2/test-envs`).
    * `key` is the new workload key (`te<6 letters>`), `cap` how many test envs the node may hold. ABSENT on every
@@ -248,6 +260,18 @@ export async function recordNodeRelease(
         error: placementRefusal.error,
         message: placementRefusal.message,
       });
+  }
+
+  if (input.databaseReset) {
+    if (input.testEnv || spec.kind !== "app")
+      return refused(422, { error: "database_reset_requires_app" });
+    if (!declaresDatabaseReset(read.repoSpecText))
+      return refused(409, {
+        error: "reset_unsupported",
+        message:
+          "this node's repo-spec at the serving sha does not declare state.database.reset: supported",
+      });
+    spec = { ...spec, resetRequested: true };
   }
 
   let recordedWorkload = workload;

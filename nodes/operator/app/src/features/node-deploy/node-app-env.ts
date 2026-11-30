@@ -52,6 +52,12 @@
  *     query sets `host`, `hostaddr` or `port`, is refused. The bucket names the VM by address today, so a
  *     mesh attempt needs `substrateAddresses`: with none, Doltgres is refused and nothing is paid.
  *   - EGRESS_UNCHANGED: an absent transport is `egress`, byte for byte the composition env above.
+ *   - CANDIDATE_DATA_FOLLOWS_BUILD (story.5036, design hub `candidate-data-follows-build` point 4 and 9):
+ *     a CANDIDATE-A binding carries `MIGRATION_DIVERGENCE=reset`; a release that carries an explicit reset
+ *     request (`resetRequestId`, the release's own id) also carries `MIGRATION_RESET_REQUEST_ID`. Both are
+ *     runtime-owned (`runtimeOwnedEnvKeys`, so a node can neither declare nor bucket-override them) and
+ *     neither is ever set for preview or production, whatever the input says: those lanes keep the
+ *     migrator's `refuse` default (CD6).
  * Side-effects: none
  * Links: infra/crossplane/xcomputeworkload/composition.yaml@37fbd413f1^ (deleted), packages/repo-spec/src/node-app-deployment.ts,
  *   shared/secrets/node-secrets-reserved.data.ts, task.5405
@@ -140,6 +146,12 @@ export interface NodeAppEnvInput {
   readonly secrets: Readonly<Record<string, string>>;
   /** Env names a declared state binding supplies (CD2); not required from the bucket. */
   readonly boundEnvNames?: readonly string[] | undefined;
+  /**
+   * The id of the release that carries an explicit database reset request (`spec.resetRequested`); the
+   * migrator resets once per distinct id. Delivered as `MIGRATION_RESET_REQUEST_ID` on candidate-a ONLY;
+   * ignored for any other env.
+   */
+  readonly resetRequestId?: string | undefined;
 }
 
 const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
@@ -262,6 +274,13 @@ const APP_IDENTITY_FIELDS = {
   APP_BASE_URL: (i: NodeAppEnvInput) => `https://${i.publicHost}`,
 };
 const RELEASE_FIELDS = { RELEASE_SHA: (sourceSha: string) => sourceSha };
+/** The one lane that resets (story.5036): the single-slot, disposable candidate database. */
+const MIGRATION_RESET_ENV = "candidate-a";
+/** The candidate-a migration mode. The migrator also checks DEPLOY_ENVIRONMENT itself (defense in depth). */
+const MIGRATION_MODE_FIELDS = { MIGRATION_DIVERGENCE: () => "reset" };
+const MIGRATION_REQUEST_FIELDS = {
+  MIGRATION_RESET_REQUEST_ID: (requestId: string) => requestId,
+};
 
 function fieldValues<T>(
   fields: Readonly<Record<string, (input: T) => string>>,
@@ -297,6 +316,8 @@ export function runtimeOwnedEnvKeys(
           METRICS_READ_FIELDS,
           APP_IDENTITY_FIELDS,
           RELEASE_FIELDS,
+          MIGRATION_MODE_FIELDS,
+          MIGRATION_REQUEST_FIELDS,
         ]
       : [COMMON_FIELDS];
   return new Set([
@@ -474,6 +495,15 @@ export function nodeAppEnv(input: NodeAppEnvInput): Record<string, string> {
         token: input.metricsToken,
       })
     );
+  // CANDIDATE_DATA_FOLLOWS_BUILD: candidate-a only, after the bucket so no secret can override either key.
+  if (input.env === MIGRATION_RESET_ENV) {
+    Object.assign(e, fieldValues(MIGRATION_MODE_FIELDS, input));
+    if (input.resetRequestId)
+      Object.assign(
+        e,
+        fieldValues(MIGRATION_REQUEST_FIELDS, input.resetRequestId)
+      );
+  }
   // The operator issuer (sign-in origin binding, #3029) is platform identity: it wins over every key above.
   if (!input.operatorDomain)
     throw new Error("operator issuer domain is required");

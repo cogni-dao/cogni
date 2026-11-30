@@ -101,6 +101,75 @@ describe("operator issuer", () => {
   });
 });
 
+describe("candidate database reset binding (story.5036)", () => {
+  const REQUEST = "6b564b98-7a28-4a7f-8b17-c65a1b3e2c96";
+  const candidate = {
+    ...base,
+    env: "candidate-a",
+    substrateHost: "cogni-candidate-a.vm.cognidao.org",
+  };
+
+  it("a candidate-a binding sets MIGRATION_DIVERGENCE=reset and no request id without a reset release", () => {
+    const env = nodeAppEnv({ ...candidate, secrets: profileBucket() });
+    expect(env.MIGRATION_DIVERGENCE).toBe("reset");
+    expect(env.MIGRATION_RESET_REQUEST_ID).toBeUndefined();
+  });
+
+  it("a reset release also delivers MIGRATION_RESET_REQUEST_ID, the release id", () => {
+    const env = nodeAppEnv({
+      ...candidate,
+      resetRequestId: REQUEST,
+      secrets: profileBucket(),
+    });
+    expect(env.MIGRATION_DIVERGENCE).toBe("reset");
+    expect(env.MIGRATION_RESET_REQUEST_ID).toBe(REQUEST);
+  });
+
+  it.each([
+    "preview",
+    "production",
+  ])("%s never gets either key, even when a request id is passed", (envName) => {
+    const env = nodeAppEnv({
+      ...base,
+      env: envName,
+      resetRequestId: REQUEST,
+      secrets: profileBucket(),
+    });
+    expect(env.MIGRATION_DIVERGENCE).toBeUndefined();
+    expect(env.MIGRATION_RESET_REQUEST_ID).toBeUndefined();
+  });
+
+  it("a bucket value cannot override either key on candidate-a", () => {
+    const env = nodeAppEnv({
+      ...candidate,
+      resetRequestId: REQUEST,
+      secretKeys: [
+        ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+        "MIGRATION_DIVERGENCE",
+        "MIGRATION_RESET_REQUEST_ID",
+      ],
+      secrets: {
+        ...profileBucket(),
+        MIGRATION_DIVERGENCE: "report",
+        MIGRATION_RESET_REQUEST_ID: "forged",
+      },
+    });
+    expect(env.MIGRATION_DIVERGENCE).toBe("reset");
+    expect(env.MIGRATION_RESET_REQUEST_ID).toBe(REQUEST);
+  });
+
+  it("makes both keys runtime-owned for an app, so a node cannot declare them (and not for a worker)", () => {
+    const owned = runtimeOwnedEnvKeys("app", [
+      ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+    ]);
+    expect(owned.has("MIGRATION_DIVERGENCE")).toBe(true);
+    expect(owned.has("MIGRATION_RESET_REQUEST_ID")).toBe(true);
+    expect(runtimeOwnedEnvKeys("worker", []).has("MIGRATION_DIVERGENCE")).toBe(
+      false
+    );
+  });
+});
+
 describe("derived scrape token (bug.5641)", () => {
   it("delivers METRICS_TOKEN only when the operator derived one, and it wins over the bucket", () => {
     const none = nodeAppEnv({ ...base, secrets: profileBucket() });

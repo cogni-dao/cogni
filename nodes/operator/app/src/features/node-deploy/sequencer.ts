@@ -1273,6 +1273,8 @@ export class NodeDeploySequencer {
           publicHost,
           operatorDomain: rt.operatorDomain,
           port: w.port,
+          // story.5036: an explicit reset request is the release itself; the migrator resets once per id.
+          ...(w.resetRequested ? { resetRequestId: release.id } : {}),
           databasePoolLimits: policy.databasePoolLimits,
           ...(rt.metricsTokenRoot
             ? {

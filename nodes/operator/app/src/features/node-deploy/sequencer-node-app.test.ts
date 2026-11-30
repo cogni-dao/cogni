@@ -37,7 +37,11 @@ import {
   type WorkloadZoneBinding,
 } from "@/shared/node-registry/fleet-ownership";
 import { selectReleaseBundle } from "./artifact-selection";
-import { DeclarationError, resolveWorkloadDeclaration } from "./declarations";
+import {
+  DeclarationError,
+  hostForEnv,
+  resolveWorkloadDeclaration,
+} from "./declarations";
 import { EdgeRouter, edgeHostRegexFor } from "./edge";
 import { deriveLeaseMetricsToken } from "./lease-metrics";
 import { nodeAppEnv, workerEnv } from "./node-app-env";
@@ -901,6 +905,53 @@ describe("node app runtime env (task.5405)", () => {
       DECLARED.filter((k) => k !== "DATABASE_URL")
     );
     expect(JSON.stringify(h.log.lines)).not.toContain("inherited-");
+  });
+
+  it("a reset release delivers MIGRATION_RESET_REQUEST_ID=<its own id> on candidate-a; an ordinary release and any other env do not (story.5036)", async () => {
+    const run = async (
+      env: string,
+      resetRequested: boolean
+    ): Promise<{ env: Record<string, string>; releaseId: string }> => {
+      const h = harness({ environment: env });
+      const k = (workload: string): WorkloadKey => ({
+        nodeId: POLY_ID,
+        env,
+        workload,
+      });
+      await h.store.recordRelease({
+        ...k("canary-db"),
+        sourceSha: SHA_1,
+        spec: canaryDb(),
+        createdBy: "test",
+      });
+      expect(await h.seq.step(k("canary-db"))).toBe("driven");
+      const { release } = await h.store.recordRelease({
+        ...k("canary"),
+        sourceSha: SHA_1,
+        spec: canaryApp({
+          secretKeys: DECLARED,
+          expose: { http: { host: hostForEnv(POLY_HOST, env) } },
+          ...(resetRequested ? { resetRequested: true as const } : {}),
+        }),
+        createdBy: "test",
+      });
+      expect(await h.seq.step(k("canary"))).toBe("driven");
+      return {
+        env: appCreates(h)[0]?.spec.services[0]?.env ?? {},
+        releaseId: release.id,
+      };
+    };
+    const reset = await run("candidate-a", true);
+    expect(reset.env.MIGRATION_DIVERGENCE).toBe("reset");
+    expect(reset.env.MIGRATION_RESET_REQUEST_ID).toBe(reset.releaseId);
+    const plain = await run("candidate-a", false);
+    expect(plain.env.MIGRATION_DIVERGENCE).toBe("reset");
+    expect(plain.env).not.toHaveProperty("MIGRATION_RESET_REQUEST_ID");
+    for (const other of ["preview", "production"]) {
+      const { env } = await run(other, true);
+      expect(env).not.toHaveProperty("MIGRATION_DIVERGENCE");
+      expect(env).not.toHaveProperty("MIGRATION_RESET_REQUEST_ID");
+    }
   });
 
   it("delivers the derived per-lane scrape token as METRICS_TOKEN only when the operator holds a root (bug.5641)", async () => {

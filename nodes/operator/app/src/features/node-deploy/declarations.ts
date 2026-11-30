@@ -449,6 +449,23 @@ export function resolveWorkloadDeclaration(input: {
 }
 
 /**
+ * Does the node's repo-spec at the serving sha declare `state.database.reset: supported`? (story.5036 slice 2,
+ * CD1: the reset verb never accepts a request its node's migrator cannot honor.) False for an absent flag, an
+ * absent `state` block, or a repo-spec that does not parse (the caller has already resolved the same text
+ * through `resolveWorkloadDeclaration`, so a parse failure here is not reachable in practice).
+ */
+export function declaresDatabaseReset(repoSpecText: string): boolean {
+  try {
+    const spec = parseRepoSpec(
+      parseYaml(repoSpecText, { prettyErrors: false, logLevel: "error" })
+    );
+    return spec.state?.database.reset === "supported";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The generate recipes for a resolved release (bug.5254): every key the spec already carries (app, worker
  * or companion `secretKeys`) that the node catalog declares `source: agent` with a generator. The key SET
  * is the spec's (one derivation, CD2); the catalog only supplies each key's recipe. The inputs passed
