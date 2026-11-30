@@ -910,7 +910,8 @@ describe("node app runtime env (task.5405)", () => {
   it("a reset release delivers MIGRATION_RESET_REQUEST_ID=<its own id> on candidate-a; an ordinary release and any other env do not (story.5036)", async () => {
     const run = async (
       env: string,
-      resetRequested: boolean
+      resetRequested: boolean,
+      workload = "canary"
     ): Promise<{ env: Record<string, string>; releaseId: string }> => {
       const h = harness({ environment: env });
       const k = (workload: string): WorkloadKey => ({
@@ -926,18 +927,21 @@ describe("node app runtime env (task.5405)", () => {
       });
       expect(await h.seq.step(k("canary-db"))).toBe("driven");
       const { release } = await h.store.recordRelease({
-        ...k("canary"),
+        ...k(workload),
         sourceSha: SHA_1,
         spec: canaryApp({
+          name: workload,
           secretKeys: DECLARED,
           expose: { http: { host: hostForEnv(POLY_HOST, env) } },
           ...(resetRequested ? { resetRequested: true as const } : {}),
         }),
         createdBy: "test",
       });
-      expect(await h.seq.step(k("canary"))).toBe("driven");
+      expect(await h.seq.step(k(workload))).toBe("driven");
       return {
-        env: appCreates(h)[0]?.spec.services[0]?.env ?? {},
+        env:
+          h.payer.createRequests.find((r) => r.spec.name === workload)?.spec
+            .services[0]?.env ?? {},
         releaseId: release.id,
       };
     };
@@ -947,6 +951,11 @@ describe("node app runtime env (task.5405)", () => {
     const plain = await run("candidate-a", false);
     expect(plain.env.MIGRATION_DIVERGENCE).toBe("reset");
     expect(plain.env).not.toHaveProperty("MIGRATION_RESET_REQUEST_ID");
+    // a test env shares the node's candidate database: it keeps the migrator default
+    const testEnv = await run("candidate-a", true, "teqwkzmx");
+    expect(testEnv.env.COGNI_REPO_SHA).toBe(SHA_1);
+    expect(testEnv.env).not.toHaveProperty("MIGRATION_DIVERGENCE");
+    expect(testEnv.env).not.toHaveProperty("MIGRATION_RESET_REQUEST_ID");
     for (const other of ["preview", "production"]) {
       const { env } = await run(other, true);
       expect(env).not.toHaveProperty("MIGRATION_DIVERGENCE");

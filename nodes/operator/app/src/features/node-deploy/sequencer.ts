@@ -119,6 +119,7 @@ import {
   consecutiveFailures,
   headscaleKeyId,
   IN_FLIGHT_PHASES,
+  isTestEnvKey,
   keyString,
   NodeRuntimeSecretsError,
   PayerError,
@@ -1275,6 +1276,8 @@ export class NodeDeploySequencer {
           port: w.port,
           // story.5036: an explicit reset request is the release itself; the migrator resets once per id.
           ...(w.resetRequested ? { resetRequestId: release.id } : {}),
+          // A test env shares the node's candidate database: it never carries a reset binding.
+          ...(isTestEnvKey(key.workload) ? { testEnv: true } : {}),
           databasePoolLimits: policy.databasePoolLimits,
           ...(rt.metricsTokenRoot
             ? {

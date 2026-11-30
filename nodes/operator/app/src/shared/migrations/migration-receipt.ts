@@ -142,11 +142,20 @@ export function hasMissingMigrations(
   return (drift?.missing.length ?? 0) > 0;
 }
 
-/** What a reset line says: which node, why, where the ledger diverged, which paid allocations were abandoned. */
+/** Why a migrator reset the database: its ledger diverged from the build's journal, or a verb asked (story.5036). */
+export type MigrationResetReason = "divergent" | "requested";
+
+/**
+ * What a reset line says: which node, why, which request (a `requested` reset names the
+ * `MIGRATION_RESET_REQUEST_ID` it honored), where the ledger diverged (`null` when it did not, as for a
+ * requested reset of a ledger that was a prefix), and which paid allocations were abandoned.
+ * TWIN of the line `@cogni-dao/node-migrator` prints; `requestId` is absent on lines that carry none.
+ */
 export interface MigrationReset {
   readonly node: string;
-  readonly reason: "divergent";
-  readonly firstDivergentIndex: number;
+  readonly reason: MigrationResetReason;
+  readonly requestId?: string;
+  readonly firstDivergentIndex: number | null;
   readonly abandonedAllocations: readonly {
     readonly walletScope: string;
     readonly cogniKey: string;
@@ -171,8 +180,10 @@ export function parseMigrationReset(stdout: string): MigrationReset | null {
     if (typeof parsed !== "object" || parsed === null) continue;
     const body = parsed as Record<string, unknown>;
     if (
-      body.reason !== "divergent" ||
-      typeof body.firstDivergentIndex !== "number" ||
+      (body.reason !== "divergent" && body.reason !== "requested") ||
+      (body.firstDivergentIndex !== null &&
+        typeof body.firstDivergentIndex !== "number") ||
+      (body.requestId !== undefined && typeof body.requestId !== "string") ||
       !Array.isArray(body.abandonedAllocations)
     )
       continue;
@@ -194,8 +205,11 @@ export function parseMigrationReset(stdout: string): MigrationReset | null {
     if (abandoned.length !== body.abandonedAllocations.length) continue;
     found = {
       node: typeof body.node === "string" ? body.node : "unknown",
-      reason: "divergent",
-      firstDivergentIndex: body.firstDivergentIndex,
+      reason: body.reason,
+      ...(typeof body.requestId === "string"
+        ? { requestId: body.requestId }
+        : {}),
+      firstDivergentIndex: body.firstDivergentIndex as number | null,
       abandonedAllocations: abandoned,
     };
   }

@@ -139,6 +139,17 @@ describe("candidate database reset binding (story.5036)", () => {
     expect(env.MIGRATION_RESET_REQUEST_ID).toBeUndefined();
   });
 
+  it("a test env on candidate-a never gets either key, even with a request id (it shares the slot's database)", () => {
+    const env = nodeAppEnv({
+      ...candidate,
+      testEnv: true,
+      resetRequestId: REQUEST,
+      secrets: profileBucket(),
+    });
+    expect(env.MIGRATION_DIVERGENCE).toBeUndefined();
+    expect(env.MIGRATION_RESET_REQUEST_ID).toBeUndefined();
+  });
+
   it("a bucket value cannot override either key on candidate-a", () => {
     const env = nodeAppEnv({
       ...candidate,

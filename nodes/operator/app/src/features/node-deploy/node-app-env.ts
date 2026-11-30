@@ -56,7 +56,8 @@
  *     a CANDIDATE-A binding carries `MIGRATION_DIVERGENCE=reset`; a release that carries an explicit reset
  *     request (`resetRequestId`, the release's own id) also carries `MIGRATION_RESET_REQUEST_ID`. Both are
  *     runtime-owned (`runtimeOwnedEnvKeys`, so a node can neither declare nor bucket-override them) and
- *     neither is ever set for preview or production, whatever the input says: those lanes keep the
+ *     neither is ever set for a story.5159 test env (it shares the slot's database) or for preview or
+ *     production, whatever the input says: those lanes keep the
  *     migrator's `refuse` default (CD6).
  * Side-effects: none
  * Links: infra/crossplane/xcomputeworkload/composition.yaml@37fbd413f1^ (deleted), packages/repo-spec/src/node-app-deployment.ts,
@@ -152,6 +153,12 @@ export interface NodeAppEnvInput {
    * ignored for any other env.
    */
   readonly resetRequestId?: string | undefined;
+  /**
+   * This binding is a story.5159 TEST ENV (`te<6 letters>`). It shares the node's candidate database with the
+   * `app` lane, so it never carries a reset binding (neither key): it keeps the migrator default, and a test env
+   * at a PR sha can never wipe the slot's database.
+   */
+  readonly testEnv?: boolean | undefined;
 }
 
 const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
@@ -496,7 +503,7 @@ export function nodeAppEnv(input: NodeAppEnvInput): Record<string, string> {
       })
     );
   // CANDIDATE_DATA_FOLLOWS_BUILD: candidate-a only, after the bucket so no secret can override either key.
-  if (input.env === MIGRATION_RESET_ENV) {
+  if (input.env === MIGRATION_RESET_ENV && !input.testEnv) {
     Object.assign(e, fieldValues(MIGRATION_MODE_FIELDS, input));
     if (input.resetRequestId)
       Object.assign(
