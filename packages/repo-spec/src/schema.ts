@@ -898,16 +898,21 @@ export const nodeStateSpecSchema = z
   .object({
     database: z
       .object({
+        /**
+         * Placement for every promotion environment. Optional so a node can state only `reset`
+         * (story.5036): when present, all three keys stay required (no silent fallback).
+         */
         environments: z
           .object({
             "candidate-a": databasePlacementSchema,
             preview: databasePlacementSchema,
             production: databasePlacementSchema,
           })
-          .strict(),
+          .strict()
+          .optional(),
         /**
-         * story.5036 slice 2: the node declares that its own migrator, in the image built at this sha, honors
-         * `MIGRATION_DIVERGENCE=reset` and `MIGRATION_RESET_REQUEST_ID` on candidate-a. The operator's
+         * story.5036 (design v12, explicit-only): the node declares that its own migrator, in the image built at
+         * this sha, resets on a candidate-a `MIGRATION_RESET_REQUEST_ID` (`@cogni-dao/node-migrator`). The operator's
          * `POST /api/v1/deploy/databases/reset` refuses (409 `reset_unsupported`) unless it reads this at the
          * serving sha. Absent = unsupported. A claim travels with the build that implements it.
          */
