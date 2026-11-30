@@ -223,6 +223,13 @@ patches:
       kind: Deployment
       name: node-app
     patch: |
+      # bug.5018 PREVIEW_NO_SURGE: the preview VM has 5.9 GiB and about 0.8 GiB free, so a surge
+      # operator pod starved it (2026-11-30 09:07Z: 273 MiB free, load 72, k3s API hung). Preview has
+      # no users, so it keeps Recreate. Candidate-a and production (16 GiB) roll with zero downtime.
+      # Exit: resize the preview VM to the candidate-a/production size, then delete these three lines.
+      - op: replace
+        path: /spec/strategy
+        value: {type: Recreate}
       - op: add
         path: /spec/template/spec/initContainers/-
         value:
