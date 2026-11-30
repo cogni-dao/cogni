@@ -465,26 +465,6 @@ patches:
             mountPath: /var/run/secrets/openbao
             readOnly: true
 
-  # story.5036: candidate-a is a one-slot lane whose database follows the build flighted to it. When
-  # the ledger is not a prefix of this image's journal (another PR's unmerged migration), the
-  # `migrate` initContainer (index 0, before migrate-doltgres is appended) wipes the node's own
-  # objects and re-migrates. ONLY this overlay sets these; base, preview and production stay unset
-  # (= refuse). tests/ci-invariants/migration-divergence-binding.spec.ts pins that. Distinct env
-  # indexes (base has DATABASE_URL at 0) keep the two ops separate leaves for the parity spec.
-  - target:
-      kind: Deployment
-      name: node-app
-    patch: |
-      - op: add
-        path: /spec/template/spec/initContainers/0/env/1
-        value:
-          name: MIGRATION_DIVERGENCE
-          value: reset
-      - op: add
-        path: /spec/template/spec/initContainers/0/env/2
-        value:
-          name: MIGRATION_RESET_ABANDON_ALLOCATIONS
-          value: test-fleet
   # task.0423: Doltgres knowledge-plane migrator runs as a second initContainer
   # on the operator Deployment. DATABASE_URL maps to DOLTGRES_URL (separate from
   # the Postgres DATABASE_URL the main container + first initContainer use).

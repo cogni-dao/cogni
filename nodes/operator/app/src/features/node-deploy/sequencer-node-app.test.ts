@@ -946,10 +946,11 @@ describe("node app runtime env (task.5405)", () => {
       };
     };
     const reset = await run("candidate-a", true);
-    expect(reset.env.MIGRATION_DIVERGENCE).toBe("reset");
+    expect(reset.env).not.toHaveProperty("MIGRATION_DIVERGENCE");
     expect(reset.env.MIGRATION_RESET_REQUEST_ID).toBe(reset.releaseId);
+    // explicit-only (design v12): an ordinary candidate release refuses on divergence, it never resets
     const plain = await run("candidate-a", false);
-    expect(plain.env.MIGRATION_DIVERGENCE).toBe("reset");
+    expect(plain.env).not.toHaveProperty("MIGRATION_DIVERGENCE");
     expect(plain.env).not.toHaveProperty("MIGRATION_RESET_REQUEST_ID");
     // a test env shares the node's candidate database: it keeps the migrator default
     const testEnv = await run("candidate-a", true, "teqwkzmx");

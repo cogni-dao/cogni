@@ -109,19 +109,19 @@ describe("candidate database reset binding (story.5036)", () => {
     substrateHost: "cogni-candidate-a.vm.cognidao.org",
   };
 
-  it("a candidate-a binding sets MIGRATION_DIVERGENCE=reset and no request id without a reset release", () => {
+  it("a plain candidate-a binding carries neither key: divergence refuses (explicit-only, design v12)", () => {
     const env = nodeAppEnv({ ...candidate, secrets: profileBucket() });
-    expect(env.MIGRATION_DIVERGENCE).toBe("reset");
+    expect(env.MIGRATION_DIVERGENCE).toBeUndefined();
     expect(env.MIGRATION_RESET_REQUEST_ID).toBeUndefined();
   });
 
-  it("a reset release also delivers MIGRATION_RESET_REQUEST_ID, the release id", () => {
+  it("only a reset release delivers MIGRATION_RESET_REQUEST_ID, the release id, and still no mode", () => {
     const env = nodeAppEnv({
       ...candidate,
       resetRequestId: REQUEST,
       secrets: profileBucket(),
     });
-    expect(env.MIGRATION_DIVERGENCE).toBe("reset");
+    expect(env.MIGRATION_DIVERGENCE).toBeUndefined();
     expect(env.MIGRATION_RESET_REQUEST_ID).toBe(REQUEST);
   });
 
@@ -161,12 +161,30 @@ describe("candidate database reset binding (story.5036)", () => {
       ],
       secrets: {
         ...profileBucket(),
-        MIGRATION_DIVERGENCE: "report",
+        MIGRATION_DIVERGENCE: "reset",
         MIGRATION_RESET_REQUEST_ID: "forged",
       },
     });
-    expect(env.MIGRATION_DIVERGENCE).toBe("reset");
+    expect(env.MIGRATION_DIVERGENCE).toBeUndefined();
     expect(env.MIGRATION_RESET_REQUEST_ID).toBe(REQUEST);
+  });
+
+  it("a forged bucket request id never reaches a plain release (no reset without a request)", () => {
+    const env = nodeAppEnv({
+      ...candidate,
+      secretKeys: [
+        ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+        "MIGRATION_RESET_REQUEST_ID",
+        "MIGRATION_RESET_ABANDON_ALLOCATIONS",
+      ],
+      secrets: {
+        ...profileBucket(),
+        MIGRATION_RESET_REQUEST_ID: "forged",
+        MIGRATION_RESET_ABANDON_ALLOCATIONS: "test-fleet",
+      },
+    });
+    expect(env.MIGRATION_RESET_REQUEST_ID).toBeUndefined();
+    expect(env.MIGRATION_RESET_ABANDON_ALLOCATIONS).toBeUndefined();
   });
 
   it("makes both keys runtime-owned for an app, so a node cannot declare them (and not for a worker)", () => {

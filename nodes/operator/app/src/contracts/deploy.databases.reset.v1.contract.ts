@@ -15,8 +15,10 @@
  *   - INTENT_ONLY: a 200 means "a NEW release of the serving sha was recorded carrying a reset request", never
  *     "the database was reset". `resetRequestId` is that release's id; the migrator resets once per id.
  *   - NEVER_ACCEPT_A_FIELD_THAT_DOES_NOTHING (CD1): 409 `reset_unsupported` when the node's migrator does not
- *     declare reset (`state.database.reset: supported` in its repo-spec at the serving sha) and always for the
- *     operator node, whose flights are not on the deploy verb.
+ *     declare reset (`state.database.reset: supported` in its repo-spec at the serving sha), and for the operator
+ *     node until its request row ships (design cohort 0b).
+ *   - SHARED_DATABASE_GUARD: 409 `reset_blocked_test_envs` while the node holds an open test env.
+ *   - ONE_RESET_PER_10_MIN: 429 `reset_rate_limited` with `retryAfterSeconds`.
  * Side-effects: none (schemas only)
  * Links: src/app/api/v1/deploy/databases/reset/route.ts, src/app/_facades/deploy/record-node-release.server.ts,
  *   features/node-deploy/node-app-env.ts, hub `candidate-data-follows-build`
@@ -51,6 +53,8 @@ export const DeployDatabaseResetRecordedSchema = z.object({
 export const DatabaseResetRefusalSchema = z.enum([
   "env_not_resettable",
   "reset_unsupported",
+  "reset_blocked_test_envs",
+  "reset_rate_limited",
   "workload_not_deployed",
   "workload_not_running",
 ]);

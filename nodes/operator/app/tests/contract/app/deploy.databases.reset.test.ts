@@ -31,6 +31,8 @@ const SERVING_REL = "00000000-0000-4000-8000-0000000000ff";
 const store = vi.hoisted(() => ({
   getDesired: vi.fn(),
   getRelease: vi.fn(),
+  listDesired: vi.fn(),
+  attemptsFor: vi.fn(),
 }));
 const record = vi.hoisted(() => vi.fn());
 const authz = vi.hoisted(() => ({ check: vi.fn(), present: true }));
@@ -165,7 +167,15 @@ beforeEach(() => {
     state: "running",
     releaseId: SERVING_REL,
   });
-  store.getRelease.mockResolvedValue({ id: SERVING_REL, sourceSha: SHA });
+  store.getRelease.mockResolvedValue({
+    id: SERVING_REL,
+    sourceSha: SHA,
+    spec: {},
+    createdBy: "user:serving",
+    createdAt: new Date(Date.now() - 60 * 60 * 1000),
+  });
+  store.listDesired.mockResolvedValue([]);
+  store.attemptsFor.mockResolvedValue([]);
   record.mockResolvedValue({
     ok: true,
     releaseId: REL_1,
@@ -297,6 +307,72 @@ describe("POST /api/v1/deploy/databases/reset", () => {
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: "workload_not_running" });
     expect(record).not.toHaveBeenCalled();
+  });
+
+  it("409 reset_blocked_test_envs while the node holds an open test env (shared database), writing nothing", async () => {
+    store.listDesired.mockResolvedValue([
+      {
+        nodeId: NODE_ID,
+        env: "candidate-a",
+        workload: "teqwkzmx",
+        state: "running",
+        releaseId: REL_2,
+      },
+    ]);
+    store.getRelease.mockImplementation(async (id: string) =>
+      id === REL_2
+        ? {
+            id: REL_2,
+            sourceSha: SHA,
+            spec: {},
+            createdBy: "user:other-dev",
+            createdAt: new Date(),
+          }
+        : {
+            id: SERVING_REL,
+            sourceSha: SHA,
+            spec: {},
+            createdBy: "user:serving",
+            createdAt: new Date(0),
+          }
+    );
+    const res = await post(GOOD);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({
+      error: "reset_blocked_test_envs",
+      testEnvs: [{ testEnvId: "teqwkzmx", owner: "user:other-dev" }],
+    });
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it("429 reset_rate_limited when the lane's current release is a reset under 10 minutes old", async () => {
+    store.getRelease.mockResolvedValue({
+      id: SERVING_REL,
+      sourceSha: SHA,
+      spec: { resetRequested: true },
+      createdBy: "user:serving",
+      createdAt: new Date(Date.now() - 60 * 1000),
+    });
+    const res = await post(GOOD);
+    expect(res.status).toBe(429);
+    const body = await res.json();
+    expect(body.error).toBe("reset_rate_limited");
+    expect(body.retryAfterSeconds).toBeGreaterThan(0);
+    expect(body.retryAfterSeconds).toBeLessThanOrEqual(600);
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it("an older reset release does not rate-limit a new call", async () => {
+    store.getRelease.mockResolvedValue({
+      id: SERVING_REL,
+      sourceSha: SHA,
+      spec: { resetRequested: true },
+      createdBy: "user:serving",
+      createdAt: new Date(Date.now() - 11 * 60 * 1000),
+    });
+    const res = await post(GOOD);
+    expect(res.status).toBe(200);
+    expect(record).toHaveBeenCalledTimes(1);
   });
 
   it("relays the release writer's 409 reset_unsupported (the migrator does not declare reset)", async () => {

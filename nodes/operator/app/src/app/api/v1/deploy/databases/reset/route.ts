@@ -5,8 +5,9 @@
  * Module: `@app/api/v1/deploy/databases/reset`
  * Purpose: `POST /api/v1/deploy/databases/reset {nodeId, env}` asks the node's OWN migrator to reset its candidate
  *   database (story.5036 slice 2, hub `candidate-data-follows-build` "Standard control"). It records a NEW release
- *   of the SHA the node's `app` is serving, carrying a reset request; the sequencer delivers
- *   `MIGRATION_DIVERGENCE=reset` and `MIGRATION_RESET_REQUEST_ID=<releaseId>`, and the migrator resets once per id.
+ *   of the SHA the node's `app` desired row points at (the build that was refused, never an older serving build),
+ *   carrying a reset request; the sequencer delivers `MIGRATION_RESET_REQUEST_ID=<releaseId>`, and the migrator
+ *   resets once per id. Design v12 is explicit-only: no binding ever resets on divergence alone.
  * Scope: Authorizes exactly like `POST /api/v1/deploy/workloads` on candidate-a, then delegates to the one release
  *   writer `recordNodeRelease` with `databaseReset`. It never opens a database connection, never calls the
  *   actuator and never touches DNS or a lease: the sequencer executes the intent.
@@ -18,8 +19,10 @@
  *     route writes no row itself.
  *   - NEVER_ACCEPT_A_FIELD_THAT_DOES_NOTHING (CD1): the node's repo-spec at the serving sha must declare
  *     `state.database.reset: supported` (409 `reset_unsupported`, decided by the release writer). The operator node
- *     is always `reset_unsupported` here: its flights are not on the deploy verb, and the migrator's automatic
- *     divergence reset (slice 1) covers it.
+ *     is `reset_unsupported` until its request row and schedule step ship (design cohort 0b).
+ *   - SHARED_DATABASE_GUARD: the node's candidate database is shared with its open test envs (story.5159). While
+ *     any is held, 409 `reset_blocked_test_envs` lists them; the caller closes them first.
+ *   - ONE_RESET_PER_10_MIN: a reset release recorded under 10 minutes ago is 429 `reset_rate_limited`.
  *   - NEW_RELEASE_EVERY_CALL: each call records a new release row (a new id), so a repeat call is a new request and
  *     a restart of one release never resets twice.
  *   - AUDIT: `deploy.database.reset_requested {nodeId, env, actor}` after the release is recorded.
@@ -39,11 +42,15 @@ import {
   DATABASE_RESET_WORKLOAD,
   DeployDatabaseResetInputSchema,
 } from "@/contracts/deploy.databases.reset.v1.contract";
+import { testEnvSlots } from "@/features/node-deploy/test-env";
 import { getNodeId } from "@/shared/config";
 import { EVENT_NAMES, logEvent } from "@/shared/observability";
 
 import { gate } from "../../workloads/_lib/gate";
 import { envNotServed, nodeNotOnDeployVerb } from "../../workloads/_lib/lane";
+
+/** ONE_RESET_PER_10_MIN (design v12 "Standard control"). */
+const RESET_INTERVAL_MS = 10 * 60 * 1000;
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -84,13 +91,13 @@ export const POST = wrapRouteHandlerWithLogging(
       const node = g.node;
       const wrongEnv = envNotServed(DATABASE_RESET_ENV, node.id, g.catalogRow);
       if (wrongEnv) return wrongEnv;
-      // The operator's own flights are not on the deploy verb; its migrator resets itself on divergence.
+      // The operator's own flights are not on the deploy verb; its reset request row is design cohort 0b.
       if (node.id === getNodeId())
         return NextResponse.json(
           {
             error: "reset_unsupported",
             message:
-              "the operator database resets automatically when its ledger diverges from the flighted build; there is no explicit reset for it",
+              "the operator candidate database has no reset control yet (story.5036 cohort 0b); a divergent flight refuses while the previous build keeps serving",
           },
           { status: 409 }
         );
@@ -123,6 +130,40 @@ export const POST = wrapRouteHandlerWithLogging(
           { error: "workload_not_running" },
           { status: 409 }
         );
+      // ONE_RESET_PER_10_MIN: the lane's current release is a reset recorded too recently.
+      if (
+        serving.spec.resetRequested &&
+        Date.now() - serving.createdAt.getTime() < RESET_INTERVAL_MS
+      )
+        return NextResponse.json(
+          {
+            error: "reset_rate_limited",
+            retryAfterSeconds: Math.ceil(
+              (RESET_INTERVAL_MS - (Date.now() - serving.createdAt.getTime())) /
+                1000
+            ),
+          },
+          { status: 429 }
+        );
+      // SHARED_DATABASE_GUARD: open test envs share this database; a reset would wipe it under them.
+      const held = await testEnvSlots(store, node.id, DATABASE_RESET_ENV);
+      if (held.length > 0) {
+        const testEnvs = await Promise.all(
+          held.map(async (row) => ({
+            testEnvId: row.workload,
+            owner: (await store.getRelease(row.releaseId))?.createdBy ?? null,
+          }))
+        );
+        return NextResponse.json(
+          {
+            error: "reset_blocked_test_envs",
+            message:
+              "close these test envs (DELETE /api/v2/test-envs/{id}) or ask their owners, then retry",
+            testEnvs,
+          },
+          { status: 409 }
+        );
+      }
 
       const result = await recordNodeRelease({
         node,
