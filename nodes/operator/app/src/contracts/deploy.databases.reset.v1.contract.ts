@@ -70,6 +70,7 @@ export const DatabaseResetRefusalSchema = z.enum([
   "reset_unsupported",
   "reset_blocked_test_envs",
   "reset_rate_limited",
+  "reset_target_serving",
   "workload_not_deployed",
   "workload_not_running",
 ]);

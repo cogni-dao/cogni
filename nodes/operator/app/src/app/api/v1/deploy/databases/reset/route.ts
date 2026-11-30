@@ -48,6 +48,7 @@ import {
 } from "@/contracts/deploy.databases.reset.v1.contract";
 import { testEnvSlots } from "@/features/node-deploy/test-env";
 import { getNodeId } from "@/shared/config";
+import { serverEnv } from "@/shared/env";
 import { EVENT_NAMES, logEvent } from "@/shared/observability";
 
 import { gate } from "../../workloads/_lib/gate";
@@ -105,6 +106,17 @@ export const POST = wrapRouteHandlerWithLogging(
                 "the operator reset needs sourceSha: the 40-hex build that was refused",
             },
             { status: 400 }
+          );
+        // The reset targets the REFUSED build. A request for the serving build would sit armed and wipe the
+        // database on that pod's next restart, so it is refused.
+        if (sourceSha === serverEnv().APP_BUILD_SHA?.trim())
+          return NextResponse.json(
+            {
+              error: "reset_target_serving",
+              message:
+                "sourceSha is the build already serving; name the refused build you are flighting",
+            },
+            { status: 409 }
           );
         const result = await requestOperatorCandidateReset({
           actor: `user:${sessionUser.id}`,

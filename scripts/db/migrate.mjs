@@ -266,14 +266,20 @@ async function reportReceipt(sqlClient, folder) {
 const DIVERGENCE_MODE = resolveDivergenceMode(process.env.MIGRATION_DIVERGENCE);
 const DEPLOY_ENVIRONMENT = process.env.DEPLOY_ENVIRONMENT?.trim();
 
-/** The newest reset request, or null when the table is absent (a build older than story.5036 cohort 0b). */
+/**
+ * The newest reset request for THIS build, or null when the table is absent (a build older than story.5036
+ * cohort 0b). Filtering by target keeps a later request for another build from hiding this one.
+ */
 async function readResetRequest(client) {
   if (DEPLOY_ENVIRONMENT !== RESET_ENVIRONMENT) return null;
+  const buildSha = process.env.APP_BUILD_SHA?.trim() ?? "";
+  if (!/^[0-9a-f]{40}$/.test(buildSha)) return null;
   const [present] = await client`
     SELECT pg_catalog.to_regclass('public.candidate_reset_requests') AS rel`;
   if (!present?.rel) return null;
   const [row] = await client`
     SELECT id, target_sha, requested_at FROM public.candidate_reset_requests
+    WHERE target_sha = ${buildSha}
     ORDER BY requested_at DESC LIMIT 1`;
   return row
     ? { id: row.id, targetSha: row.target_sha, requestedAt: row.requested_at }

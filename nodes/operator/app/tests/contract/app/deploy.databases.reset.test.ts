@@ -47,6 +47,7 @@ const envState = vi.hoisted(() => ({
   NODE_SUBMODULE_PARENT_OWNER: "cogni-dao",
   NODE_DEPLOY_WORKLOAD_ZONE: "cognidao.org" as string | undefined,
   FLEET_CONTROL_ENV: "production",
+  APP_BUILD_SHA: undefined as string | undefined,
 }));
 const catalog = vi.hoisted(() => ({ row: {} as Record<string, unknown> }));
 const mockGetSessionUser = vi.hoisted(() => vi.fn());
@@ -358,6 +359,24 @@ describe("POST /api/v1/deploy/databases/reset", () => {
       });
       expect(res.status).toBe(409);
       expect(await res.json()).toMatchObject({ error: "reset_unsupported" });
+    });
+
+    it("409 reset_target_serving when sourceSha is the build already serving (it would sit armed)", async () => {
+      envState.APP_BUILD_SHA = SHA;
+      try {
+        const res = await post({
+          nodeId: OPERATOR_ID,
+          env: "candidate-a",
+          sourceSha: SHA,
+        });
+        expect(res.status).toBe(409);
+        expect(await res.json()).toMatchObject({
+          error: "reset_target_serving",
+        });
+        expect(operatorReset).not.toHaveBeenCalled();
+      } finally {
+        envState.APP_BUILD_SHA = undefined;
+      }
     });
 
     it("400 for a malformed sourceSha before any authz read", async () => {
