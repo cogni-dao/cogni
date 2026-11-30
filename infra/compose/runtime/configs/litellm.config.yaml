@@ -105,6 +105,9 @@ model_list:
   # Refreshed 2026-11-30 from OpenRouter /models + /endpoints: every endpoint of each model
   # advertises tools + tool_choice + response_format. All paid (users pay the 2x markup).
   # Removed 2026-11-30: qwen3-next-thinking and kimi-k2-thinking, both delisted (0 endpoints).
+  # Explicit *_cost_per_token: the pinned LiteLLM image has no price for these models, so
+  # response_cost was $0 and billing deferred every receipt (candidate-a 2026-11-30, task.5506).
+  # Values = OpenRouter list price; refresh them when the price moves.
 
   # OpenAI GPT-6 Luna — fast/cost-efficient tier of GPT-6, 1.05M context. Half the price of
   # gpt-5.6-luna. Terra/Sol omitted (6.1 Terra $1 → $5 — premium).  ($0.10 → $0.50, 1.05M)
@@ -112,6 +115,9 @@ model_list:
     litellm_params:
       model: openrouter/openai/gpt-6-luna
       api_key: "os.environ/OPENROUTER_API_KEY"
+      input_cost_per_token: 0.0000001
+      output_cost_per_token: 0.0000005
+      cache_read_input_token_cost: 0.00000001
     model_info:
       display_name: "GPT-6 Luna"
       is_free: false
@@ -122,6 +128,9 @@ model_list:
     litellm_params:
       model: openrouter/anthropic/claude-haiku-5.5
       api_key: "os.environ/OPENROUTER_API_KEY"
+      input_cost_per_token: 0.0000001
+      output_cost_per_token: 0.0000005
+      cache_read_input_token_cost: 0.00000001
     model_info:
       display_name: "Claude Haiku 5.5"
       is_free: false
@@ -133,6 +142,9 @@ model_list:
     litellm_params:
       model: openrouter/google/gemini-3.5-flash-lite
       api_key: "os.environ/OPENROUTER_API_KEY"
+      input_cost_per_token: 0.0000003
+      output_cost_per_token: 0.0000025
+      cache_read_input_token_cost: 0.00000003
     model_info:
       display_name: "Gemini 3.5 Flash Lite"
       is_free: false
