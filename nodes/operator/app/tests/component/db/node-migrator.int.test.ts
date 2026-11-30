@@ -361,7 +361,9 @@ describe("@cogni-dao/node-migrator", { timeout: 30_000 }, () => {
       BASE_MIGRATION,
       { ...FEATURE_A, sql: `-- reworded\n${FEATURE_A.sql}` },
     ];
-    const refused = await run(f, await folder(edited));
+    const refused = await run(f, await folder(edited), {
+      MIGRATION_DIVERGENCE: "refuse",
+    });
     expect(codeOf(refused)).toBe("migration_history_unknown");
 
     const accepted = await folder(edited, {
