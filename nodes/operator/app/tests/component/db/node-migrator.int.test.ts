@@ -248,12 +248,11 @@ describe("@cogni-dao/node-migrator", { timeout: 30_000 }, () => {
     expect(await exists(g, "feature_a")).toBe(true);
   });
 
-  it("refuses a divergent ledger by default, in an unknown mode and for reset outside candidate-a, changing nothing", async () => {
+  it("refuses a divergent ledger in an unknown mode and for reset outside candidate-a, changing nothing", async () => {
     const f = await fixture();
     await appliedA(f);
     const b = await folder(BUILD_B);
     for (const env of [
-      {},
       { MIGRATION_DIVERGENCE: "bogus", DEPLOY_ENVIRONMENT: "candidate-a" },
       { MIGRATION_DIVERGENCE: "reset", DEPLOY_ENVIRONMENT: "preview" },
       { MIGRATION_DIVERGENCE: "reset", DEPLOY_ENVIRONMENT: "production" },
@@ -264,6 +263,24 @@ describe("@cogni-dao/node-migrator", { timeout: 30_000 }, () => {
       expect(lines(r, RESET_MARKER)).toEqual([]);
       expect(await exists(f, "fixture_marker")).toBe(true);
       expect(await exists(f, "feature_a")).toBe(true);
+    }
+  });
+
+  it("treats an unset or empty mode as report: warns, never wipes, and continues like today", async () => {
+    for (const env of [
+      {},
+      { MIGRATION_DIVERGENCE: "" },
+      { DEPLOY_ENVIRONMENT: "candidate-a" },
+    ]) {
+      const f = await fixture();
+      await appliedA(f);
+      const r = await run(f, await folder(BUILD_B), env);
+      expect(r.error, JSON.stringify(env)).toBeUndefined();
+      expect(r.out.join("\n")).toContain(
+        "WARN(nodex): migration_history_unknown mode=report"
+      );
+      expect(lines(r, RESET_MARKER)).toEqual([]);
+      expect(await exists(f, "fixture_marker")).toBe(true);
     }
   });
 

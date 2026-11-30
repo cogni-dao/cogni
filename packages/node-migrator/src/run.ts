@@ -7,7 +7,7 @@
  * Scope: Per-node Postgres only. Does not migrate Doltgres, run drizzle-kit, seed data or touch Temporal schedules. Does not read process.env or call process.exit unless asked (`exitOnSessionLoss`).
  * Invariants:
  *   - ONE_SESSION_OWNS_THE_LOCK: one connection holds the advisory lock; losing it exits before any queued work reconnects.
- *   - REFUSE_IS_DEFAULT: a non-prefix ledger fails `migration_history_unknown` unless the mode is `report`, or `reset` on candidate-a.
+ *   - REPORT_IS_DEFAULT: unset mode logs `migration_history_unknown` and continues; an unknown mode refuses; reset is candidate-a only.
  *   - RESET_IS_TWO_TRANSACTIONS: T1 wipes the app-owned objects (and schema drizzle); T2 is the normal `migrate()`. A crash between them leaves an empty ledger, which the next start migrates from zero.
  *   - ALLOCATION_GUARD_IS_OPTIONAL: a node with no `akash_tx_allocations` table has nothing to guard.
  *   - DIAGNOSTICS_CARRY_ONLY_A_CODE: driver errors can carry SQL and parameters, so a failure prints a code, never its message.
@@ -280,7 +280,7 @@ async function reportReceipt(
     // Never fatal, and deliberately loud: a missing receipt means the schema readout will say
     // "never reported" rather than silently implying success.
     error(
-      `WARN(${node}): migration receipt not emitted: ${err instanceof Error ? err.message : String(err)}`
+      `WARN(${node}): migration receipt not emitted: ${diagnosticCode(err)}`
     );
   }
 }

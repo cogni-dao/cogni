@@ -7,7 +7,7 @@
  * Scope: Pure functions only; does not do IO, hold a database client or read process.env. `run.ts` owns every effect.
  * Invariants:
  *   - PREFIX_NEVER_RESETS: a prefix ledger, even an empty one, is never divergent.
- *   - RESET_IS_CANDIDATE_A_ONLY: reset needs DEPLOY_ENVIRONMENT=candidate-a; an unknown mode or env means refuse.
+ *   - RESET_IS_CANDIDATE_A_ONLY: reset needs DEPLOY_ENVIRONMENT=candidate-a; unset means report, an unknown mode means refuse.
  *   - WIPE_IS_PER_OBJECT: one DROP per app-owned object, never DROP OWNED; only database_recovery_probe() may be foreign.
  * Side-effects: none
  * Notes: scripts/db/migration-divergence.mjs is the operator's pinned twin; tests/packages/node-migrator/parity.test.ts runs shared fixtures.
@@ -76,13 +76,17 @@ export function refuse(code: string): Error & { code: string } {
   return Object.assign(new Error(code), { code });
 }
 
-/** Unknown mode, or `reset` outside candidate-a, fails closed to `refuse`. */
+/**
+ * Unset or empty is `report` (Phase A: log `migration_history_unknown` and continue, today's behavior
+ * for a node whose drizzle tolerates the divergence, bug.5415). An unknown non-empty value, or `reset`
+ * outside candidate-a, fails closed to `refuse`. The operator's pinned twin keeps `refuse` for unset.
+ */
 export function resolveDivergenceMode(
   raw: string | undefined,
   deployEnvironment: string | undefined
 ): DivergenceMode {
   const mode = typeof raw === "string" ? raw.trim() : "";
-  if (mode === "report") return "report";
+  if (mode === "" || mode === "report") return "report";
   if (mode === "reset" && deployEnvironment === RESET_ENVIRONMENT)
     return "reset";
   return "refuse";

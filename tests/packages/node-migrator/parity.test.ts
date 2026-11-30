@@ -24,9 +24,23 @@ describe("operator twin vs @cogni-dao/node-migrator", () => {
   for (const c of cases)
     it(`${c.fn}: ${c.name}`, () => {
       const fromTwin = runCase(twin, c);
-      expect(fromTwin).toEqual(expected(c));
-      expect(runCase(pkg, c)).toEqual(fromTwin);
+      expect(fromTwin).toEqual(expected(c, "twin"));
+      const fromPackage = runCase(pkg, c);
+      expect(fromPackage).toEqual(expected(c, "package"));
+      // Identical everywhere except the cases that DECLARE a package-only default (packageReturns).
+      if (c.packageReturns === undefined) expect(fromPackage).toEqual(fromTwin);
     });
+
+  it("differs only in the documented default: unset or empty MIGRATION_DIVERGENCE", () => {
+    const differing = cases.filter((c) => c.packageReturns !== undefined);
+    expect(differing.length).toBeGreaterThan(0);
+    for (const c of differing) {
+      expect(c.fn).toBe("resolveDivergenceMode");
+      expect(String(c.args[0] ?? "").trim()).toBe("");
+      expect(runCase(twin, c)).toEqual({ returns: "refuse" });
+      expect(runCase(pkg, c)).toEqual({ returns: "report" });
+    }
+  });
 
   it("shares the constants the wipe and the allocation guard depend on", () => {
     const constants = (m: typeof pkg | typeof twin) => ({

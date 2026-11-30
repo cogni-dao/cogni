@@ -19,8 +19,19 @@ import { cases, expected, runCase } from "./fixtures/run-cases";
 describe("shared divergence fixtures", () => {
   for (const c of cases)
     it(c.name, () => {
-      expect(runCase(pkg, c)).toEqual(expected(c));
+      expect(runCase(pkg, c)).toEqual(expected(c, "package"));
     });
+
+  it("treats unset or empty MIGRATION_DIVERGENCE as report, but reset still needs candidate-a", () => {
+    for (const env of [undefined, "candidate-a", "preview", "production"]) {
+      expect(pkg.resolveDivergenceMode(undefined, env)).toBe("report");
+      expect(pkg.resolveDivergenceMode("", env)).toBe("report");
+      expect(pkg.resolveDivergenceMode("   ", env)).toBe("report");
+    }
+    expect(pkg.resolveDivergenceMode("reset", "preview")).toBe("refuse");
+    expect(pkg.resolveDivergenceMode("reset", undefined)).toBe("refuse");
+    expect(pkg.resolveDivergenceMode("bogus", "candidate-a")).toBe("refuse");
+  });
 
   it("never emits a DROP OWNED or a drop of schema public", () => {
     for (const c of cases.filter((x) => x.fn === "planWipe")) {

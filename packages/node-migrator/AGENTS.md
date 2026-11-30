@@ -47,7 +47,7 @@ The one node Postgres migrator, published as `@cogni-dao/node-migrator` so a sov
 
 ## Behavior
 
-- **Modes** (`MIGRATION_DIVERGENCE`): `refuse` (default; unknown values too) fails `migration_history_unknown`; `report` logs and continues; `reset` wipes and re-migrates, honored only when `DEPLOY_ENVIRONMENT=candidate-a`.
+- **Modes** (`MIGRATION_DIVERGENCE`): **unset or empty is `report`** (design Phase A): a non-prefix ledger logs `WARN migration_history_unknown mode=report env=<env> firstDivergentIndex=<n>` and the migrator continues exactly as a per-fork migrator does today, so adopting the shim never crash-loops a node whose drizzle tolerates the divergence (bug.5415). `refuse` (explicit) and any unknown non-empty value fail `migration_history_unknown`. `reset` wipes and re-migrates, honored only when `DEPLOY_ENVIRONMENT=candidate-a`; elsewhere it resolves to `refuse`. The operator's own migrator keeps `refuse` as its default, so its pinned twin differs for unset/empty, and the parity fixtures declare that one difference (`packageReturns`).
 - **Accepted hashes:** `migrations/meta/accepted-hashes.json`, `{"accepted":[{"when":<journal when>,"tag":"<optional>","hashes":["<64 hex>"]}]}`. Absent means none. A slot the journal does not declare, a bad hash or a duplicate slot refuses `migration_accepted_hashes_invalid`.
 - **Reset (T1):** under the lock, `lock_timeout` 30 s, at most 3 tries, one DROP per object the app role owns in `public`, then schema `drizzle`. Never `DROP OWNED BY`; schema `public` stays, so grants and default privileges survive. Skips only `public.database_recovery_probe()`; any other foreign owner refuses `migration_reset_foreign_owner`. T2 is the normal `migrate()`.
 - **Allocation guard:** a table `akash_tx_allocations` with open rows (`preparing`, `allocated`) refuses `migration_reset_open_allocations` unless `MIGRATION_RESET_ABANDON_ALLOCATIONS=test-fleet`. A node without the table has nothing to guard.
@@ -60,7 +60,7 @@ The one node Postgres migrator, published as `@cogni-dao/node-migrator` so a sov
 ## Invariants
 
 - The pure functions are twinned in the cogni monorepo (`scripts/db/migration-divergence.mjs`); `tests/packages/node-migrator/parity.test.ts` runs `tests/fixtures/divergence-cases.json` through both. Change both, or neither.
-- No new boot failure for preview or production: those keep `refuse`/`report` from the operator binding; `reset` never leaves candidate-a.
+- No new boot failure by default: unset is `report`, and enforcement (`refuse`) is a binding the operator writes after Phase A is clean; `reset` never leaves candidate-a.
 - Not in scope: Doltgres, seeds, Temporal schedule reconciliation, the explicit reset request id.
 
 ## Notes

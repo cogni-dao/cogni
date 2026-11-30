@@ -19,6 +19,8 @@ export interface DivergenceCase {
   readonly fn: string;
   readonly args: readonly unknown[];
   readonly returns?: unknown;
+  /** The package's outcome where it documents a different default than the operator twin. */
+  readonly packageReturns?: unknown;
   readonly throws?: string;
 }
 
@@ -60,7 +62,15 @@ export function runCase(impl: Implementation, c: DivergenceCase): Outcome {
   }
 }
 
-export const expected = (c: DivergenceCase): Outcome =>
-  c.throws !== undefined
-    ? { throws: c.throws }
-    : { returns: c.returns === undefined ? null : c.returns };
+/** `who` is "package" for @cogni-dao/node-migrator, "twin" for the operator's pinned copy. */
+export const expected = (
+  c: DivergenceCase,
+  who: "package" | "twin" = "package"
+): Outcome => {
+  if (c.throws !== undefined) return { throws: c.throws };
+  const value =
+    who === "package" && c.packageReturns !== undefined
+      ? c.packageReturns
+      : c.returns;
+  return { returns: value === undefined ? null : value };
+};
