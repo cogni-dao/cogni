@@ -309,6 +309,27 @@ describe("workerEnv", () => {
       })
     ).toThrow(/operator\/fleet credentials/);
   });
+
+  it("refuses an app profile key and the migration DSN at send time, and still delivers a node-owned wallet key (bug.5670)", () => {
+    const base = { env: "production", sourceSha: SHA_1, port: 8080 };
+    for (const key of [
+      ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+      "DATABASE_MIGRATION_URL",
+      "APP_DB_MIGRATION_PASSWORD",
+    ])
+      expect(
+        () =>
+          workerEnv({ ...base, secretKeys: [key], secrets: { [key]: "x" } }),
+        key
+      ).toThrow(new RegExp(`worker env refused:.*${key}`));
+    expect(
+      workerEnv({
+        ...base,
+        secretKeys: ["POLY_WALLET_AEAD_KEY_HEX"],
+        secrets: { POLY_WALLET_AEAD_KEY_HEX: "k" },
+      })
+    ).toMatchObject({ POLY_WALLET_AEAD_KEY_HEX: "k" });
+  });
 });
 
 class Bucket implements NodeRuntimeSecretsPort {
@@ -351,6 +372,7 @@ function harness(slug = "red", all: readonly string[] = ["red", "poly"]) {
   const payer = new FakePayer(events);
   const dns = new FakeDns(events);
   const bucket = new Bucket();
+  const log = new MemoryLog();
   const seq = new NodeDeploySequencer({
     store,
     payer,
@@ -369,7 +391,7 @@ function harness(slug = "red", all: readonly string[] = ["red", "poly"]) {
     },
     chain: new FakeChain(payer),
     clock,
-    log: new MemoryLog(),
+    log,
     config: {
       ...DEFAULT_SEQUENCER_CONFIG,
       namespace: "cogni-production",
@@ -378,14 +400,15 @@ function harness(slug = "red", all: readonly string[] = ["red", "poly"]) {
       publicStreak: 1, // bug.5587: one public read per tick; sequencer.test.ts tests the 8-read streak
     } as SequencerConfig,
   });
-  return { store, payer, bucket, seq };
+  return { store, payer, bucket, seq, log };
 }
 
 async function release(
   h: ReturnType<typeof harness>,
   host: string,
   kind: "worker" | "app" = "worker",
-  name = "sandbox"
+  name = "sandbox",
+  secretKeys: readonly string[] = ["SANDBOX_EXECD_TOKEN"]
 ) {
   await h.store.recordRelease({
     nodeId: RED_ID,
@@ -398,7 +421,7 @@ async function release(
       port: 8080,
       command: undefined,
       bindings: [],
-      secretKeys: ["SANDBOX_EXECD_TOKEN"],
+      secretKeys: [...secretKeys],
       ...(kind === "worker" ? { runtimeProfile: "worker" as const } : {}),
       expose: { http: { host } },
     }),
@@ -429,6 +452,45 @@ describe("deploying a worker through the real sequencer", () => {
       expect(svc?.env, leaked).not.toHaveProperty(leaked);
     // no database CA trust wrapper: the image's own entrypoint runs
     expect(svc?.command).toBeUndefined();
+  });
+
+  it("states databaseBinding none on the wire for a worker, and not for a node-app release (bug.5670)", async () => {
+    const h = harness();
+    expect(await release(h, "red-sandbox.cognidao.org")).toBe("driven");
+    expect(h.payer.createRequests[0]?.spec.databaseBinding).toBe("none");
+    const app = harness();
+    expect(await release(app, "red-canary.cognidao.org", "app", "canary")).toBe(
+      "driven"
+    );
+    expect(app.payer.createRequests).toHaveLength(1);
+    expect(app.payer.createRequests[0]?.spec).not.toHaveProperty(
+      "databaseBinding"
+    );
+  });
+
+  it.each([
+    "DATABASE_URL",
+    "DATABASE_SERVICE_URL",
+    "DATABASE_MIGRATION_URL",
+    "AUTH_SECRET",
+  ])("waits with a reason and sends no create for a frozen worker row that names %s (bug.5670)", async (key) => {
+    const h = harness();
+    h.bucket.bucket[key] = "postgres://must-not-leak";
+    expect(
+      await release(h, "red-sandbox.cognidao.org", "worker", "sandbox", [
+        "SANDBOX_EXECD_TOKEN",
+        key,
+      ])
+    ).toBe("waiting_dependency");
+    expect(h.payer.createRequests).toHaveLength(0);
+    expect(
+      h.log.lines.find(
+        (l) =>
+          l.msg === "node_deploy_step" &&
+          l.fields.step === "dependency" &&
+          l.fields.outcome === "waiting"
+      )?.fields.reason
+    ).toMatch(new RegExp(`worker env refused:.*${key}`));
   });
 
   it("refuses a host that is neither the node's own nor <slug>-<workload>, before any paid create", async () => {
