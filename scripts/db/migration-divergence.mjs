@@ -4,7 +4,7 @@
 /**
  * Module: `@scripts/db/migration-divergence`
  * Purpose: The pure decisions behind the candidate-a "database follows the flighted build" reset: is the ledger a prefix of the image journal, which mode is honored, what the wipe drops, and which open allocations block it.
- * Scope: Pure functions only. No IO, no database client, no process.env. `scripts/db/migrate.mjs` owns every effect and sibling-imports this file.
+ * Scope: Pure functions only; does not do IO, hold a database client or read process.env. `scripts/db/migrate.mjs` owns every effect and sibling-imports this file.
  * Invariants:
  *   - PREFIX_NEVER_RESETS: a ledger that is a prefix of the journal (including an empty one) is never divergent.
  *   - RESET_IS_CANDIDATE_A_ONLY: `reset` is honored only when the deploy environment is `candidate-a`; any unknown mode or env resolves to `refuse`.

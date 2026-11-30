@@ -4,7 +4,7 @@
 /**
  * Module: `@tests/ci-invariants/migration-divergence-binding`
  * Purpose: Only the candidate-a operator overlay may ask the migrator to reset a divergent database.
- * Scope: Static scan of infra/ for the two reset bindings; no cluster, no network.
+ * Scope: Static scan of infra/ for the two reset bindings; does not touch a cluster or the network.
  * Invariants: Base, preview and production leave MIGRATION_DIVERGENCE unset, which means refuse.
  * Side-effects: IO (reads infra/)
  * Links: https://cognidao.org/work/items/story.5036, scripts/db/migrate.mjs

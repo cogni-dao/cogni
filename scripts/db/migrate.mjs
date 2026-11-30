@@ -5,9 +5,9 @@
  * Module: `@scripts/db/migrate`
  * Purpose: Shared Postgres migrator runner invoked as the per-node Deployment initContainer. Wraps drizzle-orm/postgres-js/migrator in a blocking pg_advisory_lock so concurrent initContainers serialize cleanly, then reports what it applied.
  * Scope: Per-node Postgres migrations only. Does not migrate Doltgres (separate script for poly's knowledge plane). Does not run drizzle-kit (CLI is dev-only).
- * Invariants: One physical session owns the lock and 0063 guards. SQL and ledger stay immutable. Success follows shutdown. A divergent ledger (not a prefix of the journal) is refused unless MIGRATION_DIVERGENCE=report|reset (reset: candidate-a only; see migration-divergence.mjs).
+ * Invariants: One physical session owns the lock and 0063 guards. SQL and ledger stay immutable. Success follows shutdown.
  * Side-effects: IO (Postgres connect, advisory lock, migrate, read drizzle ledger, unlock).
- * Notes: COPY'd into each runtime image at /app/nodes/<node>/app/migrate.mjs. LOCK_KEY shared safely — advisory locks are database-scoped.
+ * Notes: MIGRATION_DIVERGENCE (refuse|report|reset) governs a non-prefix ledger, see migration-divergence.mjs ; COPY'd into each runtime image at /app/nodes/<node>/app/migrate.mjs. LOCK_KEY shared safely — advisory locks are database-scoped.
  * Links: https://node-template.cognidao.org/knowledge/database-migration-contract §2 Migration Strategy, nodes/operator/app/src/shared/migrations/migration-receipt.ts (the parser twin)
  * @internal
  */
