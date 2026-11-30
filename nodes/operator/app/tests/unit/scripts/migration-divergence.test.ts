@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0
+// SPDX-FileCopyrightText: 2026 Cogni-DAO
+
+/**
+ * Module: `@tests/unit/scripts/migration-divergence`
+ * Purpose: Pin the pure decisions behind the candidate-a database reset (story.5036).
+ * Scope: Pure functions of scripts/db/migration-divergence.mjs; no database, no process env.
+ * Invariants: PREFIX_NEVER_RESETS; reset only on candidate-a; no DROP OWNED; one preserved foreign object.
+ * Side-effects: none
+ * Links: scripts/db/migration-divergence.mjs, scripts/db/migrate.mjs
+ * @internal
+ */
+
+import { describe, expect, it } from "vitest";
+
+import {
+  firstDivergentIndex,
+  isRetryableWipeError,
+  planAllocations,
+  planDivergence,
+  planWipe,
+  resolveDivergenceMode,
+  withWipeRetries,
+} from "../../../../../../scripts/db/migration-divergence.mjs";
+
+const journal = [
+  { hash: "a", when: 1 },
+  { hash: "b", when: 2 },
+  { hash: "c", when: 3 },
+];
+const row = (hash: string, when: number) => ({ hash, when });
+
+describe("resolveDivergenceMode", () => {
+  it("honors reset only on candidate-a and treats anything unknown as refuse", () => {
+    expect(resolveDivergenceMode("reset", "candidate-a")).toBe("reset");
+    expect(resolveDivergenceMode("reset", "preview")).toBe("refuse");
+    expect(resolveDivergenceMode("reset", "production")).toBe("refuse");
+    expect(resolveDivergenceMode("reset", undefined)).toBe("refuse");
+    expect(resolveDivergenceMode("report", "production")).toBe("report");
+    expect(resolveDivergenceMode(undefined, "candidate-a")).toBe("refuse");
+    expect(resolveDivergenceMode("", "candidate-a")).toBe("refuse");
+    expect(resolveDivergenceMode("reset-always", "candidate-a")).toBe("refuse");
+    expect(resolveDivergenceMode("RESET", "candidate-a")).toBe("refuse");
+  });
+});
+
+describe("firstDivergentIndex", () => {
+  it("treats an empty, partial or full prefix ledger as not divergent", () => {
+    expect(firstDivergentIndex([], journal)).toBeNull();
+    expect(firstDivergentIndex([row("a", 1)], journal)).toBeNull();
+    expect(
+      firstDivergentIndex([row("a", 1), row("b", 2), row("c", 3)], journal)
+    ).toBeNull();
+  });
+
+  it("finds the first differing row, and a ledger longer than the journal", () => {
+    expect(firstDivergentIndex([row("a", 1), row("x", 2)], journal)).toBe(1);
+    expect(
+      firstDivergentIndex(
+        [row("a", 1), row("b", 2), row("c", 3), row("d", 4)],
+        journal
+      )
+    ).toBe(3);
+  });
+
+  it("accepts an exercised variant hash only at its own slot", () => {
+    const accepted = new Map([[2, new Set(["b2"])]]);
+    expect(
+      firstDivergentIndex([row("a", 1), row("b2", 2)], journal, accepted)
+    ).toBeNull();
+    expect(firstDivergentIndex([row("b2", 1)], journal, accepted)).toBe(0);
+    expect(
+      firstDivergentIndex([row("a", 1), row("b2", 9)], journal, accepted)
+    ).toBe(1);
+  });
+});
+
+describe("planDivergence", () => {
+  it("never resets a prefix ledger in any mode", () => {
+    for (const mode of ["refuse", "report", "reset"])
+      expect(planDivergence({ mode, index: null })).toEqual({ action: "none" });
+  });
+
+  it("refuses a divergent ledger in refuse mode", () => {
+    expect(() => planDivergence({ mode: "refuse", index: 2 })).toThrow(
+      "migration_history_unknown"
+    );
+  });
+
+  it("reports and continues in report mode", () => {
+    expect(planDivergence({ mode: "report", index: 2 })).toEqual({
+      action: "report",
+      firstDivergentIndex: 2,
+    });
+  });
+
+  it("plans the wipe in reset mode: keep public, drop drizzle, 30s lock timeout, 3 tries", () => {
+    expect(planDivergence({ mode: "reset", index: 4 })).toEqual({
+      action: "reset",
+      firstDivergentIndex: 4,
+      wipe: {
+        keepSchema: "public",
+        dropSchemas: ["drizzle"],
+        lockTimeout: "30s",
+        maxTries: 3,
+      },
+    });
+  });
+});
+
+describe("planAllocations", () => {
+  const open = [{ walletScope: "w", cogniKey: "nd:k", externalName: "777" }];
+
+  it("passes when nothing is open and refuses open ones without the binding", () => {
+    expect(planAllocations([], undefined)).toEqual([]);
+    expect(() => planAllocations(open, undefined)).toThrow(
+      "migration_reset_open_allocations"
+    );
+    expect(() => planAllocations(open, "prod")).toThrow(
+      "migration_reset_open_allocations"
+    );
+  });
+
+  it("lists every abandoned key and provider handle under the test-fleet binding", () => {
+    expect(
+      planAllocations(
+        [...open, { walletScope: "w", cogniKey: "nd:j", externalName: null }],
+        "test-fleet"
+      )
+    ).toEqual([
+      { walletScope: "w", cogniKey: "nd:k", externalName: "777" },
+      { walletScope: "w", cogniKey: "nd:j", externalName: null },
+    ]);
+  });
+});
+
+describe("planWipe", () => {
+  const obj = (
+    kind: string,
+    name: string,
+    owner = "app_x",
+    extra: Record<string, unknown> = {}
+  ) => ({ schema: "public", kind, name, args: "", owner, ...extra });
+  const drizzle = (kind: string, name: string, owner = "app_x") => ({
+    schema: "drizzle",
+    kind,
+    name,
+    args: "",
+    owner,
+  });
+
+  it("drops each app-owned object by name, relations then functions then types, then schema drizzle", () => {
+    const statements = planWipe(
+      [
+        obj("type", 'we"ird'),
+        obj("function", "touch", "app_x", { args: "integer" }),
+        obj("table", "users"),
+        obj("sequence", "owned_seq", "app_x", { dependent: true }),
+        obj("view", "v"),
+        drizzle("table", "__drizzle_migrations"),
+        drizzle("schema", "drizzle"),
+      ],
+      "app_x"
+    );
+    expect(statements).toEqual([
+      'DROP VIEW IF EXISTS public."v" CASCADE',
+      'DROP TABLE IF EXISTS public."users" CASCADE',
+      'DROP FUNCTION IF EXISTS public."touch"(integer) CASCADE',
+      'DROP TYPE IF EXISTS public."we""ird" CASCADE',
+      "DROP SCHEMA IF EXISTS drizzle CASCADE",
+    ]);
+    expect(statements.join(";")).not.toMatch(
+      /DROP OWNED|DROP SCHEMA IF EXISTS public/i
+    );
+  });
+
+  it("skips exactly the provisioned recovery probe", () => {
+    const probe = obj("function", "database_recovery_probe", "postgres");
+    expect(planWipe([probe, obj("table", "t")], "app_x")).toEqual([
+      'DROP TABLE IF EXISTS public."t" CASCADE',
+    ]);
+    // the same name with arguments, or as another kind, is not the probe
+    expect(() => planWipe([{ ...probe, args: "integer" }], "app_x")).toThrow(
+      "migration_reset_foreign_owner"
+    );
+    expect(() =>
+      planWipe([obj("table", "database_recovery_probe", "postgres")], "app_x")
+    ).toThrow("migration_reset_foreign_owner");
+  });
+
+  it("refuses any other foreign-owned object, including schema drizzle", () => {
+    expect(() =>
+      planWipe([obj("table", "t"), obj("table", "other", "postgres")], "app_x")
+    ).toThrow("migration_reset_foreign_owner");
+    expect(() =>
+      planWipe([drizzle("schema", "drizzle", "postgres")], "app_x")
+    ).toThrow("migration_reset_foreign_owner");
+  });
+});
+
+describe("withWipeRetries", () => {
+  const lockTimeout = Object.assign(new Error("x"), { code: "55P03" });
+  const noSleep = () => Promise.resolve();
+
+  it("retries lock timeouts, at most three tries", async () => {
+    let calls = 0;
+    await expect(
+      withWipeRetries(
+        async () => {
+          calls++;
+          throw lockTimeout;
+        },
+        { sleep: noSleep }
+      )
+    ).rejects.toBe(lockTimeout);
+    expect(calls).toBe(3);
+    calls = 0;
+    await expect(
+      withWipeRetries(
+        async () => (++calls < 3 ? Promise.reject(lockTimeout) : "ok"),
+        { sleep: noSleep }
+      )
+    ).resolves.toBe("ok");
+  });
+
+  it("never retries a refusal", async () => {
+    let calls = 0;
+    const refusal = Object.assign(new Error("r"), {
+      code: "migration_reset_foreign_owner",
+    });
+    await expect(
+      withWipeRetries(
+        async () => {
+          calls++;
+          throw refusal;
+        },
+        { sleep: noSleep }
+      )
+    ).rejects.toBe(refusal);
+    expect(calls).toBe(1);
+    expect(isRetryableWipeError(refusal)).toBe(false);
+  });
+});

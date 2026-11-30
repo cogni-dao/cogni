@@ -24,7 +24,9 @@ import {
   diffDeclaredVsApplied,
   hasMissingMigrations as driftHasMissingMigrations,
   MIGRATION_RECEIPT_MARKER,
+  MIGRATION_RESET_MARKER,
   parseMigrationReceipt,
+  parseMigrationReset,
 } from "@/shared/migrations/migration-receipt";
 
 import {
@@ -50,6 +52,51 @@ describe("migration receipt — TWINS with the standalone migrator", () => {
     }
     // The migrator must read drizzle's OWN ledger — never any other node's schema.
     expect(source).toContain("drizzle.__drizzle_migrations");
+  });
+
+  it("restates the reset marker and its field names (story.5036)", () => {
+    const source = readFileSync(MIGRATOR_PATH, "utf8");
+    expect(source).toContain(MIGRATION_RESET_MARKER);
+    for (const field of [
+      "reason",
+      "firstDivergentIndex",
+      "abandonedAllocations",
+    ]) {
+      expect(source).toContain(field);
+    }
+  });
+});
+
+describe("parseMigrationReset", () => {
+  const body = {
+    node: "operator",
+    reason: "divergent",
+    firstDivergentIndex: 72,
+    abandonedAllocations: [
+      {
+        walletScope: "akash-console:akash1x",
+        cogniKey: "nd:k",
+        externalName: "777",
+      },
+    ],
+  };
+
+  it("reads the last well-formed reset line", () => {
+    expect(
+      parseMigrationReset(
+        `noise\n${MIGRATION_RESET_MARKER} ${JSON.stringify(body)}\n`
+      )
+    ).toEqual(body);
+  });
+
+  it("treats a malformed or foreign-reason line as absent", () => {
+    expect(parseMigrationReset(`${MIGRATION_RESET_MARKER} {"rea`)).toBeNull();
+    expect(
+      parseMigrationReset(
+        `${MIGRATION_RESET_MARKER} ${JSON.stringify({ ...body, reason: "requested" })}`
+      )
+    ).toBeNull();
+    expect(parseMigrationReset("")).toBeNull();
   });
 });
 
