@@ -191,6 +191,45 @@ describe("recordNodeRelease with testEnv", () => {
     expect(rows).toEqual(["teaaaaaa", "tebbbbbb"]);
   });
 
+  it("409 reset_pending while the node's app carries a young reset release (shared database), and writes nothing", async () => {
+    await store.recordRelease({
+      nodeId: NODE_ID,
+      env: ENV,
+      workload: "app",
+      sourceSha: SHA,
+      spec: { ...app(), resetRequested: true } as never,
+      createdBy: "user:resetter",
+    });
+    const result = await post();
+    expect(result).toMatchObject({
+      ok: false,
+      status: 409,
+      body: { error: "reset_pending" },
+    });
+    expect(
+      await store.getDesired({
+        nodeId: NODE_ID,
+        env: ENV,
+        workload: "teqwkzmx",
+      })
+    ).toBeUndefined();
+  });
+
+  it("an old reset release does not block a test env", async () => {
+    clock.t = Date.now() - 20 * MIN;
+    await store.recordRelease({
+      nodeId: NODE_ID,
+      env: ENV,
+      workload: "app",
+      sourceSha: SHA,
+      spec: { ...app(), resetRequested: true } as never,
+      createdBy: "user:resetter",
+    });
+    clock.t = Date.now();
+    const result = await post();
+    expect(result).toMatchObject({ ok: true });
+  });
+
   it("409 test_env_cap at the cap, and writes nothing", async () => {
     await seedTestEnv("teaaaaaa", 20);
     await seedTestEnv("tebbbbbb", 10);

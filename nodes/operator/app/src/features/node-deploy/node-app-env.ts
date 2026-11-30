@@ -52,6 +52,13 @@
  *     query sets `host`, `hostaddr` or `port`, is refused. The bucket names the VM by address today, so a
  *     mesh attempt needs `substrateAddresses`: with none, Doltgres is refused and nothing is paid.
  *   - EGRESS_UNCHANGED: an absent transport is `egress`, byte for byte the composition env above.
+ *   - CANDIDATE_DATA_FOLLOWS_BUILD (story.5036, design hub `candidate-data-follows-build` v12, points 4 and 9):
+ *     EXPLICIT_ONLY. No binding sets `MIGRATION_DIVERGENCE`, so every lane keeps the migrator's `refuse` default
+ *     and a divergent build refuses while the previous build keeps serving. Only a release that carries an
+ *     explicit reset request (`resetRequestId`, the release's own id) on candidate-a carries
+ *     `MIGRATION_RESET_REQUEST_ID`. Both keys are runtime-owned (`runtimeOwnedEnvKeys`, so a node can neither
+ *     declare nor bucket-override them). The request id is never set for a story.5159 test env (it shares the
+ *     slot's database) or for preview or production, whatever the input says (CD6).
  * Side-effects: none
  * Links: infra/crossplane/xcomputeworkload/composition.yaml@37fbd413f1^ (deleted), packages/repo-spec/src/node-app-deployment.ts,
  *   shared/secrets/node-secrets-reserved.data.ts, task.5405
@@ -140,6 +147,18 @@ export interface NodeAppEnvInput {
   readonly secrets: Readonly<Record<string, string>>;
   /** Env names a declared state binding supplies (CD2); not required from the bucket. */
   readonly boundEnvNames?: readonly string[] | undefined;
+  /**
+   * The id of the release that carries an explicit database reset request (`spec.resetRequested`); the
+   * migrator resets once per distinct id. Delivered as `MIGRATION_RESET_REQUEST_ID` on candidate-a ONLY;
+   * ignored for any other env.
+   */
+  readonly resetRequestId?: string | undefined;
+  /**
+   * This binding is a story.5159 TEST ENV (`te<6 letters>`). It shares the node's candidate database with the
+   * `app` lane, so it never carries a reset binding (neither key): it keeps the migrator default, and a test env
+   * at a PR sha can never wipe the slot's database.
+   */
+  readonly testEnv?: boolean | undefined;
 }
 
 const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
@@ -262,6 +281,24 @@ const APP_IDENTITY_FIELDS = {
   APP_BASE_URL: (i: NodeAppEnvInput) => `https://${i.publicHost}`,
 };
 const RELEASE_FIELDS = { RELEASE_SHA: (sourceSha: string) => sourceSha };
+/** The one lane that resets (story.5036): the single-slot, disposable candidate database. */
+const MIGRATION_RESET_ENV = "candidate-a";
+/**
+ * Migrator keys no node may declare or bucket-override, though no binding sets them (EXPLICIT_ONLY): a node
+ * that could set `MIGRATION_DIVERGENCE` could turn automatic reset back on for itself.
+ */
+const MIGRATION_RESERVED_KEYS = [
+  "MIGRATION_DIVERGENCE",
+  "MIGRATION_RESET_ABANDON_ALLOCATIONS",
+] as const;
+const MIGRATION_REQUEST_FIELDS = {
+  MIGRATION_RESET_REQUEST_ID: (requestId: string) => requestId,
+};
+/** Every migrator key the operator owns; a state binding may not name one either (sequencer). */
+export const MIGRATION_OWNED_KEYS: ReadonlySet<string> = new Set([
+  ...MIGRATION_RESERVED_KEYS,
+  ...Object.keys(MIGRATION_REQUEST_FIELDS),
+]);
 
 function fieldValues<T>(
   fields: Readonly<Record<string, (input: T) => string>>,
@@ -297,10 +334,12 @@ export function runtimeOwnedEnvKeys(
           METRICS_READ_FIELDS,
           APP_IDENTITY_FIELDS,
           RELEASE_FIELDS,
+          MIGRATION_REQUEST_FIELDS,
         ]
       : [COMMON_FIELDS];
   return new Set([
     ...fields.flatMap(Object.keys),
+    ...(profile === "app" ? MIGRATION_RESERVED_KEYS : []),
     ...(profile === "app"
       ? nodeAppSecretKeys(secretKeys).map(appSecretDestination)
       : secretKeys),
@@ -473,6 +512,19 @@ export function nodeAppEnv(input: NodeAppEnvInput): Record<string, string> {
         nodeId: input.nodeId,
         token: input.metricsToken,
       })
+    );
+  // CANDIDATE_DATA_FOLLOWS_BUILD (explicit-only): after the bucket, drop every migrator key a bucket may carry
+  // (a declared secret named MIGRATION_DIVERGENCE would turn automatic reset back on; a forged request id would
+  // wipe without a request). Then only a reset release on candidate-a carries its own request id.
+  for (const key of MIGRATION_OWNED_KEYS) delete e[key];
+  if (
+    input.env === MIGRATION_RESET_ENV &&
+    !input.testEnv &&
+    input.resetRequestId
+  )
+    Object.assign(
+      e,
+      fieldValues(MIGRATION_REQUEST_FIELDS, input.resetRequestId)
     );
   // The operator issuer (sign-in origin binding, #3029) is platform identity: it wins over every key above.
   if (!input.operatorDomain)

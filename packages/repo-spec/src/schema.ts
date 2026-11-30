@@ -541,6 +541,13 @@ export const nodeWorkloadSpecSchema = z
      * replaces `image` with the digest and drops this flag once the sequencer pins it (write-once).
      */
     imagePending: z.literal(true).optional(),
+    /**
+     * True when this release is an explicit candidate database reset request (story.5036 slice 2,
+     * `POST /api/v1/deploy/databases/reset`). Set by the operator on a NEW release of the serving sha, NEVER by
+     * a manifest. The sequencer delivers `MIGRATION_RESET_REQUEST_ID=<this release's id>` (candidate-a only).
+     * App only. Absent = no reset requested.
+     */
+    resetRequested: z.literal(true).optional(),
     command: z.array(z.string().max(8192)).min(1).max(32).optional(),
     /** Container port. An http app is exposed on 80; a tcp state service on the same number. */
     port: z.number().int().min(1).max(65535),
@@ -898,6 +905,13 @@ export const nodeStateSpecSchema = z
             production: databasePlacementSchema,
           })
           .strict(),
+        /**
+         * story.5036 slice 2: the node declares that its own migrator, in the image built at this sha, honors
+         * `MIGRATION_DIVERGENCE=reset` and `MIGRATION_RESET_REQUEST_ID` on candidate-a. The operator's
+         * `POST /api/v1/deploy/databases/reset` refuses (409 `reset_unsupported`) unless it reads this at the
+         * serving sha. Absent = unsupported. A claim travels with the build that implements it.
+         */
+        reset: z.literal("supported").optional(),
       })
       .strict(),
   })

@@ -17,6 +17,7 @@ import {
   COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
   extractNodeServices,
   hasDeclaredNodeDeployment,
+  nodeWorkloadSpecSchema,
   parseRepoSpec,
   RETIRED_SECRET_REFS_MESSAGE,
 } from "@cogni/repo-spec";
@@ -24,11 +25,12 @@ import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import {
   DeclarationError,
+  declaresDatabaseReset,
   hostForEnv,
   REFUSAL,
   resolveWorkloadDeclaration,
 } from "./declarations";
-import { WORKLOAD_ZONE } from "./testing";
+import { canaryApp, WORKLOAD_ZONE } from "./testing";
 
 const NODE_ID = "4ff8eac1-4eba-4ed0-931b-b1fe4f64713d";
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -756,5 +758,52 @@ describe("poly#338 as declared (bug.5666 fixture: the real poly.yaml, sandbox.ya
         message: REFUSAL.noWorkload,
       })
     );
+  });
+});
+
+describe("declaresDatabaseReset (story.5036 slice 2, the reset capability)", () => {
+  const placement = { tier: "shared", budget_profile: "standard" };
+  const withState = (database: Record<string, unknown>): string =>
+    stringify({
+      ...parse(ROOT_SPEC),
+      state: {
+        database: {
+          environments: {
+            "candidate-a": placement,
+            preview: placement,
+            production: placement,
+          },
+          ...database,
+        },
+      },
+    });
+
+  it("is true only for `state.database.reset: supported`", () => {
+    expect(declaresDatabaseReset(withState({ reset: "supported" }))).toBe(true);
+  });
+
+  it("is false for an absent flag, an absent state block and a repo-spec that does not parse", () => {
+    expect(declaresDatabaseReset(withState({}))).toBe(false);
+    expect(declaresDatabaseReset(ROOT_SPEC)).toBe(false);
+    expect(declaresDatabaseReset("not: [valid")).toBe(false);
+  });
+
+  it("a value other than `supported` does not parse, so it is unsupported", () => {
+    expect(declaresDatabaseReset(withState({ reset: "yes" }))).toBe(false);
+  });
+});
+
+describe("the stored release spec's reset request flag (story.5036 slice 2)", () => {
+  it("round-trips `resetRequested: true`, absent by default, and refuses any other value", () => {
+    expect(nodeWorkloadSpecSchema.parse(canaryApp())).not.toHaveProperty(
+      "resetRequested"
+    );
+    expect(
+      nodeWorkloadSpecSchema.parse({ ...canaryApp(), resetRequested: true })
+        .resetRequested
+    ).toBe(true);
+    expect(() =>
+      nodeWorkloadSpecSchema.parse({ ...canaryApp(), resetRequested: false })
+    ).toThrow();
   });
 });
