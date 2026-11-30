@@ -81,7 +81,7 @@ replacements:
 images:
   - name: ghcr.io/cogni-dao/cogni-template
     newName: ghcr.io/cogni-dao/cogni-template
-    digest: "sha256:e331ee890f4e05c5a36769f40b16b6d4c8f017c726098a0a90661c37f6fe2a5f"
+    digest: "sha256:96518e832c6a1ca8718ec7dafbb140bdf56c828b3720e62ef3a718d84d51e523"
 patches:
   - target:
       kind: ExternalSecret
@@ -521,10 +521,6 @@ patches:
       kind: Deployment
       name: node-app
     patch: |
-      # One-time legacy writer cutover; restore RollingUpdate after all operator lanes prove v2.
-      - op: replace
-        path: /spec/strategy
-        value: {type: Recreate}
       - op: add
         path: /spec/template/spec/initContainers/-
         value:
@@ -533,7 +529,7 @@ patches:
           command:
             - /bin/sh
             - -c
-            - exec node --input-type=module -e 'import { migrateOperatorAfterNativeDrain } from "/app/nodes/operator/app/migrate-doltgres.mjs"; await migrateOperatorAfterNativeDrain("/app/nodes/operator/app/doltgres-migrations")'
+            - exec node /app/nodes/operator/app/migrate-doltgres.mjs /app/nodes/operator/app/doltgres-migrations
           envFrom:
             - configMapRef:
                 name: operator-node-app-config
