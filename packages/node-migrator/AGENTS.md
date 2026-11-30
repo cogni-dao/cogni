@@ -65,5 +65,5 @@ The one node Postgres migrator, published as `@cogni-dao/node-migrator` so a sov
 
 ## Notes
 
-**Publish.** 
+**Publish.**
 Registry entry in `cogni-dao/node-template` `.github/workflows/publish-packages.yml`: `{"name":"@cogni-dao/node-migrator","dir":"packages/node-migrator","tagPrefix":"node-migrator-v"}` plus the `node-migrator-v*` tag filter; tag `node-migrator-v<package.json version>`. Distribution is a Release asset, not a registry.
