@@ -10,6 +10,9 @@
  *   - ONE_RELEASE_PER_LEASE: an app and its private stateless companions share one release; retained state stays separate.
  *   - APP_EXPOSE_80: an http app exposes its port as 80, global, accepting only its public host.
  *   - STATE_FORWARDS_TCP: a state service exposes its port as itself, global (provider forwards it).
+ *   - DATABASE_BINDING_IS_THE_SEQUENCERS (bug.5670): a release lowered as a worker (`runtimeProfile:
+ *     "worker"`, read from the frozen release at send time) carries `databaseBinding: "none"`; no other
+ *     release does, and a node never writes the field. `isWorkerSecretKey` (node-app-env.ts) keeps it true.
  *   - PLACEMENT_IS_THE_NODES (story.5141): `placement` is sent ONLY when the release names a country
  *     set: the node's manifest set for the release env (`spec.placement`, read at `sourceSha`, so the
  *     release pins it, CD3), else, as a bridge until every node moves, its catalog row's
@@ -87,6 +90,10 @@ export function toPayerSpec(
     name: w.name,
     ...(countries.length > 0
       ? { placement: { requiredCountryCodes: countries } }
+      : {}),
+    // DATABASE_BINDING_IS_THE_SEQUENCERS (bug.5670): the one place that states it, from the frozen release.
+    ...(w.runtimeProfile === "worker"
+      ? { databaseBinding: "none" as const }
       : {}),
     services: [
       {

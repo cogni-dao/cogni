@@ -247,6 +247,7 @@ export const OFF_CLUSTER_WORKLOAD_DENIED_KEYS: ReadonlySet<string> = new Set([
   // An off-cluster workload reaches its data through its own DSN, not these.
   "APP_DB_PASSWORD",
   "APP_DB_SERVICE_PASSWORD",
+  "APP_DB_MIGRATION_PASSWORD",
   "APP_DB_READONLY_PASSWORD",
   "DOLTGRES_PASSWORD",
   "DOLTGRES_READER_PASSWORD",

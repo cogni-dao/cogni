@@ -65,7 +65,10 @@
  * @internal
  */
 
-import { resolveRuntimeProfileSecretRefs } from "@cogni/repo-spec";
+import {
+  COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+  resolveRuntimeProfileSecretRefs,
+} from "@cogni/repo-spec";
 
 import { isOffClusterWorkloadSecretKey } from "@/shared/secrets/node-secrets-reserved.data";
 
@@ -172,6 +175,27 @@ const LITELLM_MASTER_KEY = "LITELLM_MASTER_KEY";
  * starts, then unsets it (`database-ca-command.ts` GREEN_MIGRATES_ITSELF).
  */
 export const NODE_APP_MIGRATION_KEY = "DATABASE_MIGRATION_URL";
+
+const APP_PROFILE_KEYS: ReadonlySet<string> = new Set(
+  COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS
+);
+
+/**
+ * WORKER_SECRET_KEY (bug.5670): the ONE predicate for which catalog keys a worker or a private companion
+ * may hold. A key is refused when it is on `OFF_CLUSTER_WORKLOAD_DENIED_KEYS`, is a `cogni-node-app-v1`
+ * profile key, or is the migration DSN: the operator mints or binds each of those for the app. The rule
+ * is provenance, not a name pattern, so a node-owned custody or wallet key its own catalog names still
+ * passes. Declaration calls it for a separate worker and for each companion; `workerEnv` calls it again at
+ * send time, because a release row frozen before the rule carries the old key list. It is what makes the
+ * sequencer's `databaseBinding: "none"` true by construction.
+ */
+export function isWorkerSecretKey(key: string): boolean {
+  return (
+    isOffClusterWorkloadSecretKey(key) &&
+    !APP_PROFILE_KEYS.has(key) &&
+    key !== NODE_APP_MIGRATION_KEY
+  );
+}
 
 /**
  * The secret keys an app must receive: the declared set (profile keys when none is declared), plus the
@@ -550,11 +574,12 @@ export interface WorkerEnvInput {
  * The runtime env of a node WORKER workload (task.5272): a sibling service of the node app, such as a
  * code-execution sandbox. WORKER_GETS_ITS_OWN_SECRETS_ONLY: exactly the keys its own repo-spec service
  * declares, never the `cogni-node-app-v1` profile, so no database, auth, LLM or substrate credential and
- * no substrate topology ever reaches it. Fails closed on a missing or denylisted key, like `nodeAppEnv`.
+ * no substrate topology ever reaches it. Fails closed on a missing or refused key (`isWorkerSecretKey`), like
+ * `nodeAppEnv`; the sequencer reads that refusal as `DependencyNotReady`: the release waits, no create is sent.
  */
 export function workerEnv(input: WorkerEnvInput): Record<string, string> {
   const keys = [...new Set(input.secretKeys)];
-  const refused = keys.filter((k) => !isOffClusterWorkloadSecretKey(k));
+  const refused = keys.filter((k) => !isWorkerSecretKey(k));
   if (refused.length > 0)
     throw new Error(
       `worker env refused: operator/fleet credentials may not be injected: ${refused.join(", ")}`

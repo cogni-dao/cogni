@@ -23,6 +23,7 @@ import {
 } from "@cogni/repo-spec";
 import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
+import { OFF_CLUSTER_WORKLOAD_DENIED_KEYS } from "@/shared/secrets/node-secrets-reserved.data";
 import {
   DeclarationError,
   declaresDatabaseReset,
@@ -30,6 +31,7 @@ import {
   REFUSAL,
   resolveWorkloadDeclaration,
 } from "./declarations";
+import { isWorkerSecretKey, NODE_APP_MIGRATION_KEY } from "./node-app-env";
 import { canaryApp, WORKLOAD_ZONE } from "./testing";
 
 const NODE_ID = "4ff8eac1-4eba-4ed0-931b-b1fe4f64713d";
@@ -662,6 +664,111 @@ ${containers}${route(host, port)}`,
     });
   });
 
+  describe("WORKER_SECRET_KEY: one predicate for a worker and a companion (bug.5670)", () => {
+    const catalog = (name: string, workload: string) => `secrets:
+  - name: ${name}
+    tier: A2
+    source: human
+    workloads: [${workload}]
+    required: true
+    category: Node
+    description: Node-owned key.
+    steps: []
+`;
+    // Keys the operator mints or binds for the app: refused for a worker and for a companion.
+    const REFUSED = [
+      "DATABASE_URL",
+      "DATABASE_SERVICE_URL",
+      "DATABASE_MIGRATION_URL",
+      "DATABASE_SSL_CA_CERT",
+      "DOLTGRES_URL",
+      "AUTH_SECRET",
+      "LITELLM_VIRTUAL_KEY",
+      "APP_DB_MIGRATION_PASSWORD",
+      "APP_DB_PASSWORD",
+      "AKASH_CONSOLE_API_KEY",
+    ];
+    // A fleet credential is stopped by the catalog check, an app key by the worker predicate: both are 422.
+    const refusedKey = expect.objectContaining({
+      code: expect.stringMatching(
+        /^(secret_ref_refused|secrets_catalog_refused)$/
+      ),
+    });
+
+    it.each(
+      REFUSED
+    )("%s is refused for a separate worker, before any paid call", (key) => {
+      const secretsCatalogText = catalog(key, "sandbox");
+      expect(() =>
+        resolvePoly({ secretsCatalogText, workload: "sandbox" })
+      ).toThrow(refusedKey);
+      // the app workload's resolution examines the worker too
+      expect(() => resolvePoly({ secretsCatalogText })).toThrow(refusedKey);
+    });
+
+    it.each(REFUSED)("%s is refused for a private companion", (key) => {
+      expect(() =>
+        resolvePoly({ secretsCatalogText: catalog(key, "paper-trader") })
+      ).toThrow(refusedKey);
+    });
+
+    it("a human catalog entry that projects a node Postgres key is secret_ref_refused, naming the key", () => {
+      for (const key of [
+        "DATABASE_URL",
+        "DATABASE_SERVICE_URL",
+        "DATABASE_MIGRATION_URL",
+      ]) {
+        const refused = expect.objectContaining({
+          code: "secret_ref_refused",
+          message: expect.stringContaining(key),
+        });
+        expect(() =>
+          resolvePoly({
+            secretsCatalogText: catalog(key, "sandbox"),
+            workload: "sandbox",
+          })
+        ).toThrow(refused);
+        expect(() =>
+          resolvePoly({ secretsCatalogText: catalog(key, "paper-trader") })
+        ).toThrow(refused);
+      }
+    });
+
+    it("a node-owned wallet or custody key the node's own catalog names still reaches a worker and a companion", () => {
+      for (const key of ["POLY_WALLET_AEAD_KEY_HEX", "PRIVY_APP_SECRET"]) {
+        expect(
+          resolvePoly({
+            secretsCatalogText: catalog(key, "sandbox"),
+            workload: "sandbox",
+          }).secretKeys
+        ).toEqual([key]);
+        expect(
+          resolvePoly({ secretsCatalogText: catalog(key, "paper-trader") })
+            .companions?.[0]?.secretKeys
+        ).toEqual([key]);
+      }
+    });
+
+    it("isWorkerSecretKey refuses the denylist, the app profile and the migration DSN, and allows node-owned keys", () => {
+      // the migration role password joins its three sibling role passwords on the denylist
+      for (const key of [
+        "APP_DB_PASSWORD",
+        "APP_DB_SERVICE_PASSWORD",
+        "APP_DB_READONLY_PASSWORD",
+        "APP_DB_MIGRATION_PASSWORD",
+      ])
+        expect(OFF_CLUSTER_WORKLOAD_DENIED_KEYS.has(key), key).toBe(true);
+      for (const key of [
+        ...OFF_CLUSTER_WORKLOAD_DENIED_KEYS,
+        ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+        NODE_APP_MIGRATION_KEY,
+      ])
+        expect(isWorkerSecretKey(key), key).toBe(false);
+      for (const key of ["SANDBOX_EXECD_TOKEN", "POLY_WALLET_AEAD_KEY_HEX"])
+        expect(isWorkerSecretKey(key), key).toBe(true);
+    });
+  });
+
   it("a second service with the node-app profile is refused by the repo-spec schema, so it never becomes a worker", () => {
     expect(() =>
       resolvePoly({
@@ -730,6 +837,32 @@ describe("poly#338 as declared (bug.5666 fixture: the real poly.yaml, sandbox.ya
     expect(sandbox.expose).toEqual({
       http: { host: hostForEnv("poly-sandbox.cognidao.org", env) },
     });
+  });
+
+  it("a node-owned wallet key named for the sandbox still resolves app and sandbox; a node Postgres key does not (bug.5670)", () => {
+    const catalog = (key: string) => `secrets:
+  - name: ${key}
+    tier: A2
+    source: human
+    workloads: [sandbox]
+    required: true
+    category: Node
+    description: Node-owned key.
+    steps: []
+`;
+    const secretsCatalogText = catalog("POLY_WALLET_AEAD_KEY_HEX");
+    expect(
+      resolveReal("sandbox", "production", { secretsCatalogText }).secretKeys
+    ).toEqual(["POLY_WALLET_AEAD_KEY_HEX"]);
+    expect(
+      resolveReal("poly", "production", { secretsCatalogText }).serviceName
+    ).toBe("app");
+    for (const workload of ["poly", "sandbox"])
+      expect(() =>
+        resolveReal(workload, "production", {
+          secretsCatalogText: catalog("DATABASE_URL"),
+        })
+      ).toThrow(expect.objectContaining({ code: "secret_ref_refused" }));
   });
 
   it("removing sandbox.yaml, or adding an unowned service, is refused", () => {
