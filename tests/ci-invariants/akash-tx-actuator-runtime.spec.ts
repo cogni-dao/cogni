@@ -763,6 +763,18 @@ describe("akash-tx-actuator runtime", () => {
     }
   });
 
+  it("names the served build on its listening line, so a rollout gate can read which actuator answers (bug.5670)", () => {
+    const source = read(`nodes/operator/app/src/bootstrap/${SERVICE_NAME}.ts`);
+    const marker = '"akash_tx_actuator_listening"';
+    const end = source.indexOf(marker);
+    expect(end).toBeGreaterThan(0);
+    const start = source.lastIndexOf("log.info(", end);
+    expect(start).toBeGreaterThan(0);
+    expect(source.slice(start, end)).toContain(
+      "buildSha: runtimeEnv.APP_BUILD_SHA"
+    );
+  });
+
   it("starts an entrypoint the image actually contains", () => {
     const entrypoint = `/app/nodes/operator/app/${SERVICE_NAME}.mjs`;
     expect(container().command).toEqual(["node", entrypoint]);

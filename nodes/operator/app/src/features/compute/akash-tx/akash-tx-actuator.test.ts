@@ -1503,6 +1503,231 @@ describe("qualified cell app releases", () => {
     });
     expect(migration.calls).toHaveLength(1);
   });
+  describe("bug.5670: the guard judges only the release that binds the cell", () => {
+    const WORKER_IMAGE = `ghcr.io/cogni-dao/toks9-sandbox@sha256:${"d".repeat(64)}`;
+    const sibling = (
+      name: string,
+      extra: Partial<ProvisionSpec> = {}
+    ): ProvisionSpec => ({
+      name,
+      services: [
+        {
+          name,
+          image: WORKER_IMAGE,
+          env: { COGNI_REPO_SHA: otherSha },
+          cpuUnits: 1,
+          memoryMi: 512,
+          storageMi: 1024,
+          expose: [{ port: 8080, as: 80, global: true }],
+        },
+      ],
+      ...extra,
+    });
+    const production = (spec: ProvisionSpec, cogniKey = "sandbox") => ({
+      cogniKey,
+      environment: "production",
+      identity: IDENTITY,
+      spec,
+    });
+    const skips = (log: ReturnType<typeof recordingLogger>) =>
+      log.lines.filter((line) => line.marker === "akash_tx_cell_guard_skipped");
+    const RETAINED_TEXT =
+      "retained storage release is not the admitted cell binder";
+
+    it("lets a worker marked none deploy beside the cell-backed app, and logs the skip once", async () => {
+      const { actuator, api, log } = withCell();
+      await actuator.create(
+        production(sibling("sandbox", { databaseBinding: "none" }))
+      );
+      expect(api.allocateCalls).toBe(1);
+      expect(skips(log)).toHaveLength(1);
+      expect(skips(log)[0]?.fields).toMatchObject({ workload: "sandbox" });
+    });
+
+    it("refuses a worker marked none that carries a binder database key, before any receipt", async () => {
+      for (const key of [
+        "DATABASE_URL",
+        "DATABASE_SERVICE_URL",
+        "DATABASE_MIGRATION_URL",
+      ]) {
+        const { actuator, ledger, api, log } = withCell();
+        const base = sibling("sandbox", { databaseBinding: "none" });
+        const spec: ProvisionSpec = {
+          ...base,
+          services: base.services.map((service) => ({
+            ...service,
+            env: { ...service.env, [key]: "postgresql://cell.example/poly" },
+          })),
+        };
+        await expect(actuator.create(production(spec))).rejects.toMatchObject({
+          code: "identity_conflict",
+          message: "worker release carries a cell binder database key",
+        });
+        expect(ledger.rows.has("sandbox")).toBe(false);
+        expect(api.allocateCalls).toBe(0);
+        expect(skips(log)).toHaveLength(0);
+      }
+    });
+
+    it("judges the same release without the field: refused before any receipt (absent means binder)", async () => {
+      const { actuator, ledger, api, log } = withCell();
+      for (const name of ["sandbox", "canary"])
+        await expect(
+          actuator.create(production(sibling(name), name))
+        ).rejects.toMatchObject({
+          code: "identity_conflict",
+          message: expect.stringContaining(
+            "app release lacks one unambiguous owned applied cell"
+          ),
+        });
+      expect(ledger.rows.has("sandbox")).toBe(false);
+      expect(api.allocateCalls).toBe(0);
+      expect(skips(log)).toHaveLength(0);
+    });
+
+    it("applies the same rule to update", async () => {
+      const { actuator } = withCell();
+      const marked = sibling("sandbox", { databaseBinding: "none" });
+      await actuator.create(production(marked));
+      const update = (spec: ProvisionSpec) =>
+        actuator.update({
+          cogniKey: "sandbox",
+          externalName: "7001",
+          environment: "production",
+          identity: { ...IDENTITY, compositeGeneration: 4 },
+          spec,
+        });
+      await expect(update(marked)).resolves.toBeDefined();
+      await expect(update(sibling("sandbox"))).rejects.toMatchObject({
+        code: "identity_conflict",
+      });
+    });
+
+    it("logs nothing when the node has no cell, or the cell belongs to another node", async () => {
+      const none = build();
+      await none.actuator.create(
+        production(sibling("sandbox", { databaseBinding: "none" }))
+      );
+      expect(none.api.allocateCalls).toBe(1);
+      expect(skips(none.log)).toHaveLength(0);
+      const other = withCell();
+      await other.actuator.create({
+        ...production(sibling("sandbox", { databaseBinding: "none" })),
+        identity: OTHER_IDENTITY,
+      });
+      expect(skips(other.log)).toHaveLength(0);
+    });
+
+    it("never skips a release that carries the binder's own name", async () => {
+      const { actuator, api, log } = withCell();
+      await expect(
+        actuator.create(production({ ...SPEC, databaseBinding: "none" }, "app"))
+      ).rejects.toMatchObject({ code: "identity_conflict" });
+      expect(api.allocateCalls).toBe(0);
+      // It is judged as the binder: the exact qualified SHA passes, and nothing is skipped.
+      await actuator.create(
+        production({ ...specAt(qualifiedSha), databaseBinding: "none" }, "app")
+      );
+      expect(api.allocateCalls).toBe(1);
+      expect(skips(log)).toHaveLength(0);
+    });
+
+    it("refuses a retained release that is not the binder with its own text, marked or not", async () => {
+      const volumes = [
+        {
+          name: "data",
+          sizeMi: 1024,
+          mountPath: "/data",
+          tier: "nvme" as const,
+        },
+      ];
+      const withVolume = (extra: Partial<ProvisionSpec>) => {
+        const base = sibling("fgadb", extra);
+        return {
+          ...base,
+          services: base.services.map((service) => ({ ...service, volumes })),
+        };
+      };
+      const retainOnly = sibling("fgadb", { retentionPolicy: "retain" });
+      for (const spec of [
+        withVolume({ databaseBinding: "none" }),
+        withVolume({}),
+        { ...retainOnly, databaseBinding: "none" as const },
+        retainOnly,
+      ]) {
+        const { actuator, api, log } = withCell();
+        await expect(
+          actuator.create(production(spec, "fgadb"))
+        ).rejects.toMatchObject({
+          code: "identity_conflict",
+          message: RETAINED_TEXT,
+        });
+        expect(api.allocateCalls).toBe(0);
+        expect(skips(log)).toHaveLength(0);
+      }
+    });
+
+    it("keeps the binder's own refusal text", async () => {
+      const { actuator } = withCell();
+      await expect(
+        actuator.create(production(SPEC, "app"))
+      ).rejects.toMatchObject({
+        message: expect.stringContaining("app release lacks one unambiguous"),
+      });
+    });
+
+    it("carries the field over the real wire: it survives toSpec and reaches the guard", async () => {
+      const dispatch = (context: ReturnType<typeof withCell>) =>
+        createAkashTxDispatcher({ actuator: context.actuator, token: "t" });
+      const post = (
+        context: ReturnType<typeof withCell>,
+        spec: Record<string, unknown>
+      ) =>
+        dispatch(context)({
+          method: "POST",
+          path: "/v1/akash/create",
+          authorization: "Bearer t",
+          body: JSON.stringify({
+            cogniKey: "sandbox",
+            environment: "production",
+            identity: IDENTITY,
+            spec,
+          }),
+        });
+      const wire = (extra: Record<string, unknown>) => ({
+        name: "sandbox",
+        services: [
+          {
+            name: "sandbox",
+            image: WORKER_IMAGE,
+            env: { COGNI_REPO_SHA: otherSha },
+            cpuUnits: 1,
+            memoryMi: 512,
+            storageMi: 1024,
+          },
+        ],
+        ...extra,
+      });
+      const marked = withCell();
+      expect(
+        (await post(marked, wire({ databaseBinding: "none" }))).status
+      ).toBe(200);
+      expect(marked.api.allocateCalls).toBe(1);
+      expect(skips(marked.log)).toHaveLength(1);
+      // Without the field the same body is judged as the binder.
+      const unmarked = withCell();
+      const refused = await post(unmarked, wire({}));
+      expect(refused.status).toBe(422);
+      expect(refused.body).toMatchObject({ code: "identity_conflict" });
+      expect(unmarked.api.allocateCalls).toBe(0);
+      // Any value but "none" is a 400 before the actuator is reached.
+      const bad = withCell();
+      expect((await post(bad, wire({ databaseBinding: "bound" }))).status).toBe(
+        400
+      );
+      expect(bad.api.allocateCalls).toBe(0);
+    });
+  });
   it("preserves unrelated node and nonproduction releases", async () => {
     for (const input of [
       { environment: "preview", identity: IDENTITY },
