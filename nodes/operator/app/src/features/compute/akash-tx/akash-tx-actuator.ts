@@ -2323,7 +2323,10 @@ export class AkashTxActuator implements AkashTxActuatorPort {
   }
 }
 
-/** The cell's Postgres keys the operator binds only into the binder (bug.5670). */
+/**
+ * The cell's Postgres keys the operator binds only into the binder (bug.5670). Keep equal to
+ * SHARED_POSTGRES_DSN_KEYS in features/node-deploy/node-app-env.ts, which mints them.
+ */
 const CELL_BINDER_DATABASE_KEYS = [
   "DATABASE_URL",
   "DATABASE_SERVICE_URL",
