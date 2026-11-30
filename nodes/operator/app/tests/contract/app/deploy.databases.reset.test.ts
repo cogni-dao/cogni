@@ -35,6 +35,7 @@ const store = vi.hoisted(() => ({
   attemptsFor: vi.fn(),
 }));
 const record = vi.hoisted(() => vi.fn());
+const operatorReset = vi.hoisted(() => vi.fn());
 const authz = vi.hoisted(() => ({ check: vi.fn(), present: true }));
 const dbState = vi.hoisted(() => ({
   call: 0,
@@ -67,6 +68,9 @@ vi.mock("@/bootstrap/capabilities/node-deploy-store", () => ({
 }));
 vi.mock("@/app/_facades/deploy/record-node-release.server", () => ({
   recordNodeRelease: (...args: unknown[]) => record(...args),
+}));
+vi.mock("@/app/_facades/deploy/operator-candidate-reset.server", () => ({
+  requestOperatorCandidateReset: (...args: unknown[]) => operatorReset(...args),
 }));
 vi.mock("@/bootstrap/container", () => ({
   getContainer: () => ({
@@ -194,7 +198,7 @@ describe("POST /api/v1/deploy/databases/reset", () => {
     ["an empty body", {}],
     ["a missing env", { nodeId: NODE_ID }],
     ["a missing nodeId", { env: "candidate-a" }],
-    ["an unknown key", { ...GOOD, sourceSha: SHA }],
+    ["an unknown key", { ...GOOD, workload: "app" }],
     ["a non-string env", { ...GOOD, env: 1 }],
   ])("400 for %s, before the gate", async (_name, body) => {
     expect((await post(body)).status).toBe(400);
@@ -280,13 +284,96 @@ describe("POST /api/v1/deploy/databases/reset", () => {
     expect(record).not.toHaveBeenCalled();
   });
 
-  it("409 reset_unsupported for the operator node itself, writing nothing", async () => {
-    dbState.node = { id: OPERATOR_ID, slug: "operator" };
-    envState.DEPLOY_ENVIRONMENT = "candidate-a";
-    const res = await post({ nodeId: OPERATOR_ID, env: "candidate-a" });
-    expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ error: "reset_unsupported" });
-    expect(store.getDesired).not.toHaveBeenCalled();
+  describe("operator node (cohort 0b request row)", () => {
+    const REQUEST = "00000000-0000-4000-8000-0000000000ab";
+    beforeEach(() => {
+      dbState.node = { id: OPERATOR_ID, slug: "operator" };
+      envState.DEPLOY_ENVIRONMENT = "candidate-a";
+      operatorReset.mockResolvedValue({ ok: true, requestId: REQUEST });
+    });
+
+    it("400 without sourceSha; nothing is written", async () => {
+      const res = await post({ nodeId: OPERATOR_ID, env: "candidate-a" });
+      expect(res.status).toBe(400);
+      expect(operatorReset).not.toHaveBeenCalled();
+      expect(record).not.toHaveBeenCalled();
+    });
+
+    it("records one request for the named build through the facade, never the release writer", async () => {
+      const res = await post({
+        nodeId: OPERATOR_ID,
+        env: "candidate-a",
+        sourceSha: SHA,
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        requestId: REQUEST,
+        nodeId: OPERATOR_ID,
+        env: "candidate-a",
+        sourceSha: SHA,
+      });
+      expect(operatorReset).toHaveBeenCalledWith({
+        actor: `user:${TEST_SESSION_USER_1.id}`,
+        targetSha: SHA,
+      });
+      expect(record).not.toHaveBeenCalled();
+      expect(store.getDesired).not.toHaveBeenCalled();
+      expect(mockLog.info).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: "deploy.database.reset_requested",
+          targetSha: SHA,
+          requestId: REQUEST,
+        }),
+        expect.anything()
+      );
+    });
+
+    it("429 when the same build was requested under 10 minutes ago", async () => {
+      operatorReset.mockResolvedValue({
+        ok: false,
+        error: "reset_rate_limited",
+        retryAfterSeconds: 120,
+      });
+      const res = await post({
+        nodeId: OPERATOR_ID,
+        env: "candidate-a",
+        sourceSha: SHA,
+      });
+      expect(res.status).toBe(429);
+      expect(await res.json()).toEqual({
+        error: "reset_rate_limited",
+        retryAfterSeconds: 120,
+      });
+    });
+
+    it("409 reset_unsupported when the serving build predates the request table", async () => {
+      operatorReset.mockResolvedValue({
+        ok: false,
+        error: "reset_unsupported",
+      });
+      const res = await post({
+        nodeId: OPERATOR_ID,
+        env: "candidate-a",
+        sourceSha: SHA,
+      });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ error: "reset_unsupported" });
+    });
+
+    it("400 for a malformed sourceSha before any authz read", async () => {
+      const res = await post({
+        nodeId: OPERATOR_ID,
+        env: "candidate-a",
+        sourceSha: "abc",
+      });
+      expect(res.status).toBe(400);
+      expect(operatorReset).not.toHaveBeenCalled();
+    });
+  });
+
+  it("400 when a deploy-verb node sends sourceSha (it resets its desired build)", async () => {
+    const res = await post({ ...GOOD, sourceSha: SHA });
+    expect(res.status).toBe(400);
     expect(record).not.toHaveBeenCalled();
   });
 

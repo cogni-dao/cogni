@@ -36,6 +36,21 @@ export const DATABASE_RESET_WORKLOAD = "app" as const;
 export const DeployDatabaseResetInputSchema = z.strictObject({
   nodeId: z.string().min(1).describe("Node UUID or unique slug"),
   env: z.string().min(1).describe("Must be candidate-a; any other env is 422"),
+  sourceSha: z
+    .string()
+    .regex(/^[0-9a-f]{40}$/)
+    .optional()
+    .describe(
+      "Operator node only, and required there: the refused build to reset for. Any other node refuses it (400)."
+    ),
+});
+
+/** The operator answer: one request row; the target build's own migrator resets on its next init retry. */
+export const OperatorDatabaseResetRecordedSchema = z.object({
+  requestId: z.string().uuid(),
+  nodeId: z.string().uuid(),
+  env: z.literal(DATABASE_RESET_ENV),
+  sourceSha: z.string(),
 });
 
 export const DeployDatabaseResetRecordedSchema = z.object({

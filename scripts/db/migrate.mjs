@@ -7,7 +7,7 @@
  * Scope: Per-node Postgres migrations only. Does not migrate Doltgres (separate script for poly's knowledge plane). Does not run drizzle-kit (CLI is dev-only).
  * Invariants: One physical session owns the lock and 0063 guards. SQL and ledger stay immutable. Success follows shutdown.
  * Side-effects: IO (Postgres connect, advisory lock, migrate, read drizzle ledger, unlock).
- * Notes: MIGRATION_DIVERGENCE (refuse|report|reset) governs a non-prefix ledger, see migration-divergence.mjs ; COPY'd into each runtime image at /app/nodes/<node>/app/migrate.mjs. LOCK_KEY shared safely — advisory locks are database-scoped.
+ * Notes: MIGRATION_DIVERGENCE (refuse|report) governs a non-prefix ledger; a reset happens only through a candidate_reset_requests row for this build (story.5036 v12), see migration-divergence.mjs ; COPY'd into each runtime image at /app/nodes/<node>/app/migrate.mjs. LOCK_KEY shared safely — advisory locks are database-scoped.
  * Links: https://node-template.cognidao.org/knowledge/database-migration-contract §2 Migration Strategy, nodes/operator/app/src/shared/migrations/migration-receipt.ts (the parser twin)
  * @internal
  */
@@ -23,11 +23,15 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import {
+  ABANDON_ALLOCATIONS_BINDING,
   firstDivergentIndex,
   OPEN_ALLOCATION_STATES,
   planAllocations,
   planDivergence,
+  planRequestedReset,
   planWipe,
+  RESET_ENVIRONMENT,
+  RESET_WIPE,
   resolveDivergenceMode,
   withWipeRetries,
 } from "./migration-divergence.mjs";
@@ -255,14 +259,26 @@ async function reportReceipt(sqlClient, folder) {
 }
 
 /**
- * story.5036: a ledger that is not a prefix of this image's journal is DIVERGENT (another build's
- * migration is applied here). `refuse` (default) keeps today's behavior and runs no new check;
- * `report` logs and continues; `reset` (candidate-a only) wipes this node's objects and re-migrates.
+ * story.5036 v12: a ledger that is not a prefix of this image's journal is DIVERGENT (another build's
+ * migration is applied here). `refuse` (default) keeps today's behavior; `report` logs and continues.
+ * Nothing resets on divergence: only a candidate_reset_requests row naming this build resets (candidate-a).
  */
-const DIVERGENCE_MODE = resolveDivergenceMode(
-  process.env.MIGRATION_DIVERGENCE,
-  process.env.DEPLOY_ENVIRONMENT?.trim()
-);
+const DIVERGENCE_MODE = resolveDivergenceMode(process.env.MIGRATION_DIVERGENCE);
+const DEPLOY_ENVIRONMENT = process.env.DEPLOY_ENVIRONMENT?.trim();
+
+/** The newest reset request, or null when the table is absent (a build older than story.5036 cohort 0b). */
+async function readResetRequest(client) {
+  if (DEPLOY_ENVIRONMENT !== RESET_ENVIRONMENT) return null;
+  const [present] = await client`
+    SELECT pg_catalog.to_regclass('public.candidate_reset_requests') AS rel`;
+  if (!present?.rel) return null;
+  const [row] = await client`
+    SELECT id, target_sha, requested_at FROM public.candidate_reset_requests
+    ORDER BY requested_at DESC LIMIT 1`;
+  return row
+    ? { id: row.id, targetSha: row.target_sha, requestedAt: row.requested_at }
+    : null;
+}
 
 async function readLedger(client) {
   const relation = await client`
@@ -382,30 +398,41 @@ async function wipeOwnedObjects(client, wipe, abandonBinding) {
 
 /** Returns true when the database was reset (the normal migrate then runs on an empty one). */
 async function followBuild(client, folder) {
+  // EXPLICIT_ONLY: a request for THIS build is the only reset trigger. The wipe drops the request
+  // table with every other app-owned object, so the request is consumed exactly once.
+  const request = planRequestedReset({
+    row: await readResetRequest(client),
+    buildSha: process.env.APP_BUILD_SHA,
+    deployEnvironment: DEPLOY_ENVIRONMENT,
+    nowMs: Date.now(),
+  });
+  if (request) {
+    const firstDivergent = await detectDivergence(client, folder);
+    // The request is the authority to abandon test-fleet leases on candidate-a (the old overlay binding).
+    const abandoned = await wipeOwnedObjects(
+      client,
+      RESET_WIPE,
+      ABANDON_ALLOCATIONS_BINDING
+    );
+    console.log(
+      `${RESET_MARKER} ${JSON.stringify({
+        node: NODE,
+        reason: "requested",
+        requestId: request.requestId,
+        firstDivergentIndex: firstDivergent,
+        abandonedAllocations: abandoned,
+      })}`
+    );
+    return true;
+  }
   if (DIVERGENCE_MODE === "refuse") return false;
   const index = await detectDivergence(client, folder);
   const plan = planDivergence({ mode: DIVERGENCE_MODE, index });
   if (plan.action === "none") return false;
-  if (plan.action === "report") {
-    console.log(
-      `WARN(${NODE}): migration_divergence_reported firstDivergentIndex=${plan.firstDivergentIndex}`
-    );
-    return false;
-  }
-  const abandoned = await wipeOwnedObjects(
-    client,
-    plan.wipe,
-    process.env.MIGRATION_RESET_ABANDON_ALLOCATIONS
-  );
   console.log(
-    `${RESET_MARKER} ${JSON.stringify({
-      node: NODE,
-      reason: "divergent",
-      firstDivergentIndex: plan.firstDivergentIndex,
-      abandonedAllocations: abandoned,
-    })}`
+    `WARN(${NODE}): migration_divergence_reported firstDivergentIndex=${plan.firstDivergentIndex}`
   );
-  return true;
+  return false;
 }
 
 // Postgres advisory lock — single-writer guard so concurrent initContainers

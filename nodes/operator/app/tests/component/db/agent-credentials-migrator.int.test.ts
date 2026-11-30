@@ -1938,12 +1938,13 @@ describe("actual operator migration runner", { timeout: 30_000 }, () => {
       constraint_name: "agent_credentials_renew_after_expiry",
     });
   });
-  // story.5036: the candidate-a database follows the flighted build. The fixture mirrors
-  // provision.sh: the migrator logs in as migration_operator and SET ROLEs to app_operator (:599),
-  // and provisioned default privileges are FOR ROLE app_operator (:715-732).
-  const RESET_ENV = {
-    MIGRATION_DIVERGENCE: "reset",
+  // story.5036 v12 (explicit-only): the candidate-a database resets only for a request that names the build.
+  // The fixture mirrors provision.sh: the migrator logs in as migration_operator and SET ROLEs to
+  // app_operator (:599), and provisioned default privileges are FOR ROLE app_operator (:715-732).
+  const BUILD_SHA = "c".repeat(40);
+  const CANDIDATE = {
     DEPLOY_ENVIRONMENT: "candidate-a",
+    APP_BUILD_SHA: BUILD_SHA,
   };
 
   async function provisionedFixture() {
@@ -1961,30 +1962,51 @@ describe("actual operator migration runner", { timeout: 30_000 }, () => {
   /** Another build's migration is applied here: the ledger is NOT a prefix of the journal. */
   async function diverge(f: Fixture) {
     await f.admin.unsafe(
-      "CREATE TABLE public.fixture_marker(id integer); ALTER TABLE public.fixture_marker OWNER TO app_operator; INSERT INTO public.fixture_marker VALUES (1)"
+      "CREATE TABLE IF NOT EXISTS public.fixture_marker(id integer); ALTER TABLE public.fixture_marker OWNER TO app_operator; INSERT INTO public.fixture_marker VALUES (1)"
     );
     await f.admin`INSERT INTO drizzle.__drizzle_migrations(hash,created_at) VALUES (${"0".repeat(64)},${WHEN + 1})`;
   }
 
-  const runReset = (f: Fixture, env: Record<string, string> = RESET_ENV) =>
+  /** The row the reset verb writes (migration 0072 shape), owned like every operator table. */
+  async function requestReset(
+    f: Fixture,
+    targetSha = BUILD_SHA,
+    ageSeconds = 0
+  ) {
+    await f.admin.unsafe(
+      "CREATE TABLE IF NOT EXISTS public.candidate_reset_requests(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), actor text NOT NULL, target_sha text NOT NULL, requested_at timestamptz NOT NULL DEFAULT now()); ALTER TABLE public.candidate_reset_requests OWNER TO app_operator; DELETE FROM public.candidate_reset_requests"
+    );
+    await f.admin`INSERT INTO public.candidate_reset_requests(actor,target_sha,requested_at) VALUES ('user:fixture',${targetSha},now() - make_interval(secs => ${ageSeconds}))`;
+  }
+
+  const runMigrator = (f: Fixture, env: Record<string, string> = CANDIDATE) =>
     start(f, { folder: through63, node: "operator", env }).done;
   const markerExists = async (f: Fixture) =>
     (await f.admin`SELECT to_regclass('public.fixture_marker') AS t`)[0]?.t !==
     null;
+  const requestTableExists = async (f: Fixture) =>
+    (
+      await f.admin`SELECT to_regclass('public.candidate_reset_requests') AS t`
+    )[0]?.t !== null;
 
-  it("resets a divergent candidate ledger, keeps grants, and prints one reset line", async () => {
+  it("resets a divergent candidate ledger for a request naming this build, keeps grants, consumes the request", async () => {
     const f = await provisionedFixture();
     await diverge(f);
-    const result = await runReset(f);
+    await requestReset(f);
+    const result = await runMigrator(f);
     expect(result.code, result.output).toBe(0);
     expect(result.output.split(MIGRATION_RESET_MARKER).length - 1).toBe(1);
-    expect(parseMigrationReset(result.output)).toEqual({
+    expect(parseMigrationReset(result.output)).toMatchObject({
       node: "operator",
-      reason: "divergent",
+      reason: "requested",
       firstDivergentIndex: journal.entries.length,
       abandonedAllocations: [],
     });
+    expect(parseMigrationReset(result.output)?.requestId).toMatch(
+      /^[0-9a-f-]{36}$/
+    );
     expect(await markerExists(f)).toBe(false);
+    expect(await requestTableExists(f)).toBe(false);
     const receipt = parseMigrationReceipt(result.output);
     expect(receipt?.applied.map((e) => e.tag)).toEqual(receipt?.declared);
     // schema public stayed: provisioned grants and default privileges survive the wipe.
@@ -1996,50 +2018,58 @@ describe("actual operator migration runner", { timeout: 30_000 }, () => {
     ).toEqual([{ n: 1 }]);
   });
 
-  it("does not reset a prefix ledger, a repeat run or a non-candidate environment", async () => {
+  it("never resets without a request: divergence refuses on candidate-a, even with the retired reset mode", async () => {
+    const f = await provisionedFixture();
+    await diverge(f);
+    for (const env of [
+      CANDIDATE,
+      { ...CANDIDATE, MIGRATION_DIVERGENCE: "reset" },
+      { ...CANDIDATE, MIGRATION_DIVERGENCE: "bogus" },
+      {},
+    ]) {
+      const result = await runMigrator(f, env);
+      expect(result.code).not.toBe(0);
+      expect(result.output).toContain("migration_history_unknown");
+      expect(result.output).not.toContain(MIGRATION_RESET_MARKER);
+      expect(await markerExists(f)).toBe(true);
+    }
+  });
+
+  it("ignores a request for another build, an hour-old request, and any env but candidate-a", async () => {
+    const f = await provisionedFixture();
+    await diverge(f);
+    const cases: [string, number, Record<string, string>][] = [
+      ["d".repeat(40), 0, CANDIDATE],
+      [BUILD_SHA, 3601, CANDIDATE],
+      [BUILD_SHA, 0, { ...CANDIDATE, DEPLOY_ENVIRONMENT: "preview" }],
+    ];
+    for (const [target, age, env] of cases) {
+      await requestReset(f, target, age);
+      const result = await runMigrator(f, env);
+      expect(result.code).not.toBe(0);
+      expect(result.output).toContain("migration_history_unknown");
+      expect(result.output).not.toContain(MIGRATION_RESET_MARKER);
+      expect(await markerExists(f)).toBe(true);
+    }
+  });
+
+  it("does not reset a prefix ledger without a request; a repeat run is a no-op", async () => {
     const f = await provisionedFixture();
     await f.admin.unsafe(
       "CREATE TABLE public.fixture_marker(id integer); ALTER TABLE public.fixture_marker OWNER TO app_operator"
     );
-    const again = await runReset(f);
+    const again = await runMigrator(f);
     expect(again.code, again.output).toBe(0);
     expect(again.output).not.toContain(MIGRATION_RESET_MARKER);
     expect(await markerExists(f)).toBe(true);
-    await diverge2(f);
-    const preview = await runReset(f, {
-      ...RESET_ENV,
-      DEPLOY_ENVIRONMENT: "preview",
-    });
-    expect(preview.code).not.toBe(0);
-    expect(preview.output).toContain("migration_history_unknown");
-    expect(preview.output).not.toContain(MIGRATION_RESET_MARKER);
-    expect(await markerExists(f)).toBe(true);
-  });
-
-  async function diverge2(f: Fixture) {
-    await f.admin`INSERT INTO drizzle.__drizzle_migrations(hash,created_at) VALUES (${"0".repeat(64)},${WHEN + 1})`;
-  }
-
-  it("refuses a divergent ledger by default and in an unknown mode, changing nothing", async () => {
-    const f = await provisionedFixture();
-    await diverge(f);
-    for (const env of [
-      {},
-      { MIGRATION_DIVERGENCE: "bogus", DEPLOY_ENVIRONMENT: "candidate-a" },
-    ]) {
-      const result = await runReset(f, env);
-      expect(result.code).not.toBe(0);
-      expect(result.output).toContain("migration_history_unknown");
-      expect(await markerExists(f)).toBe(true);
-    }
   });
 
   it("reports and continues in report mode without wiping", async () => {
     const f = await provisionedFixture();
     await f.admin`INSERT INTO drizzle.__drizzle_migrations(hash,created_at) VALUES (${"0".repeat(64)},${WHEN - 1})`;
-    const result = await runReset(f, {
+    const result = await runMigrator(f, {
+      ...CANDIDATE,
       MIGRATION_DIVERGENCE: "report",
-      DEPLOY_ENVIRONMENT: "candidate-a",
     });
     expect(result.output).toContain("migration_divergence_reported");
     expect(result.output).not.toContain(MIGRATION_RESET_MARKER);
@@ -2048,10 +2078,11 @@ describe("actual operator migration runner", { timeout: 30_000 }, () => {
   it("skips only the provisioned recovery probe and refuses any other foreign-owned object", async () => {
     const f = await provisionedFixture();
     await diverge(f);
+    await requestReset(f);
     await f.admin.unsafe(
       "CREATE FUNCTION public.database_recovery_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1'"
     );
-    const reset = await runReset(f);
+    const reset = await runMigrator(f);
     expect(reset.code, reset.output).toBe(0);
     expect(
       await f.admin`SELECT pg_get_userbyid(proowner) AS owner FROM pg_proc WHERE proname='database_recovery_probe'`
@@ -2059,28 +2090,22 @@ describe("actual operator migration runner", { timeout: 30_000 }, () => {
     expect(await markerExists(f)).toBe(false);
 
     await diverge(f);
+    await requestReset(f);
     await f.admin.unsafe("CREATE TABLE public.foreign_owned(id integer)");
-    const refusedRun = await runReset(f);
+    const refusedRun = await runMigrator(f);
     expect(refusedRun.code).not.toBe(0);
     expect(refusedRun.output).toContain("migration_reset_foreign_owner");
     expect(refusedRun.output).not.toContain(MIGRATION_RESET_MARKER);
     expect(await markerExists(f)).toBe(true);
   });
 
-  it("refuses a reset over open paid allocations unless the test-fleet binding is set", async () => {
+  it("a requested reset abandons open test-fleet allocations and lists each one", async () => {
     const f = await provisionedFixture();
     await diverge(f);
     await f.admin`INSERT INTO akash_tx_allocations(wallet_scope,cogni_key,node_id,composite_uid,composite_generation,workload,environment,state,external_name)
       VALUES (${`akash-console:akash1${"a".repeat(38)}`},'nd:fixture:open:1',${randomUUID()},'uid-1',1,'fixture','candidate-a','allocated','dseq-777')`;
-    const blocked = await runReset(f);
-    expect(blocked.code).not.toBe(0);
-    expect(blocked.output).toContain("migration_reset_open_allocations");
-    expect(await markerExists(f)).toBe(true);
-
-    const allowed = await runReset(f, {
-      ...RESET_ENV,
-      MIGRATION_RESET_ABANDON_ALLOCATIONS: "test-fleet",
-    });
+    await requestReset(f);
+    const allowed = await runMigrator(f);
     expect(allowed.code, allowed.output).toBe(0);
     expect(parseMigrationReset(allowed.output)?.abandonedAllocations).toEqual([
       {
