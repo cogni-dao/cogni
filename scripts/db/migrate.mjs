@@ -7,7 +7,7 @@
  * Scope: Per-node Postgres migrations only. Does not migrate Doltgres (separate script for poly's knowledge plane). Does not run drizzle-kit (CLI is dev-only).
  * Invariants: One physical session owns the lock and 0063 guards. SQL and ledger stay immutable. Success follows shutdown.
  * Side-effects: IO (Postgres connect, advisory lock, migrate, read drizzle ledger, unlock).
- * Notes: MIGRATION_DIVERGENCE (refuse|report) governs a non-prefix ledger; a reset happens only through a candidate_reset_requests row for this build (story.5036 v12), see migration-divergence.mjs ; COPY'd into each runtime image at /app/nodes/<node>/app/migrate.mjs. LOCK_KEY shared safely — advisory locks are database-scoped.
+ * Notes: MIGRATION_DIVERGENCE (refuse|report) governs a non-prefix ledger; only a request row resets (story.5036) ; COPY'd into each runtime image at /app/nodes/<node>/app/migrate.mjs. LOCK_KEY shared safely — advisory locks are database-scoped.
  * Links: https://node-template.cognidao.org/knowledge/database-migration-contract §2 Migration Strategy, nodes/operator/app/src/shared/migrations/migration-receipt.ts (the parser twin)
  * @internal
  */
