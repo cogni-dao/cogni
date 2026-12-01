@@ -103,6 +103,12 @@ export async function operatorSourceContext(
         throw new Error("subject_grounding_unavailable");
       try {
         subjectGrounding = await deps.subjectGroundingLoader(otherSubject);
+        if (
+          !subjectGrounding ||
+          typeof subjectGrounding !== "object" ||
+          Array.isArray(subjectGrounding)
+        )
+          throw new Error("subject_grounding_invalid");
       } catch (error) {
         deps.log.warn(
           {

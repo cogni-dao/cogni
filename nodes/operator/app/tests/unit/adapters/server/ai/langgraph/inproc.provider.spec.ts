@@ -540,6 +540,23 @@ describe("Operator host over released inproc provider", () => {
     );
   });
 
+  it.each([
+    undefined,
+    null,
+  ])("refuses an empty remote-loader result without any local reads: %s", async (result) => {
+    const f = fixture({
+      loader: async () =>
+        result as unknown as Awaited<ReturnType<SubjectGroundingLoader>>,
+    });
+    expect((await f.run()).final).toMatchObject({
+      ok: false,
+      error: "internal",
+    });
+    expect(f.localIndex).not.toHaveBeenCalled();
+    expect(f.localArchitect).not.toHaveBeenCalled();
+    expect(f.completion).not.toHaveBeenCalled();
+  });
+
   it("rejects missing remote mission without substituting the Operator mission", async () => {
     const f = fixture({
       loader: async () =>
