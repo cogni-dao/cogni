@@ -1959,11 +1959,21 @@ describe("actual operator migration runner", { timeout: 30_000 }, () => {
     return f;
   }
 
-  /** Another build's migration is applied here: the ledger is NOT a prefix of the journal. */
-  async function diverge(f: Fixture) {
+  async function mark(f: Fixture) {
     await f.admin.unsafe(
       "CREATE TABLE IF NOT EXISTS public.fixture_marker(id integer); ALTER TABLE public.fixture_marker OWNER TO app_operator; INSERT INTO public.fixture_marker VALUES (1)"
     );
+  }
+
+  /** Another build's migration sits in this build's slot: the ledger is neither a prefix nor ahead. */
+  async function diverge(f: Fixture) {
+    await mark(f);
+    await f.admin`UPDATE drizzle.__drizzle_migrations SET hash=${"0".repeat(64)} WHERE created_at=${WHEN}`;
+  }
+
+  /** Another build's unmerged migration ran after this whole journal: the ledger is AHEAD. */
+  async function getAhead(f: Fixture) {
+    await mark(f);
     await f.admin`INSERT INTO drizzle.__drizzle_migrations(hash,created_at) VALUES (${"0".repeat(64)},${WHEN + 1})`;
   }
 
@@ -1999,7 +2009,7 @@ describe("actual operator migration runner", { timeout: 30_000 }, () => {
     expect(parseMigrationReset(result.output)).toMatchObject({
       node: "operator",
       reason: "requested",
-      firstDivergentIndex: journal.entries.length,
+      firstDivergentIndex: journal.entries.length - 1,
       abandonedAllocations: [],
     });
     expect(parseMigrationReset(result.output)?.requestId).toMatch(
@@ -2051,6 +2061,27 @@ describe("actual operator migration runner", { timeout: 30_000 }, () => {
       expect(result.output).not.toContain(MIGRATION_RESET_MARKER);
       expect(await markerExists(f)).toBe(true);
     }
+  });
+
+  it("serves an ahead ledger on candidate-a: no refusal, no reset, no unknown line; preview still refuses", async () => {
+    const f = await provisionedFixture();
+    await getAhead(f);
+    const served = await runMigrator(f);
+    expect(served.code, served.output).toBe(0);
+    expect(served.output).toContain("migration_ledger_ahead extraRows=1");
+    expect(served.output).not.toContain("migration_history_unknown");
+    expect(served.output).not.toContain(MIGRATION_RESET_MARKER);
+    expect(await markerExists(f)).toBe(true);
+    const receipt = parseMigrationReceipt(served.output);
+    expect(
+      receipt?.applied.slice(0, receipt.declared.length).map((e) => e.tag)
+    ).toEqual(receipt?.declared);
+    const preview = await runMigrator(f, {
+      ...CANDIDATE,
+      DEPLOY_ENVIRONMENT: "preview",
+    });
+    expect(preview.code).not.toBe(0);
+    expect(preview.output).toContain("migration_history_unknown");
   });
 
   it("does not reset a prefix ledger without a request; a repeat run is a no-op", async () => {

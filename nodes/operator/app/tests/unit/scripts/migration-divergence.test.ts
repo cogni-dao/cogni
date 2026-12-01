@@ -16,6 +16,7 @@ import { describe, expect, it } from "vitest";
 import {
   firstDivergentIndex,
   isRetryableWipeError,
+  ledgerAheadBy,
   planAllocations,
   planDivergence,
   planRequestedReset,
@@ -116,6 +117,55 @@ describe("firstDivergentIndex", () => {
     expect(firstDivergentIndex([row("b2", 1)], journal, accepted)).toBe(0);
     expect(
       firstDivergentIndex([row("a", 1), row("b2", 9)], journal, accepted)
+    ).toBe(1);
+  });
+});
+
+describe("ledgerAheadBy", () => {
+  it("counts the newer rows of another build when the whole journal is applied first", () => {
+    const full = [row("a", 1), row("b", 2), row("c", 3)];
+    expect(ledgerAheadBy([...full, row("x", 4)], journal)).toBe(1);
+    expect(ledgerAheadBy([...full, row("x", 4), row("y", 5)], journal)).toBe(2);
+  });
+
+  it("is 0 for a prefix, an equal ledger, a mismatch, a missing journal row, or an older extra row", () => {
+    expect(ledgerAheadBy([], journal)).toBe(0);
+    expect(ledgerAheadBy([row("a", 1), row("b", 2)], journal)).toBe(0);
+    expect(
+      ledgerAheadBy([row("a", 1), row("b", 2), row("c", 3)], journal)
+    ).toBe(0);
+    // another build's migration sits in this build's slot: a true mismatch.
+    expect(
+      ledgerAheadBy(
+        [row("a", 1), row("x", 2), row("c", 3), row("d", 4)],
+        journal
+      )
+    ).toBe(0);
+    // the journal holds c, which the ledger lacks: drizzle would skip it, so never ahead.
+    expect(
+      ledgerAheadBy(
+        [row("a", 1), row("b", 2), row("x", 4), row("y", 5)],
+        journal
+      )
+    ).toBe(0);
+    expect(ledgerAheadBy([row("x", 4)], [])).toBe(0);
+    // an extra row that is not newer than the journal's last row is never ahead.
+    expect(
+      ledgerAheadBy(
+        [row("a", 1), row("b", 2), row("c", 3), row("x", 3)],
+        journal
+      )
+    ).toBe(0);
+  });
+
+  it("honors an exercised variant hash inside the applied prefix", () => {
+    const accepted = new Map([[2, new Set(["b2"])]]);
+    expect(
+      ledgerAheadBy(
+        [row("a", 1), row("b2", 2), row("c", 3), row("x", 4)],
+        journal,
+        accepted
+      )
     ).toBe(1);
   });
 });

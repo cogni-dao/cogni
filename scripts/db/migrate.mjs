@@ -7,7 +7,7 @@
  * Scope: Per-node Postgres migrations only. Does not migrate Doltgres (separate script for poly's knowledge plane). Does not run drizzle-kit (CLI is dev-only).
  * Invariants: One physical session owns the lock and 0063 guards. SQL and ledger stay immutable. Success follows shutdown.
  * Side-effects: IO (Postgres connect, advisory lock, migrate, read drizzle ledger, unlock).
- * Notes: MIGRATION_DIVERGENCE (refuse|report) governs a non-prefix ledger; only a request row resets (story.5036) ; COPY'd into each runtime image at /app/nodes/<node>/app/migrate.mjs. LOCK_KEY shared safely — advisory locks are database-scoped.
+ * Notes: ahead ledger served on candidate-a; MIGRATION_DIVERGENCE governs a mismatch; only a request row resets (story.5036) ; COPY'd into each runtime image at /app/nodes/<node>/app/migrate.mjs. LOCK_KEY shared safely — advisory locks are database-scoped.
  * Links: https://node-template.cognidao.org/knowledge/database-migration-contract §2 Migration Strategy, nodes/operator/app/src/shared/migrations/migration-receipt.ts (the parser twin)
  * @internal
  */
@@ -25,6 +25,7 @@ import postgres from "postgres";
 import {
   ABANDON_ALLOCATIONS_BINDING,
   firstDivergentIndex,
+  ledgerAheadBy,
   OPEN_ALLOCATION_STATES,
   planAllocations,
   planDivergence,
@@ -259,8 +260,8 @@ async function reportReceipt(sqlClient, folder) {
 }
 
 /**
- * story.5036 v12: a ledger that is not a prefix of this image's journal is DIVERGENT (another build's
- * migration is applied here). `refuse` (default) keeps today's behavior; `report` logs and continues.
+ * story.5036 v13: a ledger that is neither a prefix of this image's journal nor AHEAD of it (the whole
+ * journal plus newer rows) is DIVERGENT. `refuse` (default) keeps today's behavior; `report` logs and continues.
  * Nothing resets on divergence: only a candidate_reset_requests row naming this build resets (candidate-a).
  */
 const DIVERGENCE_MODE = resolveDivergenceMode(process.env.MIGRATION_DIVERGENCE);
@@ -301,15 +302,29 @@ async function readLedger(client) {
   }));
 }
 
-async function detectDivergence(client, folder) {
-  const journal = readMigrationFiles({ migrationsFolder: folder }).map((m) => ({
+function imageJournal(folder) {
+  return readMigrationFiles({ migrationsFolder: folder }).map((m) => ({
     hash: m.hash,
     when: m.folderMillis,
   }));
+}
+
+const ACCEPTED_HASHES = new Map([[AUTHORITY_WHEN, AUTHORITY_HASHES]]);
+
+async function detectDivergence(client, folder) {
   return firstDivergentIndex(
     await readLedger(client),
-    journal,
-    new Map([[AUTHORITY_WHEN, AUTHORITY_HASHES]])
+    imageJournal(folder),
+    ACCEPTED_HASHES
+  );
+}
+
+/** Extra ledger rows when the database is AHEAD of this build (design v13 AHEAD_IS_SERVED), else 0. */
+async function detectAhead(client, folder) {
+  return ledgerAheadBy(
+    await readLedger(client),
+    imageJournal(folder),
+    ACCEPTED_HASHES
   );
 }
 
@@ -402,7 +417,10 @@ async function wipeOwnedObjects(client, wipe, abandonBinding) {
   );
 }
 
-/** Returns true when the database was reset (the normal migrate then runs on an empty one). */
+/**
+ * Returns "reset" when the database was reset (the normal migrate then runs on an empty one), "ahead"
+ * when it already holds this whole journal plus newer rows (serve as is), else "none".
+ */
 async function followBuild(client, folder) {
   // EXPLICIT_ONLY: a request for THIS build is the only reset trigger. The wipe drops the request
   // table with every other app-owned object, so the request is consumed exactly once.
@@ -429,16 +447,25 @@ async function followBuild(client, folder) {
         abandonedAllocations: abandoned,
       })}`
     );
-    return true;
+    return "reset";
   }
-  if (DIVERGENCE_MODE === "refuse") return false;
+  // AHEAD_IS_SERVED is candidate-a only: preview and production keep refusing a newer ledger (a rollback).
+  const ahead =
+    DEPLOY_ENVIRONMENT === RESET_ENVIRONMENT
+      ? await detectAhead(client, folder)
+      : 0;
+  if (ahead > 0) {
+    console.log(`INFO(${NODE}): migration_ledger_ahead extraRows=${ahead}`);
+    return "ahead";
+  }
+  if (DIVERGENCE_MODE === "refuse") return "none";
   const index = await detectDivergence(client, folder);
   const plan = planDivergence({ mode: DIVERGENCE_MODE, index });
-  if (plan.action === "none") return false;
+  if (plan.action === "none") return "none";
   console.log(
     `WARN(${NODE}): migration_divergence_reported firstDivergentIndex=${plan.firstDivergentIndex}`
   );
-  return false;
+  return "none";
 }
 
 // Postgres advisory lock — single-writer guard so concurrent initContainers
@@ -473,11 +500,14 @@ try {
   locked = true;
   try {
     // Divergence is judged first: the authority preflight refuses an unknown tip.
-    await followBuild(sql, migrationsFolder);
-    const before = artifact ? await authorityPreflight(sql, artifact) : null;
-    // Actual-runner CI pauses here with the native inspector, never a prod flag.
-    await migrate(drizzle(sql), { migrationsFolder });
-    if (artifact) await authorityPostcheck(sql, artifact, before);
+    // AHEAD_IS_SERVED: every journal row is applied (0063 included, by hash), so there is nothing to
+    // migrate and the authority tip check, which reads only the newest row, does not apply.
+    if ((await followBuild(sql, migrationsFolder)) !== "ahead") {
+      const before = artifact ? await authorityPreflight(sql, artifact) : null;
+      // Actual-runner CI pauses here with the native inspector, never a prod flag.
+      await migrate(drizzle(sql), { migrationsFolder });
+      if (artifact) await authorityPostcheck(sql, artifact, before);
+    }
     // Report what landed. Inside the lock, on the same session that proved it.
     await reportReceipt(sql, migrationsFolder);
   } finally {

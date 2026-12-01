@@ -7,6 +7,9 @@
  * Scope: Pure functions only; does not do IO, hold a database client or read process.env. `scripts/db/migrate.mjs` owns every effect and sibling-imports this file.
  * Invariants:
  *   - PREFIX_NEVER_RESETS: a ledger that is a prefix of the journal (including an empty one) is never divergent.
+ *   - AHEAD_IS_SERVED (design v13, candidate-a only): a ledger that is the whole journal plus newer rows
+ *     (another build's unmerged migration) is served as is; drizzle applies nothing there. Only a true
+ *     mismatch diverges. Preview and production keep refusing a newer ledger (a rollback).
  *   - EXPLICIT_ONLY (design v12): the modes are `refuse` and `report`; any other value, including the retired `reset`, resolves to `refuse`. A reset happens only through a request (`planRequestedReset`).
  *   - REQUEST_IS_BOUND: a request resets only on candidate-a, only for the build whose SHA it names, and only within REQUEST_MAX_AGE_MS.
  *   - NO_DROP_OWNED: the wipe is one DROP per object owned by the app role. Grants and default privileges live on schema `public`, which is kept.
@@ -84,6 +87,24 @@ export function firstDivergentIndex(ledger, journal, accepted = new Map()) {
     return i;
   }
   return null;
+}
+
+/**
+ * Rows the ledger holds beyond the journal, when the ledger is AHEAD: every journal row is applied in
+ * order and each extra row is newer than the journal's last one (another build's unmerged migration).
+ * Returns 0 otherwise. Ahead is safe to serve: drizzle compares only the newest ledger row and the
+ * journal holds no row the ledger lacks, so nothing is skipped and nothing is applied.
+ */
+export function ledgerAheadBy(ledger, journal, accepted = new Map()) {
+  if (journal.length === 0 || ledger.length <= journal.length) return 0;
+  if (
+    firstDivergentIndex(ledger.slice(0, journal.length), journal, accepted) !==
+    null
+  )
+    return 0;
+  const last = journal[journal.length - 1].when;
+  const extra = ledger.slice(journal.length);
+  return extra.every((row) => row.when > last) ? extra.length : 0;
 }
 
 /**
