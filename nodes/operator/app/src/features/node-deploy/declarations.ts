@@ -36,8 +36,17 @@
  *     (`parseNodeSecretsCatalog`, pass 1 + sovereign pass 2) before any workload resolves; a refused
  *     catalog refuses the release (`secrets_catalog_refused`). A catalog-projected key must be node-owned:
  *     a substrate-reserved, fleet-inherited or off-cluster-denied key is refused.
+ *   - WORKER_SECRET_KEY (bug.5670): a separate worker and each private companion may hold only keys
+ *     `isWorkerSecretKey` passes: never an operator/fleet credential, an app profile key (so no `DATABASE_URL`)
+ *     or the migration DSN. A refused key is `secret_ref_refused` before any paid call. This is what makes
+ *     the sequencer's `databaseBinding: "none"` for a worker true by construction.
  *   - PLACEMENT_FOLLOWS_ENV (story.5141): the app carries the manifest's placement set for `env`
  *     (`placement.requiredCountryCodes`), frozen into the release with the rest of the spec (CD3).
+ *   - SERVICE_PARTITION (bug.5666): when the node has an app workload with companions or a qualification,
+ *     every repo-spec service is a container of that workload OR the single container of one separate
+ *     worker workload (a workload whose NAME is the service name), never both and never neither. This is
+ *     the ONE place the rule is enforced: the release selection (artifact-selection.ts) only prunes to the
+ *     workload's own frozen services and adds no second guard. A node whose app is plain skips the check.
  *   - HOST_FOLLOWS_ENV: a manifest names its PRODUCTION host; other environments get the
  *     `-test` (candidate-a) / `-preview` / `-dev` sibling of its first label, so one manifest serves
  *     every environment without a per-env copy.
@@ -47,7 +56,6 @@
  */
 
 import {
-  COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
   catalogSecretKeysFor,
   extractNodeId,
   extractNodeServices,
@@ -73,11 +81,8 @@ import {
   isOffClusterWorkloadSecretKey,
 } from "@/shared/secrets/node-secrets-reserved.data";
 import { hostForEnv, hostOwnedBy, siblingLabel } from "./edge";
-import { runtimeOwnedEnvKeys } from "./node-app-env";
-
-const APP_PROFILE_KEYS: ReadonlySet<string> = new Set(
-  COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS
-);
+import { isWorkerSecretKey, runtimeOwnedEnvKeys } from "./node-app-env";
+import { hasCompanionsOrQualification } from "./spec";
 
 export { HOST_ENVS, hostForEnv } from "./edge";
 
@@ -99,6 +104,21 @@ export class DeclarationError extends Error {
     this.name = "DeclarationError";
   }
 }
+
+/**
+ * Fixed 422 messages of the service partition (bug.5666). Each is a constant: none quotes repo-spec
+ * text (NO_SOURCE_ECHO), and each refusal has its own text so a node developer can tell them apart.
+ */
+export const REFUSAL = {
+  twoApps:
+    "a node may have only one app workload with companions or a qualification",
+  noWorkload: "a repo-spec service is in no workload",
+  doubleClaim:
+    "a repo-spec service is in the app workload and claimed by another workload",
+  workerShape:
+    "a separate worker must be one plain container named for its service, with no runtime profile or bindings",
+  bindingToWorker: "an app binding may not target a separate worker",
+} as const;
 
 export function resolveWorkloadDeclaration(input: {
   readonly workloadZone: WorkloadZoneBinding;
@@ -192,6 +212,10 @@ export function resolveWorkloadDeclaration(input: {
       "workload_not_declared",
       `workload ${input.workload} is not declared by any .cogni/workloads/*.yaml manifest`
     );
+  // ONE_APP_WITH_COMPANIONS (bug.5666): the app workload is the one whose manifest has companions or a
+  // qualification; a node has at most one, so "the services of the app workload" is never ambiguous.
+  if (workloads.filter(hasCompanionsOrQualification).length > 1)
+    throw new DeclarationError("workload_manifest_refused", REFUSAL.twoApps);
   // Validate the complete Score/declaration bridge BEFORE the environment cascade.
   for (const workload of workloads) {
     if (
@@ -215,7 +239,7 @@ export function resolveWorkloadDeclaration(input: {
         "workload_manifest_refused",
         "declaration must name this node's permitted production-form workload host"
       );
-    if (!workload.companions && !workload.health?.qualification) continue;
+    if (!hasCompanionsOrQualification(workload)) continue;
     const services = extractNodeServices(spec);
     const main = services.find((s) => s.visibility === "public");
     if (
@@ -234,14 +258,49 @@ export function resolveWorkloadDeclaration(input: {
       main.name,
       ...(workload.companions ?? []).map((c) => c.name),
     ]);
-    if (
-      services.length !== scoreNames.size ||
-      services.some((s) => !scoreNames.has(s.name))
-    )
-      throw new DeclarationError(
-        "workload_manifest_refused",
-        "Score must cover the complete repo-spec service set"
+    // PARTITION (bug.5666): every repo-spec service is a container of this app workload OR the single
+    // container of its own separate worker workload; never both, never neither.
+    for (const [index, service] of services.entries()) {
+      const claims = workloads.filter(
+        (w) => w !== workload && w.name === service.name
       );
+      if (scoreNames.has(service.name)) {
+        if (claims.length > 0)
+          throw new DeclarationError(
+            "workload_manifest_refused",
+            REFUSAL.doubleClaim
+          );
+        continue;
+      }
+      const worker = claims.length === 1 ? claims[0] : undefined;
+      if (!worker)
+        throw new DeclarationError(
+          "workload_manifest_refused",
+          REFUSAL.noWorkload,
+          [
+            {
+              // The service name is a schema-checked DNS-safe token, so naming it echoes no free text.
+              code: "manifest_name_mismatch",
+              path: `deployment.services[${index}]`,
+              message: `service "${service.name}" is in no workload: name a manifest for it, or remove it`,
+            },
+          ]
+        );
+      if (
+        worker.kind !== "app" ||
+        hasCompanionsOrQualification(worker) ||
+        (worker.serviceName !== undefined &&
+          worker.serviceName !== worker.name) ||
+        Object.keys(service.bindings).length > 0 ||
+        !isWorkerService(spec, service.name)
+      )
+        throw new DeclarationError(
+          "workload_manifest_refused",
+          REFUSAL.workerShape
+        );
+      // WORKER_SECRET_KEY (bug.5670): a separate worker is refused the same keys as when requested by itself.
+      workerSecretKeys(service.name, catalog);
+    }
     for (const c of workload.companions ?? []) {
       const service = services.find((s) => s.name === c.name);
       if (
@@ -254,20 +313,8 @@ export function resolveWorkloadDeclaration(input: {
           "workload_manifest_refused",
           "companion must match a private unprofiled service and port"
         );
+      // WORKER_SECRET_KEY (bug.5670): a companion holds the same keys a separate worker may.
       const keys = workerSecretKeys(c.name, catalog);
-      if (
-        keys.some(
-          (k) =>
-            APP_PROFILE_KEYS.has(k) ||
-            /AUTH_SECRET|DATABASE|DOLTGRES|POSTGRES|PGPASSWORD|DB_|WALLET|PRIVATE_KEY|LITELLM|OPENROUTER/.test(
-              k
-            )
-        )
-      )
-        throw new DeclarationError(
-          "secret_ref_refused",
-          "private companion cannot request app authority secrets"
-        );
       if (
         Object.keys(c.env).some(
           (k) => keys.includes(k) || k in service.bindings
@@ -278,7 +325,7 @@ export function resolveWorkloadDeclaration(input: {
           "companion variables conflict with declared secret or binding"
         );
     }
-    for (const service of services) {
+    for (const service of services.filter((s) => scoreNames.has(s.name))) {
       const secretKeys =
         service.name === main.name
           ? appSecretKeys(spec, catalog)
@@ -288,6 +335,12 @@ export function resolveWorkloadDeclaration(input: {
         secretKeys
       );
       for (const [key, target] of Object.entries(service.bindings)) {
+        // Cross-lease bindings stay refused: a worker has its own lease (BaaS placement).
+        if (services.some((s) => s.name === target) && !scoreNames.has(target))
+          throw new DeclarationError(
+            "workload_manifest_refused",
+            REFUSAL.bindingToWorker
+          );
         const sibling = services.find((s) => s.name === target);
         const consumer =
           service.name === main.name
@@ -321,7 +374,7 @@ export function resolveWorkloadDeclaration(input: {
           }
         : { ...declared, secretKeys: appSecretKeys(spec, catalog) }
       : declared;
-  if (declared.companions || declared.health?.qualification) {
+  if (hasCompanionsOrQualification(declared)) {
     const services = extractNodeServices(spec);
     const main = services.find((s) => s.visibility === "public");
     if (
@@ -380,6 +433,23 @@ export function resolveWorkloadDeclaration(input: {
       http: { host: hostForEnv(withKeys.expose.http.host, input.env) },
     },
   };
+}
+
+/**
+ * Does the node's repo-spec at the serving sha declare `state.database.reset: supported`? (story.5036 slice 2,
+ * CD1: the reset verb never accepts a request its node's migrator cannot honor.) False for an absent flag, an
+ * absent `state` block, or a repo-spec that does not parse (the caller has already resolved the same text
+ * through `resolveWorkloadDeclaration`, so a parse failure here is not reachable in practice).
+ */
+export function declaresDatabaseReset(repoSpecText: string): boolean {
+  try {
+    const spec = parseRepoSpec(
+      parseYaml(repoSpecText, { prettyErrors: false, logLevel: "error" })
+    );
+    return spec.state?.database.reset === "supported";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -494,19 +564,20 @@ function isWorkerService(
 }
 
 /**
- * The secret KEY names a worker may receive: ONLY the catalog entries whose `workloads` names its own
- * service (no profile keys). Throws `secret_ref_refused` on any denylisted key, exactly like an app.
+ * The secret KEY names a worker or a private companion may receive: ONLY the catalog entries whose
+ * `workloads` names its own service (no profile keys). Throws `secret_ref_refused` on any key
+ * `isWorkerSecretKey` refuses: an operator/fleet credential, an app profile key or the migration DSN.
  */
 function workerSecretKeys(
   name: string,
   catalog: readonly NodeSecretsCatalogEntry[]
 ): string[] {
   const keys = [...new Set(catalogSecretKeysFor(catalog, name))];
-  const refused = keys.filter((k) => !isOffClusterWorkloadSecretKey(k));
+  const refused = keys.filter((k) => !isWorkerSecretKey(k));
   if (refused.length > 0)
     throw new DeclarationError(
       "secret_ref_refused",
-      `secret keys name operator/fleet credentials that may not reach an off-cluster workload: ${refused.join(", ")}`
+      `secret keys name credentials the operator mints or binds for the app, which may not reach a worker or companion: ${refused.join(", ")}`
     );
   return keys;
 }

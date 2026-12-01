@@ -39,6 +39,9 @@ export const EVENT_NAMES = {
   // task.5491: audit of a destroy of retained state (`DELETE /deploy/workloads` with the confirm fields).
   // Ids and the dseq only. The durable record is `desired.stop` plus the attempt's `retained_destroy` step.
   NODE_WORKLOAD_DESTROY_REQUESTED: "feature.node_workload_destroy.requested",
+  // story.5036: audit of an explicit candidate database reset request (`POST /deploy/databases/reset`).
+  // Ids and the actor only: nodeId, env, actor, releaseId. The migrator's own line is COGNI_MIGRATION_RESET_V1.
+  DEPLOY_DATABASE_RESET_REQUESTED: "deploy.database.reset_requested",
   // Merge-queue push → head review verdict copied onto the queue commit (task.5438). One event per
   // handled queue push; `outcome` is copied_success | copied_failure | not_reviewed | skipped_exists | error.
   REVIEW_QUEUE_VERDICT_COMPLETE: "feature.review_queue_verdict.complete",
@@ -70,6 +73,14 @@ export const EVENT_NAMES = {
   NODE_DISTRIBUTION_ACTIVATION_COMPLETE:
     "feature.node_distribution_activation.complete",
   NODE_DAO_RESET_COMPLETE: "feature.node_dao_reset.complete",
+  // POST /api/v1/nodes/{id}/payment-prereqs (bug.5656): ONE terminal event per call. Fields: nodeId, outcome
+  // (recorded | unchanged | no_change | error), missingKey (only for prereq_missing), previousStatus, nextStatus,
+  // status (HTTP), durationMs. Never an address, a URL or a repo-spec body.
+  NODE_PAYMENT_PREREQS_COMPLETE: "node.payment_prereqs.complete",
+  // POST /api/v1/nodes/{id}/node-wallet (story.0083): ONE terminal event per call. Fields: nodeId, actorUserId,
+  // outcome (created | adopted | existing | error), walletAddress (public, only when a wallet exists), status (HTTP),
+  // errorCode, durationMs. Never the owner public key, its hash, a Privy id or err.message (err.name only).
+  NODE_WALLET_CREATE_COMPLETE: "node.wallet_create.complete",
   // defineScheduledJob dispatcher: one cron fire of a registered scheduled job.
   SCHEDULED_JOB_DISPATCH_RECEIVED: "feature.scheduled_job.dispatch_received",
   SCHEDULED_JOB_DISPATCH_COMPLETE: "feature.scheduled_job.dispatch_complete",
@@ -115,6 +126,10 @@ export const EVENT_NAMES = {
   // Node metrics read (story.5169): ONE warn per refused or failed `/api/metrics/read` request. Fields: nodeId (only
   // when the credential parsed), env, kind, reason (bounded enum), upstreamStatus, queryChars. Never a token or query text.
   NODE_METRICS_READ: "node_metrics_read",
+  // GET /api/v1/nodes/{id}/observability/metrics (bug.5641 follow-up): ONE terminal event per request. Fields: outcome,
+  // status, errorCode, nodeId, env, kind, preset, queryChars, durationMs. Never query text or results.
+  NODE_OBSERVABILITY_METRICS_COMPLETE:
+    "feature.node_observability_metrics.complete",
 } as const;
 
 export type EventName = (typeof EVENT_NAMES)[keyof typeof EVENT_NAMES];

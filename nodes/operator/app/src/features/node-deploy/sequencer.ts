@@ -119,6 +119,7 @@ import {
   consecutiveFailures,
   headscaleKeyId,
   IN_FLIGHT_PHASES,
+  isTestEnvKey,
   keyString,
   NodeRuntimeSecretsError,
   PayerError,
@@ -155,6 +156,7 @@ import {
 import { type MeshPlane, meshSecretName } from "./mesh-plane";
 import type { NodeSubstrateGrant } from "./mesh-policy";
 import {
+  MIGRATION_OWNED_KEYS,
   nodeAppEnv,
   nodeAppSecretKeys,
   nodeAppSubstrateBinding,
@@ -174,7 +176,12 @@ import {
   savedQualification,
   validationCode,
 } from "./qualification";
-import { ingressHostOf, publicHostOf, toPayerSpec } from "./spec";
+import {
+  hasCompanionsOrQualification,
+  ingressHostOf,
+  publicHostOf,
+  toPayerSpec,
+} from "./spec";
 import { TERMINAL_ATTEMPT_PHASES } from "./stop-plan";
 import { expiredTestEnvs, TEST_ENV_ENV } from "./test-env";
 
@@ -750,7 +757,7 @@ export class NodeDeploySequencer {
     release: ReleaseRow
   ): Promise<ReleaseRow> {
     const w = release.spec;
-    if ((w.companions?.length || w.health?.qualification) && !w.artifactPlan)
+    if (hasCompanionsOrQualification(w) && !w.artifactPlan)
       throw new InvalidArtifactSet(
         "qualified service set has no frozen artifact plan"
       );
@@ -1121,6 +1128,14 @@ export class NodeDeploySequencer {
       throw new DependencyNotReady(
         "DOMAIN is reserved for the operator issuer"
       );
+    // story.5036: a state binding is applied after nodeAppEnv, so it must not name a migrator key either.
+    const ownedBinding = nodeApp
+      ? w.bindings.find((b) => MIGRATION_OWNED_KEYS.has(b.env))
+      : undefined;
+    if (ownedBinding)
+      throw new DependencyNotReady(
+        `${ownedBinding.env} is reserved for the operator's database reset control`
+      );
     const states = [...new Set(w.bindings.map((b) => b.workload))];
     for (const stateName of states) {
       const stateKey = { ...key, workload: stateName };
@@ -1268,6 +1283,10 @@ export class NodeDeploySequencer {
           publicHost,
           operatorDomain: rt.operatorDomain,
           port: w.port,
+          // story.5036: an explicit reset request is the release itself; the migrator resets once per id.
+          ...(w.resetRequested ? { resetRequestId: release.id } : {}),
+          // A test env shares the node's candidate database: it never carries a reset binding.
+          ...(isTestEnvKey(key.workload) ? { testEnv: true } : {}),
           databasePoolLimits: policy.databasePoolLimits,
           ...(rt.metricsTokenRoot
             ? {

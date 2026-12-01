@@ -878,6 +878,13 @@ describe("AkashComputeAdapter.sdlHash", () => {
     };
     expect(adapter.sdlHash(changed)).not.toBe(adapter.sdlHash(SPEC));
   });
+
+  it("is unchanged by the actuator-wire databaseBinding field (bug.5670): an identical re-PUT is skipped", () => {
+    const adapter = makeAdapter(noopFetch);
+    expect(adapter.sdlHash({ ...SPEC, databaseBinding: "none" })).toBe(
+      adapter.sdlHash(SPEC)
+    );
+  });
 });
 
 describe("AkashComputeAdapter", () => {
