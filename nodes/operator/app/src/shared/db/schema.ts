@@ -25,6 +25,7 @@ export * from "@cogni/db-schema/profile";
 export * from "@cogni/db-schema/refs";
 export * from "@cogni/db-schema/scheduling";
 export * from "./akash-tx-allocations";
+export * from "./candidate-reset-requests";
 export * from "./compute-cost-intervals";
 export * from "./metric-observations";
 export * from "./node-migration-reports";

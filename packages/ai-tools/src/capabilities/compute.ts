@@ -128,6 +128,12 @@ export interface ProvisionSpec {
   readonly placement?: ProvisionPlacement;
   /** Retain paid storage on ordinary teardown; retirement requires a separate audited operation. */
   readonly retentionPolicy?: "retain";
+  /**
+   * Actuator-wire policy field (bug.5670), not a provider concept. `"none"`: the operator lowered this
+   * release as a worker, so it binds no node database cell. Only the node-deploy sequencer may set it.
+   * Absent means the release is judged as the cell binder (fail closed).
+   */
+  readonly databaseBinding?: "none";
 }
 
 /** Lifecycle state of a provisioned workload, uniform across providers. */

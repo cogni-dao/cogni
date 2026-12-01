@@ -157,6 +157,72 @@ describe("akash-tx create excludeProviders (task.5400)", () => {
   });
 });
 
+describe("akash-tx spec.databaseBinding (bug.5670)", () => {
+  const send = async (
+    route: "create" | "update",
+    spec: Record<string, unknown>
+  ): Promise<{ status: number; received: Record<string, unknown>[] }> => {
+    const received: Record<string, unknown>[] = [];
+    const dispatch = dispatcherFor(
+      stubActuator({
+        create: async (input) => {
+          received.push(input.spec as unknown as Record<string, unknown>);
+          return {
+            externalName: "7001",
+            state: "pending",
+            endpoints: [],
+            replayed: false,
+            recovered: false,
+          };
+        },
+        update: async (input) => {
+          received.push(input.spec as unknown as Record<string, unknown>);
+          return { externalName: "7001", state: "active", endpoints: [] };
+        },
+      })
+    );
+    const res = await dispatch({
+      method: "POST",
+      path: `/v1/akash/${route}`,
+      authorization: AUTH,
+      body: JSON.stringify({
+        ...VALID_CREATE,
+        ...(route === "update" ? { externalName: "7001" } : {}),
+        spec: { ...VALID_CREATE.spec, ...spec },
+      }),
+    });
+    return { status: res.status, received };
+  };
+
+  it.each([
+    "create",
+    "update",
+  ] as const)("%s: the field survives toSpec when present", async (route) => {
+    const { status, received } = await send(route, { databaseBinding: "none" });
+    expect(status).toBe(200);
+    expect(received[0]?.databaseBinding).toBe("none");
+  });
+
+  it.each([
+    "create",
+    "update",
+  ] as const)("%s: absent stays absent, so the actuator judges the release as the binder", async (route) => {
+    const { status, received } = await send(route, {});
+    expect(status).toBe(200);
+    expect("databaseBinding" in (received[0] ?? {})).toBe(false);
+  });
+
+  it("any value but none is a 400 and nothing reaches the actuator", async () => {
+    for (const bad of ["bound", "NONE", "", true, null, ["none"]]) {
+      const { status, received } = await send("create", {
+        databaseBinding: bad,
+      });
+      expect(status).toBe(400);
+      expect(received).toHaveLength(0);
+    }
+  });
+});
+
 describe("akash-tx create allowProviders (task.5405)", () => {
   const A = "akash1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
   const create = async (

@@ -24,7 +24,9 @@ import {
   diffDeclaredVsApplied,
   hasMissingMigrations as driftHasMissingMigrations,
   MIGRATION_RECEIPT_MARKER,
+  MIGRATION_RESET_MARKER,
   parseMigrationReceipt,
+  parseMigrationReset,
 } from "@/shared/migrations/migration-receipt";
 
 import {
@@ -50,6 +52,82 @@ describe("migration receipt — TWINS with the standalone migrator", () => {
     }
     // The migrator must read drizzle's OWN ledger — never any other node's schema.
     expect(source).toContain("drizzle.__drizzle_migrations");
+  });
+
+  it("restates the reset marker and its field names (story.5036)", () => {
+    const source = readFileSync(MIGRATOR_PATH, "utf8");
+    expect(source).toContain(MIGRATION_RESET_MARKER);
+    for (const field of [
+      "reason",
+      "firstDivergentIndex",
+      "abandonedAllocations",
+    ]) {
+      expect(source).toContain(field);
+    }
+  });
+});
+
+describe("parseMigrationReset", () => {
+  const body = {
+    node: "operator",
+    reason: "divergent",
+    firstDivergentIndex: 72,
+    abandonedAllocations: [
+      {
+        walletScope: "akash-console:akash1x",
+        cogniKey: "nd:k",
+        externalName: "777",
+      },
+    ],
+  };
+
+  it("reads the last well-formed reset line", () => {
+    expect(
+      parseMigrationReset(
+        `noise\n${MIGRATION_RESET_MARKER} ${JSON.stringify(body)}\n`
+      )
+    ).toEqual(body);
+  });
+
+  it("reads a verb-requested reset: reason requested, the request id and a null index", () => {
+    const requested = {
+      ...body,
+      reason: "requested",
+      requestId: "6b564b98-7a28-4a7f-8b17-c65a1b3e2c96",
+      firstDivergentIndex: null,
+      abandonedAllocations: [],
+    };
+    expect(
+      parseMigrationReset(
+        `${MIGRATION_RESET_MARKER} ${JSON.stringify(requested)}`
+      )
+    ).toEqual(requested);
+    // a requested reset of a diverged ledger carries the index too
+    expect(
+      parseMigrationReset(
+        `${MIGRATION_RESET_MARKER} ${JSON.stringify({ ...requested, firstDivergentIndex: 3 })}`
+      )?.firstDivergentIndex
+    ).toBe(3);
+  });
+
+  it("omits requestId when the line carries none", () => {
+    expect(
+      parseMigrationReset(`${MIGRATION_RESET_MARKER} ${JSON.stringify(body)}`)
+    ).not.toHaveProperty("requestId");
+  });
+
+  it("treats a malformed or foreign-reason line as absent", () => {
+    expect(parseMigrationReset(`${MIGRATION_RESET_MARKER} {"rea`)).toBeNull();
+    for (const bad of [
+      { ...body, reason: "other" },
+      { ...body, firstDivergentIndex: "3" },
+      { ...body, firstDivergentIndex: undefined },
+      { ...body, requestId: 7 },
+    ])
+      expect(
+        parseMigrationReset(`${MIGRATION_RESET_MARKER} ${JSON.stringify(bad)}`)
+      ).toBeNull();
+    expect(parseMigrationReset("")).toBeNull();
   });
 });
 

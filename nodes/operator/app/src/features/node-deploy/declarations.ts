@@ -36,6 +36,10 @@
  *     (`parseNodeSecretsCatalog`, pass 1 + sovereign pass 2) before any workload resolves; a refused
  *     catalog refuses the release (`secrets_catalog_refused`). A catalog-projected key must be node-owned:
  *     a substrate-reserved, fleet-inherited or off-cluster-denied key is refused.
+ *   - WORKER_SECRET_KEY (bug.5670): a separate worker and each private companion may hold only keys
+ *     `isWorkerSecretKey` passes: never an operator/fleet credential, an app profile key (so no `DATABASE_URL`)
+ *     or the migration DSN. A refused key is `secret_ref_refused` before any paid call. This is what makes
+ *     the sequencer's `databaseBinding: "none"` for a worker true by construction.
  *   - PLACEMENT_FOLLOWS_ENV (story.5141): the app carries the manifest's placement set for `env`
  *     (`placement.requiredCountryCodes`), frozen into the release with the rest of the spec (CD3).
  *   - SERVICE_PARTITION (bug.5666): when the node has an app workload with companions or a qualification,
@@ -52,7 +56,6 @@
  */
 
 import {
-  COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
   catalogSecretKeysFor,
   extractNodeId,
   extractNodeServices,
@@ -78,12 +81,8 @@ import {
   isOffClusterWorkloadSecretKey,
 } from "@/shared/secrets/node-secrets-reserved.data";
 import { hostForEnv, hostOwnedBy, siblingLabel } from "./edge";
-import { runtimeOwnedEnvKeys } from "./node-app-env";
+import { isWorkerSecretKey, runtimeOwnedEnvKeys } from "./node-app-env";
 import { hasCompanionsOrQualification } from "./spec";
-
-const APP_PROFILE_KEYS: ReadonlySet<string> = new Set(
-  COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS
-);
 
 export { HOST_ENVS, hostForEnv } from "./edge";
 
@@ -299,7 +298,7 @@ export function resolveWorkloadDeclaration(input: {
           "workload_manifest_refused",
           REFUSAL.workerShape
         );
-      // A separate worker keeps the same secret-key denylist as when it is requested by itself.
+      // WORKER_SECRET_KEY (bug.5670): a separate worker is refused the same keys as when requested by itself.
       workerSecretKeys(service.name, catalog);
     }
     for (const c of workload.companions ?? []) {
@@ -314,20 +313,8 @@ export function resolveWorkloadDeclaration(input: {
           "workload_manifest_refused",
           "companion must match a private unprofiled service and port"
         );
+      // WORKER_SECRET_KEY (bug.5670): a companion holds the same keys a separate worker may.
       const keys = workerSecretKeys(c.name, catalog);
-      if (
-        keys.some(
-          (k) =>
-            APP_PROFILE_KEYS.has(k) ||
-            /AUTH_SECRET|DATABASE|DOLTGRES|POSTGRES|PGPASSWORD|DB_|WALLET|PRIVATE_KEY|LITELLM|OPENROUTER/.test(
-              k
-            )
-        )
-      )
-        throw new DeclarationError(
-          "secret_ref_refused",
-          "private companion cannot request app authority secrets"
-        );
       if (
         Object.keys(c.env).some(
           (k) => keys.includes(k) || k in service.bindings
@@ -449,6 +436,23 @@ export function resolveWorkloadDeclaration(input: {
 }
 
 /**
+ * Does the node's repo-spec at the serving sha declare `state.database.reset: supported`? (story.5036 slice 2,
+ * CD1: the reset verb never accepts a request its node's migrator cannot honor.) False for an absent flag, an
+ * absent `state` block, or a repo-spec that does not parse (the caller has already resolved the same text
+ * through `resolveWorkloadDeclaration`, so a parse failure here is not reachable in practice).
+ */
+export function declaresDatabaseReset(repoSpecText: string): boolean {
+  try {
+    const spec = parseRepoSpec(
+      parseYaml(repoSpecText, { prettyErrors: false, logLevel: "error" })
+    );
+    return spec.state?.database.reset === "supported";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The generate recipes for a resolved release (bug.5254): every key the spec already carries (app, worker
  * or companion `secretKeys`) that the node catalog declares `source: agent` with a generator. The key SET
  * is the spec's (one derivation, CD2); the catalog only supplies each key's recipe. The inputs passed
@@ -560,19 +564,20 @@ function isWorkerService(
 }
 
 /**
- * The secret KEY names a worker may receive: ONLY the catalog entries whose `workloads` names its own
- * service (no profile keys). Throws `secret_ref_refused` on any denylisted key, exactly like an app.
+ * The secret KEY names a worker or a private companion may receive: ONLY the catalog entries whose
+ * `workloads` names its own service (no profile keys). Throws `secret_ref_refused` on any key
+ * `isWorkerSecretKey` refuses: an operator/fleet credential, an app profile key or the migration DSN.
  */
 function workerSecretKeys(
   name: string,
   catalog: readonly NodeSecretsCatalogEntry[]
 ): string[] {
   const keys = [...new Set(catalogSecretKeysFor(catalog, name))];
-  const refused = keys.filter((k) => !isOffClusterWorkloadSecretKey(k));
+  const refused = keys.filter((k) => !isWorkerSecretKey(k));
   if (refused.length > 0)
     throw new DeclarationError(
       "secret_ref_refused",
-      `secret keys name operator/fleet credentials that may not reach an off-cluster workload: ${refused.join(", ")}`
+      `secret keys name credentials the operator mints or binds for the app, which may not reach a worker or companion: ${refused.join(", ")}`
     );
   return keys;
 }
