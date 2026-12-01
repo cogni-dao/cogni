@@ -149,6 +149,13 @@ describe("ledgerAheadBy", () => {
       )
     ).toBe(0);
     expect(ledgerAheadBy([row("x", 4)], [])).toBe(0);
+    // an extra row that is not newer than the journal's last row is never ahead.
+    expect(
+      ledgerAheadBy(
+        [row("a", 1), row("b", 2), row("c", 3), row("x", 3)],
+        journal
+      )
+    ).toBe(0);
   });
 
   it("honors an exercised variant hash inside the applied prefix", () => {
