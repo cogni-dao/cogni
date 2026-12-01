@@ -12,13 +12,15 @@
  *   writer `recordNodeRelease` with `databaseReset`. It never opens a database connection, never calls the
  *   actuator and never touches DNS or a lease: the sequencer executes the intent.
  * Invariants:
- *   - SAME_GATE_AS_V1: the shared `gate` (candidate-a -> `node.flight` OR `node.manage_envs`) runs first, then
- *     `envNotServed` and `nodeNotOnDeployVerb`, in the same order as v1. No new role.
+ *   - SAME_GATE_AS_V1: the shared `gate` (candidate-a -> `node.flight` OR `node.manage_envs`) runs first. For a
+ *     node lane `envNotServed` and `nodeNotOnDeployVerb` follow, in the same order as v1. No new role.
  *   - CANDIDATE_A_ONLY: any other env is 422 `env_not_resettable`, decided before any read or write.
  *   - ONE_WRITER_PER_NODE_LANE (CD4): the request travels through `recordNodeRelease`, the one release writer; this
  *     route writes no row itself.
  *   - NEVER_ACCEPT_A_FIELD_THAT_DOES_NOTHING (CD1): the node's repo-spec at the serving sha must declare
  *     `state.database.reset: supported` (409 `reset_unsupported`, decided by the release writer).
+ *   - OWN_DATABASE_ONLY: only the candidate-a operator writes an operator request row; a preview or production
+ *     operator answers 409 `reset_wrong_operator` before any write.
  *   - OPERATOR_REQUEST_ROW (cohort 0b): the operator is not on the deploy verb. For it the body must carry
  *     `sourceSha` (the refused build), and the verb writes one `candidate_reset_requests` row; the build's own
  *     `migrate` init reads it on its next retry. `sourceSha` for any other node is a 400 (CD1).
@@ -94,10 +96,19 @@ export const POST = wrapRouteHandlerWithLogging(
       targetNodeId = g.ok ? g.node.id : undefined;
       if (!g.ok) return g.response;
       const node = g.node;
-      const wrongEnv = envNotServed(DATABASE_RESET_ENV, node.id, g.catalogRow);
-      if (wrongEnv) return wrongEnv;
       // OPERATOR_REQUEST_ROW: the operator's flights are not on the deploy verb; one row asks its own migrator.
       if (node.id === getNodeId()) {
+        // OWN_DATABASE_ONLY: the row lands in THIS operator's database, so only the candidate-a operator may take
+        // it. A preview or production operator refuses before any write (its database is never reset).
+        if (serverEnv().DEPLOY_ENVIRONMENT?.trim() !== DATABASE_RESET_ENV)
+          return NextResponse.json(
+            {
+              error: "reset_wrong_operator",
+              message:
+                "the operator's candidate database is reset through the candidate-a operator (https://test.cognidao.org)",
+            },
+            { status: 409 }
+          );
         if (!sourceSha)
           return NextResponse.json(
             {
@@ -162,6 +173,9 @@ export const POST = wrapRouteHandlerWithLogging(
           { status: 200 }
         );
       }
+      // Node lanes only: the operator branch above never reads a deploy-verb lane.
+      const wrongEnv = envNotServed(DATABASE_RESET_ENV, node.id, g.catalogRow);
+      if (wrongEnv) return wrongEnv;
       // CD1: only the operator takes a sourceSha; a deploy-verb node resets its desired build.
       if (sourceSha)
         return NextResponse.json(
