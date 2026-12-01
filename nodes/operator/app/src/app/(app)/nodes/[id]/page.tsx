@@ -10,8 +10,8 @@
  * @public
  */
 
-import type { NodeDeployState } from "@cogni/ai-tools";
 import { getDaoUrl } from "@cogni/node-shared";
+import type { NodeDeployState } from "@cogni/operator-ai-tools";
 import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";

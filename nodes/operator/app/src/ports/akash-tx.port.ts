@@ -44,7 +44,7 @@ import type {
   ProvisionOutput,
   ProvisionSpec,
   ProvisionState,
-} from "@cogni/ai-tools";
+} from "@cogni/operator-ai-tools";
 
 import type { ComputeWorkloadMigrationPort } from "./compute-workload-migration.port";
 

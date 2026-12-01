@@ -33,12 +33,12 @@
  * @internal
  */
 
-import type { InsertReceiptParams } from "@cogni/attribution-ledger";
 import {
   type InternalDeliverReceiptsInput,
   type InternalReceipt,
   internalDeliverReceiptsOperation,
 } from "@cogni/node-contracts";
+import type { InsertReceiptParams } from "@cogni/operator-attribution-ledger";
 import type { NodeAddressPort, ReceiptDelivery } from "@/ports";
 import type { Logger } from "@/shared/observability";
 

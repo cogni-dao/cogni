@@ -11,12 +11,12 @@
  * @public
  */
 
+import { DrizzleAttributionAdapter } from "@cogni/db-client";
 import {
   EpochNotFoundError,
   EpochNotInReviewError,
   EpochNotOpenError,
-} from "@cogni/attribution-ledger";
-import { DrizzleAttributionAdapter } from "@cogni/db-client";
+} from "@cogni/operator-attribution-ledger";
 import {
   epochWindow,
   makeEvaluation,

@@ -10,7 +10,7 @@
  * Links: bug.5540, https://cognidao.org/knowledge/akash-state-recovery
  */
 import { createHash } from "node:crypto";
-import type { ProvisionSpec } from "@cogni/ai-tools";
+import type { ProvisionSpec } from "@cogni/operator-ai-tools";
 import { z } from "zod";
 import type {
   AkashTxAllocationPolicy,

@@ -12,15 +12,15 @@
  */
 
 import {
-  CLAIMANT_SHARE_DENOMINATOR_PPM,
-  type ClaimantShare,
-  claimantKey,
-} from "@cogni/attribution-ledger";
-import {
   deleteReviewSubjectOverrideOperation,
   getReviewSubjectOverridesOperation,
   patchReviewSubjectOverridesOperation,
 } from "@cogni/node-contracts";
+import {
+  CLAIMANT_SHARE_DENOMINATOR_PPM,
+  type ClaimantShare,
+  claimantKey,
+} from "@cogni/operator-attribution-ledger";
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/app/_lib/auth/session";
 import { checkApprover } from "@/app/api/v1/attribution/_lib/approver-guard";

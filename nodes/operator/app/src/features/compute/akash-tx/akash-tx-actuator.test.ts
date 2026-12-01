@@ -24,7 +24,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { rootCertificates } from "node:tls";
 
-import type { ProvisionOutput, ProvisionSpec } from "@cogni/ai-tools";
+import type { ProvisionOutput, ProvisionSpec } from "@cogni/operator-ai-tools";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 

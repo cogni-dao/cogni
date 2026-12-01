@@ -1,85 +1,78 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0
-// SPDX-FileCopyrightText: 2025 Cogni-DAO
+// SPDX-FileCopyrightText: 2026 Cogni-DAO
 
 /**
  * Module: `@adapters/server/ai/langgraph/inproc.provider`
- * Purpose: LangGraph in-process graph provider for Next.js runtime.
- * Scope: Routes graph execution to package runner. Does NOT import @langchain/* directly — all LangChain in package.
- * Invariants:
- *   - NO_LANGCHAIN_IN_SRC: No @langchain imports; delegates to package runner
- *   - GRAPH_ID_NAMESPACED: graphId format is "langgraph:${graphName}"
- *   - CATALOG_SINGLE_SOURCE_OF_TRUTH: Uses catalog from @cogni/langgraph-graphs
- *   - NODE_BUNDLE_IS_CANONICAL: Resolves BoundTool from injected node bundle (CORE_TOOL_BUNDLE [+ POLY_TOOL_BUNDLE for poly]); never iterates the global TOOL_CATALOG (which is per-package and can drift behind per-node bundles).
- *   - DENY_BY_DEFAULT: Tool policy explicitly provided per graph
- *   - MCP_VIA_ASYNC_SOURCE: MCP tools resolved via async getMcpToolSource() function (shared cache with reconnect-on-error)
- *   - TOOL_AUTHZ_CONTEXT_ALWAYS_THREADED (authz v0): actor/tenant/graph/node/grant reach the tool runner with or
- *     without an authz adapter, plus one `ai.tool_authz.decision` log per evaluated call; `authz` only when installed.
- *   - CATALOG_REPORT_SEAM: a catalog entry's `report` (not a graph name) decides whether the run's structured
- *     telemetry is logged as registered events and echoed onto the stream; graphs never touch the logger or ALS.
- *   - SUBJECT_IS_THE_REVIEWED_NODE (task.5448): when the run's host-validated `codeSubject` is ANOTHER node, the
- *     preamble sources (index, architect, mission, origin) come only from that node through the injected
- *     `SubjectGroundingLoader`; there is no operator-hub fallback. A grounding failure fails the run BEFORE any
- *     model call with its typed code. `work_item_read` leaves the tool ids and the allowlist, and the tool runner
- *     checks node authority on the SUBJECT node while `scope.nodeId` stays the operator. With no subject, or the
- *     operator itself as subject, behavior is exactly the local path.
- * Side-effects: IO (executes graphs via package runner, MCP tool resolution via HTTP)
- * Notes: Discovery is in LangGraphInProcAgentCatalogProvider, not here.
- * Links: GRAPH_EXECUTION.md, LANGGRAPH_AI.md
+ * Purpose: Compose the released in-process provider with Operator-owned graphs and host ports.
+ * Scope: Identity, source provenance, tools, billing and wiring only; execution and guards belong to the release.
+ * Invariants: OPERATOR_CATALOG_IS_LOCAL; PER_CALL_ACTING_IDENTITY; NO_REMOTE_TO_LOCAL_FALLBACK.
+ * Side-effects: IO through injected host ports and the shared provider.
+ * Links: hub inproc-provider-package-design, agent-run-authority, story.0085
  * @internal
  */
-
-import type { AiEvent, BoundToolRuntime, ToolSourcePort } from "@cogni/ai-core";
-import {
-  createStaticToolSourceFromRecord,
-  createToolAllowlistPolicy,
-  createToolRunner,
-  isAiExecutionError,
+import type {
+  AiEvent,
+  ToolAuthzRequirement,
+  ToolSourcePort,
 } from "@cogni/ai-core";
-import { type CatalogBoundTool, WORK_ITEM_READ_NAME } from "@cogni/ai-tools";
 import type { AuthorizationPort } from "@cogni/authorization-core";
 import {
-  type CompletionFn,
-  type CreateGraphFn,
-  createInProcGraphRunner,
-  GRAPH_REPORT_CLOSE,
-  GRAPH_REPORT_OPEN,
-  type GraphResult,
-  type InProcGraphRequest,
-  type ToolExecFn,
-} from "@cogni/langgraph-graphs";
+  type CatalogBoundTool,
+  EDO_DECIDE_NAME,
+  WORK_ITEM_READ_NAME,
+} from "@cogni/operator-ai-tools";
 import { LANGGRAPH_CATALOG } from "@cogni/operator-graphs";
-import { trace } from "@opentelemetry/api";
-import type { Logger } from "pino";
 import {
-  type ExecutionCodeSubject,
-  getExecutionScope,
-} from "@/adapters/server/ai/execution-scope";
+  CORE_TOOL_BUNDLE as RELEASED_TOOLS,
+  type CatalogBoundTool as SharedBoundTool,
+} from "@cogni/shared-ai-tools";
+import {
+  type GuardDeps,
+  resolveInternalPrincipal,
+} from "@cogni-dao/agent-grants";
+import {
+  type CatalogEntry,
+  graphReportDelta,
+  graphReportLogFields,
+  type LangGraphCatalog,
+} from "@cogni-dao/langgraph-graphs";
+import {
+  type CreateGraphOptions,
+  createLangGraphInProcProvider,
+  type RemoteSourceDeps,
+  requiresInProcess,
+  type SourceContext,
+} from "@cogni-dao/langgraph-graphs/inproc";
+import { trace } from "@opentelemetry/api";
 import type {
-  AiExecutionErrorCode,
   CompletionFinalResult,
   ExecutionContext,
   GraphExecutorPort,
-  GraphFinal,
   GraphRunRequest,
   GraphRunResult,
   LlmToolDefinition,
-  Message,
 } from "@/ports";
 import { EVENT_NAMES, makeLogger } from "@/shared/observability";
-
+import { getExecutionScope, runInScope } from "../execution-scope";
 import type { CompletionUnitParams } from "../inproc-completion-unit.adapter";
+import {
+  type ArchitectBodyReader,
+  operatorSourceContext,
+  type SubjectGrounding,
+  type SubjectGroundingLoader,
+} from "./operator-source-context";
+import { operatorToolAuthorization } from "./operator-tool-authorization";
 
-import type { LangGraphCatalog } from "./catalog";
-
-/**
- * Provider ID for LangGraph in-process execution.
- */
+export { graphReportDelta, graphReportLogFields };
+export {
+  type ArchitectBodyReader,
+  type SubjectGrounding,
+  type SubjectGroundingLoader,
+  selectArchitectEntryId,
+} from "./operator-source-context";
 export const LANGGRAPH_PROVIDER_ID = "langgraph" as const;
 
-/**
- * Adapter interface for executing completion units.
- * Matches InProcCompletionUnitAdapter.executeCompletionUnit signature.
- */
+/** Existing constructor seam for the billed Operator completion adapter. */
 export interface CompletionUnitAdapter {
   executeCompletionUnit(params: CompletionUnitParams): {
     stream: AsyncIterable<AiEvent>;
@@ -87,717 +80,297 @@ export interface CompletionUnitAdapter {
   };
 }
 
-/**
- * Catalog entry shape (matches LangGraphCatalogEntry<CreateGraphFn>).
- * Per NODE_BUNDLE_IS_CANONICAL: tools referenced by ID, resolved from the injected node bundle.
- */
-interface ProviderCatalogEntry {
-  readonly program?: "cogni" | "work-review";
-  readonly displayName: string;
-  readonly description: string;
-  readonly toolIds: readonly string[];
-  readonly mcpServerIds?: readonly string[];
-  readonly graphFactory: CreateGraphFn;
-  readonly systemPrompt?: string;
-  /** Graph-owned run report to log + echo on the stream (CatalogEntry.report). */
-  readonly report?: GraphReportDecl;
-  /** HOST_OWNED_ARCHITECT (task.5455): host injects the node's `*-architect` entry body. */
-  readonly hostArchitect?: true;
-}
+type OwnedEntry = (typeof LANGGRAPH_CATALOG)[string];
+type OwnedOptions = Parameters<OwnedEntry["graphFactory"]>[0];
 
-/** Governing-index row fields architect selection needs. */
-type ArchitectIndexRow = { readonly id: string };
-
-/**
- * HOST_OWNED_ARCHITECT: pick the reviewed node's architect entry from the governing index.
- * Exactly one id ending in `-architect` wins; with several, `${nodeSlug}-architect` wins when a
- * slug is known; otherwise none (never guess between nodes).
- */
-export function selectArchitectEntryId(
-  index: ReadonlyArray<ArchitectIndexRow>,
-  nodeSlug?: string
-): string | null {
-  const ids = index.map((r) => r.id).filter((id) => id.endsWith("-architect"));
-  if (ids.length === 1) return ids[0] ?? null;
-  if (ids.length > 1 && nodeSlug) {
-    const want = `${nodeSlug}-architect`;
-    return ids.includes(want) ? want : null;
+/** Project only the older Operator factory's supported program/source fields. No catalog substitution. */
+function operatorGraphOptions(
+  options: CreateGraphOptions,
+  trustedSource: SourceContext | undefined,
+  requiresMission: boolean,
+  isPrReview: boolean
+): OwnedOptions {
+  const { program, sourceContext: source } = options;
+  if (program !== undefined && program !== "cogni" && program !== "work-review")
+    throw new Error("operator_program_invalid");
+  let sourceContext: OwnedOptions["sourceContext"];
+  if (source) {
+    if (
+      !trustedSource ||
+      !source.nodeId.trim() ||
+      source.nodeId !== trustedSource.nodeId ||
+      !source.origin ||
+      source.origin !== trustedSource.origin
+    )
+      throw new Error("operator_source_invalid");
+    if (
+      source.architect &&
+      (source.architect.id !== trustedSource.architect?.id ||
+        source.architect.content !== trustedSource.architect.content ||
+        source.architect.sourceRef !== trustedSource.architect.sourceRef)
+    )
+      throw new Error("operator_architect_invalid");
+    sourceContext = {
+      nodeId: source.nodeId,
+      origin: source.origin,
+      ...(source.mission
+        ? {
+            mission: {
+              content: source.mission.content,
+              sourceRef: source.mission.sourceRef,
+              buildSha: source.mission.buildSha,
+            },
+          }
+        : {}),
+      ...(source.governingIndex
+        ? {
+            governingIndex: source.governingIndex.map((row) => ({
+              id: row.id,
+              domain: row.domain,
+              entryType: row.entryType,
+              useWhen: row.useWhen,
+            })),
+          }
+        : {}),
+      ...(source.architect
+        ? {
+            architect: {
+              id: source.architect.id,
+              content: source.architect.content,
+              sourceRef: source.architect.sourceRef,
+            },
+          }
+        : {}),
+    };
   }
-  return null;
-}
-
-/** Host-owned reader of one knowledge entry's full body (null when absent). */
-export interface ArchitectBodyReader {
-  /** Node slug used to break a tie between several `*-architect` entries. */
-  readonly nodeSlug?: string;
-  readonly read: (id: string) => Promise<string | null>;
-}
-
-/**
- * The host-owned grounding of a review whose subject is ANOTHER node (task.5448): that node's index, its
- * architect entry (id taken from the index), its origin, and its mission with provenance from its repo-spec at
- * the base SHA. The loader throws on a failed read; an `AiExecutionError` carries the typed code.
- */
-export interface SubjectGrounding {
-  readonly nodeId: string;
-  readonly origin: string;
-  readonly mission: {
-    readonly content: string;
-    readonly sourceRef: string;
-    readonly buildSha: string | null;
-  };
-  readonly governingIndex: ReadonlyArray<{
-    readonly id: string;
-    readonly domain: string;
-    readonly entryType: string;
-    readonly useWhen: string;
-  }>;
-  readonly architect?: {
-    readonly id: string;
-    readonly content: string;
-    readonly sourceRef: string;
+  if (requiresMission && !sourceContext?.mission?.content.trim())
+    throw new Error("operator_mission_unavailable");
+  if (isPrReview && !sourceContext?.governingIndex?.length)
+    throw new Error("operator_index_unavailable");
+  return {
+    llm: options.llm,
+    tools: options.tools,
+    ...(program !== undefined ? { program } : {}),
+    ...(sourceContext !== undefined ? { sourceContext } : {}),
+    ...(options.systemPrompt !== undefined
+      ? { systemPrompt: options.systemPrompt }
+      : {}),
+    ...(options.responseFormat !== undefined
+      ? { responseFormat: options.responseFormat }
+      : {}),
   };
 }
 
-export type SubjectGroundingLoader = (
-  subject: ExecutionCodeSubject
-) => Promise<SubjectGrounding>;
-
-/**
- * The error code of a failure while setting a run up (MCP resolution, subject grounding): the typed code of an
- * `AiExecutionError` (a failed read of another node's hub is `remote_*`), `internal` for anything else.
- */
-function setupFailureCode(error: unknown): AiExecutionErrorCode {
-  return isAiExecutionError(error) ? error.code : "internal";
-}
-
-/** CatalogEntry.report: the registered event name for the graph's telemetry. */
-interface GraphReportDecl {
-  readonly event: string;
-}
-
-/**
- * LangGraph in-process provider.
- *
- * Routes graph execution to package runner (createInProcGraphRunner).
- * All LangChain logic is in the package — this provider is LangChain-free.
- *
- * Per GRAPH_LLM_VIA_COMPLETION: all LLM calls go through adapter.executeCompletionUnit
- * for billing/telemetry centralization.
- *
- * Note: Discovery (listAgents) is in LangGraphInProcAgentCatalogProvider.
- */
 export class LangGraphInProcProvider implements GraphExecutorPort {
   readonly providerId = LANGGRAPH_PROVIDER_ID;
-  private readonly log: Logger;
-  private readonly catalog: LangGraphCatalog<CreateGraphFn>;
-  private readonly boundToolMap: ReadonlyMap<string, CatalogBoundTool>;
+  private readonly log;
+  private readonly hostPolicyById: ReadonlyMap<
+    string,
+    ToolAuthzRequirement | undefined
+  >;
+  private readonly policyBundle: readonly SharedBoundTool[];
 
   constructor(
     private readonly adapter: CompletionUnitAdapter,
     private readonly toolSource: ToolSourcePort,
     private readonly getMcpToolSource: () => Promise<ToolSourcePort | null> = () =>
       Promise.resolve(null),
-    nodeBundle: readonly CatalogBoundTool[] = [],
+    private readonly nodeBundle: readonly CatalogBoundTool[] = [],
     private readonly authorization?: AuthorizationPort,
     private readonly nodeId?: string,
     private readonly nodeOrigin?: string,
-    private readonly nodeMission?: {
-      readonly content: string;
-      readonly sourceRef: string;
-      readonly buildSha: string | null;
-    },
-    /**
-     * Host-owned governing-index reader (same `listGoverningIndex` the cognition bundle uses).
-     * Read per run so a reviewed hub change is seen without an app rebuild; metadata only.
-     */
+    private readonly nodeMission?: SubjectGrounding["mission"],
     private readonly governingIndexReader?: () => Promise<
-      ReadonlyArray<{
-        readonly id: string;
-        readonly domain: string;
-        readonly entryType: string;
-        readonly useWhen: string;
-      }>
+      SubjectGrounding["governingIndex"]
     >,
-    /** Host-owned architect body reader; used only for catalog entries with `hostArchitect`. */
     private readonly architectReader?: ArchitectBodyReader,
-    /** Grounding of a review whose code subject is ANOTHER node (task.5448); absent = such a run fails closed. */
-    private readonly subjectGroundingLoader?: SubjectGroundingLoader
+    private readonly subjectGroundingLoader?: SubjectGroundingLoader,
+    private readonly writerAuthority?: GuardDeps
   ) {
     this.log = makeLogger({
       component: "LangGraphInProcProvider",
       ...(nodeId ? { nodeId } : {}),
     });
-    this.boundToolMap = new Map(nodeBundle.map((bt) => [bt.contract.name, bt]));
+    this.hostPolicyById = new Map(
+      nodeBundle.map((t) => [t.contract.name, t.contract.requires])
+    );
+    const sharedById = new Map(RELEASED_TOOLS.map((t) => [t.contract.name, t]));
+    this.policyBundle = nodeBundle.map((tool) => {
+      const shared = sharedById.get(tool.contract.name);
+      if (shared) return shared;
+      // Operator actions are checked by authorizeTool, independently of the shared scope locks.
+      const { requires: _hostAction, ...contract } = tool.contract;
+      return { contract, implementation: tool.implementation };
+    });
+  }
 
-    // Use node graph package catalog (single source of truth for this runtime)
-    this.catalog = LANGGRAPH_CATALOG as LangGraphCatalog<CreateGraphFn>;
-
-    this.log.debug(
-      {
-        graphCount: Object.keys(this.catalog).length,
-        graphs: Object.keys(this.catalog),
-      },
-      "LangGraphInProcProvider initialized"
+  /** The predicate reads name, effect and requires; retain both host and shared policy. */
+  requiresInProcess(entry: OwnedEntry): boolean {
+    return (
+      requiresInProcess(entry, this.policyBundle) ||
+      requiresInProcess(
+        entry,
+        this.nodeBundle as unknown as readonly SharedBoundTool[]
+      )
     );
   }
 
   runGraph(req: GraphRunRequest, ctx?: ExecutionContext): GraphRunResult {
-    const { runId, messages, modelRef, graphId } = req;
-    const model = modelRef.modelId;
     const scope = getExecutionScope();
-    const requestId = ctx?.requestId ?? req.runId;
-
-    // Extract graph name from graphId (e.g., "langgraph:poet" → "poet")
-    const graphName = this.extractGraphName(graphId);
-    if (!graphName) {
-      this.log.error({ runId, graphId }, "Invalid graphId format");
-      // Client error: malformed graphId
-      return this.createErrorResult(runId, requestId, "invalid_request");
-    }
-
-    const entry = this.catalog[graphName] as ProviderCatalogEntry | undefined;
-    if (!entry) {
-      this.log.error({ runId, graphName }, "Graph not found in catalog");
-      // Client error: graph doesn't exist
-      return this.createErrorResult(runId, requestId, "not_found");
-    }
-
-    this.log.debug(
-      { runId, graphName, model, messageCount: messages.length },
-      "LangGraphInProcProvider.runGraph routing to package runner"
-    );
-
-    // Create completion function wrapping adapter
-    const completionFn = this.createCompletionFn(req);
-
-    // SUBJECT_IS_THE_REVIEWED_NODE (task.5448): a run whose host-validated subject is ANOTHER node. The
-    // operator's work items are not that node's, so `work_item_read` leaves the tool ids and the allowlist.
-    // Fail closed: without this node's own id a subject is never assumed to be self.
     const otherSubject =
-      scope.codeSubject !== undefined &&
+      scope.codeSubject &&
       (this.nodeId === undefined || scope.codeSubject.nodeId !== this.nodeId)
         ? scope.codeSubject
         : undefined;
-    const forSubject = (ids: readonly string[]): readonly string[] =>
+    const forSubject = (ids: readonly string[]) =>
       otherSubject ? ids.filter((id) => id !== WORK_ITEM_READ_NAME) : ids;
-
-    // P0 Contract: undefined => catalog default, [] => deny-all, [...] => exact
-    const catalogToolIds = forSubject(entry.toolIds);
-    const toolIds: readonly string[] = forSubject(
-      req.toolIds ?? catalogToolIds
+    const graphName = req.graphId.slice(`${this.providerId}:`.length);
+    const owned = LANGGRAPH_CATALOG[graphName];
+    let trustedSource: SourceContext | undefined;
+    const catalog: LangGraphCatalog = Object.fromEntries(
+      Object.entries(LANGGRAPH_CATALOG).map(([id, entry]) => {
+        const binding: CatalogEntry = {
+          ...entry,
+          graphFactory: (options) =>
+            entry.graphFactory(
+              operatorGraphOptions(
+                options,
+                trustedSource,
+                !!entry.program || id === "pr-review",
+                id === "pr-review"
+              )
+            ),
+          toolIds: forSubject(entry.toolIds),
+          ...(id === "cogni" || id === "work-prioritizer"
+            ? { requiredToolIds: [EDO_DECIDE_NAME] }
+            : {}),
+          ...(otherSubject || (this.nodeId && this.nodeOrigin)
+            ? { sourceContextRequired: true }
+            : {}),
+        };
+        return [id, binding];
+      })
     );
-    if (req.toolIds === undefined) {
-      this.log.debug(
-        { runId, graphName, catalogToolIds },
-        "toolIds undefined; using catalog default per P0 contract"
-      );
-    }
-
-    // Resolve BoundToolRuntime from injected toolSource (per TOOL_SOURCE_RETURNS_BOUND_TOOL)
-    // Per CAPABILITY_INJECTION: toolSource contains real implementations with I/O
-    const runtimeTools: Record<string, BoundToolRuntime> = {};
-    for (const toolId of catalogToolIds) {
-      const runtime = this.toolSource.getBoundTool(toolId);
-      if (runtime) {
-        runtimeTools[toolId] = runtime;
-      } else {
-        this.log.error(
-          { runId, graphName, toolId },
-          "Tool not found in toolSource; graph misconfigured"
-        );
-      }
-    }
-
-    // Resolve MCP tools if this graph declares mcpServerIds.
-    // getMcpToolSource() is async (shared cache with reconnect-on-error),
-    // so we wrap the graph execution in a promise and stream from it.
-    const mcpServerIds = entry.mcpServerIds ?? [];
-
-    // Async helper: resolve MCP tools then execute graph
-    const resolveMcpAndExecute = async (): Promise<{
-      stream: AsyncIterable<AiEvent>;
-      final: Promise<GraphResult>;
-    }> => {
-      const mcpToolIds: string[] = [];
-      if (mcpServerIds.length > 0) {
-        const mcpToolSource = await this.getMcpToolSource();
-        if (mcpToolSource) {
-          for (const serverId of mcpServerIds) {
-            for (const spec of mcpToolSource.listToolSpecs()) {
-              if (spec.name.startsWith(`${serverId}__`)) {
-                const runtime = mcpToolSource.getBoundTool(spec.name);
-                if (runtime) {
-                  runtimeTools[spec.name] = runtime;
-                  mcpToolIds.push(spec.name);
-                }
-              }
-            }
-          }
-          if (mcpToolIds.length > 0) {
-            this.log.debug(
+    // Close over this request's graph; obtain acting identity anew inside each call.
+    const tools: RemoteSourceDeps["tools"] = {
+      getBoundTool: (id) => {
+        if (otherSubject && id === WORK_ITEM_READ_NAME) return undefined;
+        const runtime = this.toolSource.getBoundTool(id);
+        if (!runtime) return undefined;
+        const { requires: _hostAction, ...bound } = runtime;
+        return {
+          ...bound,
+          exec: (args, call, caps) => {
+            const current = getExecutionScope();
+            if (!current.principalId) throw new Error("run_principal_required");
+            return runtime.exec(
+              args,
               {
-                runId,
-                graphName,
-                mcpServerIds,
-                mcpToolCount: mcpToolIds.length,
+                ...call,
+                actorId: `agent:${current.principalId}`,
+                ...(current.subjectUserId
+                  ? { subjectId: `user:${current.subjectUserId}` }
+                  : {}),
+                tenantId: current.billing.billingAccountId,
+                graphId: req.graphId,
+                ...((current.codeSubject?.nodeId ?? current.nodeId)
+                  ? { nodeId: current.codeSubject?.nodeId ?? current.nodeId }
+                  : {}),
+                ...(current.grantId ? { grantId: current.grantId } : {}),
               },
-              "Resolved MCP tools for graph"
+              caps
             );
-          }
-        }
-      }
-
-      // Combined tool IDs for allowlist: native catalog tools + MCP tools
-      const allToolIds = [...toolIds, ...mcpToolIds];
-
-      // Get catalog tools for contract extraction from the injected node bundle
-      // (per NODE_BUNDLE_IS_CANONICAL — TOOL_CATALOG only has core tools post-bug.0319 ckpt 2)
-      const catalogTools = catalogToolIds
-        .map((id) => this.boundToolMap.get(id))
-        .filter((bt): bt is NonNullable<typeof bt> => bt !== undefined);
-
-      // Create tool execution function factory
-      // Policy allowlist includes both native and MCP tool IDs
-      const createToolExecFn = (emit: (e: AiEvent) => void): ToolExecFn => {
-        const policy = createToolAllowlistPolicy(allToolIds);
-        const source = createStaticToolSourceFromRecord(runtimeTools);
-        const actorId =
-          scope.actorUserId !== undefined
-            ? `user:${scope.actorUserId}`
-            : undefined;
-        const tenantId = scope.billing.billingAccountId;
-        // Authority is checked on the REVIEWED node (`node_code_*` needs `node.flight` there); `scope.nodeId`
-        // stays the operator everywhere else (task.5448).
-        const authzNodeId = otherSubject?.nodeId ?? scope.nodeId;
-        const toolRunner = createToolRunner(source, emit, {
-          policy,
-          ctx: { runId },
-          // authz v0: trusted identity + audit flow regardless of adapter presence — declared
-          // node policies are evaluated with or without OpenFGA; `authz` only when installed.
-          // Undeclared tools keep the legacy path (authz-checked only when an adapter exists).
-          ...(actorId !== undefined ? { actorId } : {}),
-          tenantId,
-          graphId,
-          ...(authzNodeId !== undefined ? { nodeId: authzNodeId } : {}),
-          ...(scope.grantId !== undefined ? { grantId: scope.grantId } : {}),
-          onAuthzDecision: (record) => {
-            const fields = {
-              event: EVENT_NAMES.AI_TOOL_AUTHZ_DECISION,
-              runId,
-              graphName,
-              tool: record.toolName,
-              toolCallId: record.toolCallId,
-              decision: record.decision,
-              code: record.code,
-              policy: record.policy,
-              ...(record.reason !== undefined && {
-                reason: record.reason.slice(0, 200),
-              }),
-              actorId: record.actorId,
-              nodeId: record.nodeId,
-              graphId: record.graphId,
-              grantId: record.grantId,
-            };
-            if (record.decision === "allow") {
-              this.log.info(fields, "tool authz decision");
-            } else {
-              this.log.warn(fields, "tool authz decision");
-            }
           },
-          ...(this.authorization !== undefined
-            ? { authz: this.authorization }
-            : {}),
-        });
-
-        return async (name, args, toolCallId) => {
-          const result =
-            toolCallId !== undefined
-              ? await toolRunner.exec(name, args, {
-                  modelToolCallId: toolCallId,
-                })
-              : await toolRunner.exec(name, args);
-          if (!result.ok) {
-            this.log.warn(
-              {
-                event: EVENT_NAMES.AI_TOOL_CALL_ERROR,
-                runId,
-                graphName,
-                tool: name,
-                errorCode: result.errorCode,
-                safeMessage: result.safeMessage.slice(0, 300),
-              },
-              "tool call failed"
-            );
-          }
-          return result;
         };
-      };
-
-      const toolContracts = catalogTools.map((bt) => bt.contract);
-
-      const mcpToolSpecs = mcpToolIds
-        .map((id) => runtimeTools[id]?.spec)
-        .filter((s): s is NonNullable<typeof s> => s !== undefined);
-
-      const traceId =
-        trace.getActiveSpan()?.spanContext().traceId ??
-        "00000000000000000000000000000000";
-      const runnerRequest: InProcGraphRequest = {
-        runId,
-        messages: messages as InProcGraphRequest["messages"],
-        ...(scope.abortSignal !== undefined && {
+      },
+      hasToolId: (id) =>
+        !(otherSubject && id === WORK_ITEM_READ_NAME) &&
+        this.toolSource.hasToolId(id),
+      listToolSpecs: () =>
+        this.toolSource
+          .listToolSpecs()
+          .filter((t) => !(otherSubject && t.name === WORK_ITEM_READ_NAME)),
+    };
+    const deps: RemoteSourceDeps<LlmToolDefinition> = {
+      catalog,
+      completion: this.adapter,
+      tools,
+      toolBundle: this.policyBundle,
+      mcpTools: this.getMcpToolSource,
+      log: this.log,
+      traceId: () => trace.getActiveSpan()?.spanContext().traceId,
+      scope: {
+        current: () => ({
+          accountId: scope.billing.billingAccountId,
+          subjectUserId: scope.subjectUserId,
           abortSignal: scope.abortSignal,
+          runAs: (identity, fn) =>
+            runInScope({ ...getExecutionScope(), ...identity }, fn),
         }),
-        ...(traceId !== undefined && { traceId }),
-        ...(requestId !== undefined && { ingressRequestId: requestId }),
-        configurable: {
-          model,
-          toolIds,
-          ...(scope.actorUserId !== undefined
-            ? { actorId: `user:${scope.actorUserId}` }
-            : {}),
-          tenantId: scope.billing.billingAccountId,
-          graphId,
-          // Scheduled-run signal for graphs (absent for API/chat runs).
-          ...(scope.grantId !== undefined ? { grantId: scope.grantId } : {}),
-        },
-      };
-
-      // SUBJECT_IS_THE_REVIEWED_NODE (task.5448): a review of ANOTHER node takes its whole preamble from
-      // that node, before any model call. A failed read throws here (never `.catch(() => [])`), so the run
-      // fails with the typed code. Without a loader the run fails closed: no operator fallback.
-      let subjectGrounding: SubjectGrounding | undefined;
-      if (otherSubject) {
-        if (!this.subjectGroundingLoader)
-          throw new Error("subject_grounding_unavailable");
-        try {
-          subjectGrounding = await this.subjectGroundingLoader(otherSubject);
-        } catch (error) {
-          this.log.warn(
-            {
-              runId,
-              graphName,
-              errorCode: setupFailureCode(error),
+      },
+      ...(this.writerAuthority
+        ? {
+            authority: {
+              resolvePrincipal: (slug: string) =>
+                this.writerAuthority
+                  ? this.writerAuthority.withStore((store) =>
+                      resolveInternalPrincipal(store, slug)
+                    )
+                  : Promise.resolve(null),
+              guardDeps: this.writerAuthority,
             },
-            "subject grounding failed; run fails before any model call"
-          );
-          throw error;
-        }
-      }
-
-      // Host-owned governing index, read per run (best-effort) so a reviewed hub change is
-      // seen without a rebuild. Held in the agent's context; the agent reads bodies on demand.
-      const governingIndex = subjectGrounding
-        ? subjectGrounding.governingIndex
-        : this.governingIndexReader
-          ? await this.governingIndexReader().catch((error) => {
-              this.log.warn(
-                { err: error },
-                "governing index read failed; proceeding without it"
-              );
-              return [];
-            })
-          : [];
-      // HOST_OWNED_ARCHITECT (task.5455): opt-in graphs get the node's architect body from the
-      // host, so grounding does not depend on the model choosing to read it. Best-effort: any
-      // failure omits it (one structured warn) and the review proceeds without.
-      let architect:
-        | { id: string; content: string; sourceRef: string }
-        | undefined = subjectGrounding?.architect;
-      if (
-        !subjectGrounding &&
-        entry.hostArchitect === true &&
-        this.architectReader
-      ) {
-        const architectId = selectArchitectEntryId(
-          governingIndex,
-          this.architectReader.nodeSlug
-        );
-        let reason: string | undefined;
-        let readError: unknown;
-        if (!architectId) {
-          reason = "no_unique_architect_entry";
-        } else {
-          try {
-            const content = await this.architectReader.read(architectId);
-            if (content?.trim()) {
-              architect = {
-                id: architectId,
-                content,
-                sourceRef: `hub:${architectId}`,
-              };
-            } else {
-              reason = "empty_body";
-            }
-          } catch (error) {
-            reason = "read_failed";
-            readError = error;
           }
-        }
-        if (reason) {
-          this.log.warn(
-            {
-              runId,
-              graphName,
-              reason,
-              ...(architectId ? { architectId } : {}),
-              ...(readError ? { err: readError } : {}),
-            },
-            "host architect not injected; proceeding without it"
-          );
-        }
-      }
-      const runner = createInProcGraphRunner({
-        createGraph: entry.graphFactory,
-        ...(subjectGrounding
-          ? {
-              sourceContext: {
-                nodeId: subjectGrounding.nodeId,
-                origin: subjectGrounding.origin,
-                mission: subjectGrounding.mission,
-                ...(governingIndex.length ? { governingIndex } : {}),
-                ...(architect ? { architect } : {}),
-              },
-            }
-          : this.nodeId && this.nodeOrigin
-            ? {
-                sourceContext: {
-                  nodeId: this.nodeId,
-                  origin: this.nodeOrigin,
-                  ...(this.nodeMission ? { mission: this.nodeMission } : {}),
-                  ...(governingIndex.length ? { governingIndex } : {}),
-                  ...(architect ? { architect } : {}),
-                },
-              }
-            : {}),
-        ...(entry.program !== undefined && { program: entry.program }),
-        completionFn,
-        createToolExecFn,
-        toolContracts,
-        ...(mcpToolSpecs.length > 0 && { mcpToolSpecs }),
-        request: runnerRequest,
-        ...(req.responseFormat !== undefined && {
-          responseFormat: req.responseFormat,
-        }),
-        ...(entry.systemPrompt !== undefined && {
-          systemPrompt: entry.systemPrompt,
-        }),
-      });
-      // CatalogEntry.report: the graph's own report → registry events (graphs have no logger).
-      const report = entry.report;
-      if (report) {
-        void runner.final
-          .then((result) => {
-            for (const fields of graphReportLogFields(
-              report,
-              runId,
-              result.structuredOutput
-            )) {
-              this.log.info(fields, "graph report");
-            }
-          })
-          .catch(() => {
-            // Run failure is already logged by the inproc error path.
-          });
-      }
-      return runner;
-    };
-
-    // Execute: resolve MCP (if needed) then run graph.
-    // Returns {stream, final} synchronously per GraphRunResult contract;
-    // the inner async generator awaits the promise.
-    const innerResult = resolveMcpAndExecute();
-    const report = entry.report;
-
-    const stream = (async function* () {
-      let inner: Awaited<ReturnType<typeof resolveMcpAndExecute>>;
-      try {
-        inner = await innerResult;
-      } catch (error) {
-        yield {
-          type: "error" as const,
-          error: setupFailureCode(error),
-        };
-        yield { type: "done" as const };
-        return;
-      }
-      for await (const event of inner.stream) {
-        // CatalogEntry.report: echo the telemetry as one text delta just before `done`.
-        if (event.type === "done" && report && !entry.program) {
-          const delta = graphReportDelta((await inner.final).structuredOutput);
-          if (delta) yield { type: "text_delta" as const, delta };
-        }
-        yield event;
-      }
-    })();
-
-    const final = innerResult.then(
-      (r) => this.mapToGraphFinal(r.final, runId, requestId, graphName),
-      (error) =>
-        ({
-          ok: false as const,
-          runId,
-          requestId,
-          error: setupFailureCode(error),
-        }) as const
-    );
-
-    // mapToGraphFinal returns Promise<GraphFinal>, so final is Promise<Promise<GraphFinal> | GraphFinal>
-    // Flatten with .then()
-    const flatFinal = final.then((f) => f);
-
-    return { stream, final: flatFinal };
-  }
-
-  /**
-   * Extract graph name from namespaced graphId.
-   * Per GRAPH_ID_NAMESPACED: "langgraph:poet" → "poet"
-   */
-  private extractGraphName(graphId: string): string | undefined {
-    const prefix = `${this.providerId}:`;
-    if (graphId.startsWith(prefix)) {
-      return graphId.slice(prefix.length);
-    }
-
-    return undefined;
-  }
-
-  /**
-   * Create completion function wrapping adapter.executeCompletionUnit.
-   */
-  private createCompletionFn(
-    req: GraphRunRequest
-  ): CompletionFn<LlmToolDefinition> {
-    const { runId, graphId } = req;
-    const attempt = 0; // P0_ATTEMPT_FREEZE
-
-    return (params: {
-      messages: Message[];
-      model: string;
-      tools?: readonly LlmToolDefinition[];
-      toolChoice?: import("@/ports").LlmToolChoice;
-      abortSignal?: AbortSignal;
-      maxTokens?: number;
-    }) => {
-      const result = this.adapter.executeCompletionUnit({
-        messages: params.messages as GraphRunRequest["messages"],
-        model: params.model,
-        runContext: { runId, attempt, graphId },
-        ...(params.abortSignal && { abortSignal: params.abortSignal }),
-        ...(params.tools?.length && { tools: [...params.tools] }),
-        ...(params.toolChoice && { toolChoice: params.toolChoice }),
-        ...(params.maxTokens !== undefined && { maxTokens: params.maxTokens }),
-      });
-
-      return {
-        stream: result.stream,
-        final: result.final.then((r) => {
-          if (!r.ok) return { ok: false as const, error: r.error };
-          return {
-            ok: true as const,
-            content: r.content ?? "",
-            ...(r.toolCalls && { toolCalls: r.toolCalls }),
-            ...(r.usage && { usage: r.usage }),
-            ...(r.finishReason && { finishReason: r.finishReason }),
+        : {}),
+      authorizeTool: operatorToolAuthorization(
+        this.hostPolicyById,
+        this.authorization,
+        req.graphId,
+        (record) => {
+          const current = getExecutionScope();
+          const fields = {
+            ...record,
+            event: EVENT_NAMES.AI_TOOL_AUTHZ_DECISION,
+            runId: req.runId,
+            graphName,
+            tool: record.toolName,
+            principalId: current.principalId,
+            subjectUserId: current.subjectUserId,
+            tenantId: current.billing.billingAccountId,
+            ...(record.reason ? { reason: record.reason.slice(0, 200) } : {}),
           };
-        }),
-      };
-    };
-  }
-
-  /**
-   * Map package GraphResult to port GraphFinal.
-   * GraphResult.error is now AiExecutionErrorCode - direct passthrough.
-   * Logs errors at adapter boundary for debugging.
-   */
-  private async mapToGraphFinal(
-    final: Promise<GraphResult>,
-    runId: string,
-    requestId: string,
-    graphName: string
-  ): Promise<GraphFinal> {
-    const result = await final;
-
-    if (!result.ok) {
-      // Log error at adapter boundary (per OBSERVABILITY.md: adapter ERROR log)
-      this.log.error(
-        {
-          runId,
-          reqId: requestId,
+          if (record.decision === "allow")
+            this.log.info(fields, "tool authz decision");
+          else this.log.warn(fields, "tool authz decision");
+        }
+      ),
+      sourceContext: async () => {
+        const result = await operatorSourceContext(
+          {
+            nodeId: this.nodeId,
+            nodeOrigin: this.nodeOrigin,
+            nodeMission: this.nodeMission,
+            governingIndexReader: this.governingIndexReader,
+            architectReader: this.architectReader,
+            subjectGroundingLoader: this.subjectGroundingLoader,
+            log: this.log,
+          },
+          owned?.hostArchitect === true,
+          req.runId,
           graphName,
-          errorCode: result.error ?? "internal",
-          errorMessage: result.errorMessage,
-          event: EVENT_NAMES.ADAPTER_LANGGRAPH_INPROC_ERROR,
-        },
-        EVENT_NAMES.ADAPTER_LANGGRAPH_INPROC_ERROR
-      );
-
-      // Direct passthrough - GraphResult.error is already AiExecutionErrorCode
-      return { ok: false, runId, requestId, error: result.error ?? "internal" };
-    }
-
-    // Conditional spreads for exactOptionalPropertyTypes
-    return {
-      ok: true,
-      runId,
-      requestId,
-      finishReason: "stop",
-      ...(result.usage !== undefined && { usage: result.usage }),
-      ...(result.content !== undefined && { content: result.content }),
-      ...(result.structuredOutput !== undefined && {
-        structuredOutput: result.structuredOutput,
-      }),
+          otherSubject
+        );
+        if (!("kind" in result)) trustedSource = result;
+        return result;
+      },
     };
+    return createLangGraphInProcProvider(deps).runGraph(
+      {
+        ...req,
+        ...(req.toolIds !== undefined
+          ? { toolIds: forSubject(req.toolIds) }
+          : {}),
+      },
+      ctx
+    );
   }
-
-  /**
-   * Create error result for invalid requests.
-   * Per ERROR_NORMALIZATION: details logged, stream gets code only.
-   */
-  private createErrorResult(
-    runId: string,
-    requestId: string,
-    code: AiExecutionErrorCode = "internal"
-  ): GraphRunResult {
-    const errorStream = (async function* () {
-      yield { type: "error" as const, error: code };
-      yield { type: "done" as const };
-    })();
-
-    return {
-      stream: errorStream,
-      final: Promise.resolve({
-        ok: false as const,
-        runId,
-        requestId,
-        error: code,
-      }),
-    };
-  }
-}
-
-/**
- * Log lines for a catalog-declared report: one `report.event` from `structuredOutput.telemetry`. Empty when
- * the output carries none.
- */
-export function graphReportLogFields(
-  report: GraphReportDecl,
-  runId: string,
-  structuredOutput: Record<string, unknown> | undefined
-): Record<string, unknown>[] {
-  const telemetry = structuredOutput?.telemetry;
-  return telemetry && typeof telemetry === "object"
-    ? [{ event: report.event, runId, ...telemetry }]
-    : [];
-}
-
-/** The stream echo of a catalog-declared report (`<graph_report>{telemetry}</graph_report>`), or null. */
-export function graphReportDelta(
-  structuredOutput: Record<string, unknown> | undefined
-): string | null {
-  const telemetry = structuredOutput?.telemetry;
-  return telemetry && typeof telemetry === "object"
-    ? `\n${GRAPH_REPORT_OPEN}${JSON.stringify(telemetry)}${GRAPH_REPORT_CLOSE}\n`
-    : null;
 }

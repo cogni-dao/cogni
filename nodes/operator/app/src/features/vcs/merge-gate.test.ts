@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0
 // SPDX-FileCopyrightText: 2026 Cogni-DAO
 
-import type { CiStatusResult } from "@cogni/ai-tools";
+import type { CiStatusResult } from "@cogni/operator-ai-tools";
 import { describe, expect, it } from "vitest";
 import { classifyMergeFailure, evaluateMergeGate } from "./merge-gate";
 

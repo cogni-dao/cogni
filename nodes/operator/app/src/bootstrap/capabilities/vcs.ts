@@ -15,7 +15,7 @@
 
 import { createHash } from "node:crypto";
 
-import type { VcsCapability } from "@cogni/ai-tools";
+import type { VcsCapability } from "@cogni/operator-ai-tools";
 
 import { GitHubVcsAdapter } from "@/adapters/server";
 import type { ServerEnv } from "@/shared/env";

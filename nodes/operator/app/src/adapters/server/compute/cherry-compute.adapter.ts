@@ -15,11 +15,14 @@
  *   - FAIL_LOUD: HTTP / network / timeout failures throw CherryComputeError so the scheduled
  *     emitter can observe its own failure (a silently-dead balance monitor is the bug we fix).
  * Side-effects: IO (HTTPS requests to api.cherryservers.com)
- * Links: ComputeResourcePort (@cogni/ai-tools/capabilities/compute), https://cognidao.org/knowledge/cherry-servers-reference
+ * Links: ComputeResourcePort (@cogni/operator-ai-tools/capabilities/compute), https://cognidao.org/knowledge/cherry-servers-reference
  * @internal
  */
 
-import type { ComputeBalance, ComputeResourcePort } from "@cogni/ai-tools";
+import type {
+  ComputeBalance,
+  ComputeResourcePort,
+} from "@cogni/operator-ai-tools";
 
 const PROVIDER = "cherry";
 

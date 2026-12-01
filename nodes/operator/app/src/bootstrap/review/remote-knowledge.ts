@@ -23,7 +23,7 @@
  * @internal
  */
 
-import type { KnowledgeCapability } from "@cogni/ai-tools";
+import type { KnowledgeCapability } from "@cogni/operator-ai-tools";
 import * as sharedAiTools from "@cogni/shared-ai-tools";
 import type { Logger } from "pino";
 import { createRemoteKnowledgeCapability } from "@/adapters/server";

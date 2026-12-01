@@ -26,10 +26,8 @@ import type {
   ToolImplementation,
   VcsCapability,
   WebSearchCapability,
-} from "@cogni/ai-tools";
+} from "@cogni/operator-ai-tools";
 import {
-  createEdoHypothesizeImplementation,
-  createEdoRecordOutcomeImplementation,
   createKnowledgeContributionReadImplementation,
   createKnowledgeIndexImplementation,
   createKnowledgeReadImplementation,
@@ -48,7 +46,6 @@ import {
   createVcsListPrsImplementation,
   createVcsMergePrImplementation,
   createWebSearchImplementation,
-  createWorkItemReadImplementation,
   EDO_DECIDE_NAME,
   EDO_HYPOTHESIZE_NAME,
   EDO_RECORD_OUTCOME_NAME,
@@ -75,15 +72,18 @@ import {
   WEB_SEARCH_NAME,
   WORK_ITEM_QUERY_NAME,
   WORK_ITEM_READ_NAME,
-  WORK_ITEM_TRANSITION_NAME,
-} from "@cogni/ai-tools";
+  WORK_ITEM_UPDATE_NAME,
+} from "@cogni/operator-ai-tools";
 
 import {
   createEdoDecideImplementation,
+  createEdoHypothesizeImplementation,
+  createEdoRecordOutcomeImplementation,
   createGoalListImplementation,
   createKnowledgeSearchImplementation,
   createWorkItemQueryImplementation,
-  createWorkItemTransitionImplementation,
+  createWorkItemReadImplementation,
+  createWorkItemUpdateImplementation,
   getCurrentTimeImplementation,
   type WorkItemCapability,
 } from "@cogni/shared-ai-tools";
@@ -167,6 +167,7 @@ export function createToolBindings(deps: ToolBindingDeps): ToolBindings {
         }
       ) as AnyToolImplementation,
     [WORK_ITEM_READ_NAME]: createWorkItemReadImplementation({
+      nodePublicOrigin: deps.nodePublicOrigin,
       workItemCapability: deps.workItemCapability,
     }) as AnyToolImplementation,
     // Pure tools (no I/O dependencies)
@@ -261,7 +262,7 @@ export function createToolBindings(deps: ToolBindingDeps): ToolBindings {
       workItemCapability: deps.workItemCapability,
     }) as AnyToolImplementation,
 
-    [WORK_ITEM_TRANSITION_NAME]: createWorkItemTransitionImplementation({
+    [WORK_ITEM_UPDATE_NAME]: createWorkItemUpdateImplementation({
       workItemCapability: deps.workItemCapability,
     }) as AnyToolImplementation,
   };

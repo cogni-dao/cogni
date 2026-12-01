@@ -19,7 +19,7 @@
  * @internal
  */
 
-import type { KnowledgeCapability } from "@cogni/ai-tools";
+import type { KnowledgeCapability } from "@cogni/operator-ai-tools";
 
 export function createScopedKnowledgeCapability(deps: {
   /** The operator's own Doltgres capability. */

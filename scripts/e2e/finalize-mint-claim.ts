@@ -48,16 +48,6 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-
-import {
-  applyReceiptWeightOverrides,
-  buildEIP712TypedData,
-  computeFinalClaimantAllocationSetHash,
-  computeReceiptWeights,
-  createValidatedAttributionStore,
-  explodeToClaimants,
-  toReviewSubjectOverrides,
-} from "@cogni/attribution-ledger";
 // story.5007: finalize runs IN-PROCESS via the SAME fn the operator route calls —
 // runFinalizeEpoch. No Temporal, no ledger-worker (that path is deleted).
 import {
@@ -69,6 +59,15 @@ import {
   DrizzleClaimantWalletResolver,
 } from "@cogni/db-client";
 import { createServiceDbClient } from "@cogni/db-client/service";
+import {
+  applyReceiptWeightOverrides,
+  buildEIP712TypedData,
+  computeFinalClaimantAllocationSetHash,
+  computeReceiptWeights,
+  createValidatedAttributionStore,
+  explodeToClaimants,
+  toReviewSubjectOverrides,
+} from "@cogni/operator-attribution-ledger";
 import {
   extractChainId,
   extractNodeId,

@@ -19,7 +19,7 @@
 import {
   buildEIP712TypedData,
   computeApproverSetHash,
-} from "@cogni/attribution-ledger";
+} from "@cogni/operator-attribution-ledger";
 import { verifyTypedData } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";

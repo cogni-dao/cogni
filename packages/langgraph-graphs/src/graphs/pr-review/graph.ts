@@ -49,6 +49,7 @@ import {
   NODE_CODE_LIST_NAME,
   NODE_CODE_READ_NAME,
   WORK_ITEM_READ_NAME,
+  workItemReadContract,
 } from "@cogni/ai-tools";
 import {
   type BaseMessage,
@@ -66,7 +67,6 @@ import {
   StateGraph,
 } from "@langchain/langgraph";
 import { createReactAgent } from "@langchain/langgraph/prebuilt";
-import { CogniCompletionAdapter } from "../../runtime/cogni/completion-adapter";
 import { buildHostPreamble } from "../host-preamble";
 import type { CreateReactAgentGraphOptions } from "../types";
 import {
@@ -110,10 +110,23 @@ export const PR_REVIEW_GATHER_MAX_TOKENS = 16_384;
 export const PR_REVIEW_VERDICT_MAX_TOKENS = 8_192;
 
 /** Bind an output cap when the model is the Cogni adapter; any other model passes through. */
-const withOutputCap = <T>(llm: T, maxTokens: number): T =>
-  llm instanceof CogniCompletionAdapter
-    ? (llm.withMaxTokens(maxTokens) as unknown as T)
-    : llm;
+type CappedModel = CreateReactAgentGraphOptions["llm"] & {
+  withMaxTokens(maxTokens: number): CreateReactAgentGraphOptions["llm"];
+};
+function supportsOutputCap(
+  llm: CreateReactAgentGraphOptions["llm"]
+): llm is CappedModel {
+  return (
+    typeof llm !== "string" &&
+    "withMaxTokens" in llm &&
+    typeof llm.withMaxTokens === "function"
+  );
+}
+const withOutputCap = (
+  llm: CreateReactAgentGraphOptions["llm"],
+  maxTokens: number
+): CreateReactAgentGraphOptions["llm"] =>
+  supportsOutputCap(llm) ? llm.withMaxTokens(maxTokens) : llm;
 
 /** Model verdict (the `evaluation-output` schema). */
 export interface PrReviewVerdict {
@@ -229,9 +242,12 @@ function scanEvidence(messages: readonly BaseMessage[]): {
           hubEntries.add(e.id);
         }
       }
-    } else if (name === WORK_ITEM_READ_NAME && v.complete === true) {
-      const id = (v.item as { id?: unknown } | undefined)?.id;
-      if (typeof id === "string") entries.add(id);
+    } else if (name === WORK_ITEM_READ_NAME) {
+      // The released reader returns the complete canonical DTO or null. A
+      // legacy receipt or id-only object cannot prove a complete item read.
+      const read = workItemReadContract.outputSchema.safeParse(v);
+      if (read.success && read.data.item !== null)
+        entries.add(read.data.item.id);
     } else if (
       name === NODE_CODE_READ_NAME &&
       v.exists === true &&

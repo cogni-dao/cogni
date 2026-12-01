@@ -15,6 +15,10 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { DrizzleAttributionAdapter } from "@cogni/db-client";
+import { createServiceDbClient } from "@cogni/db-client/service";
+import { identityEvents, userBindings } from "@cogni/db-schema/identity";
+import { users } from "@cogni/db-schema/refs";
 import {
   computeApproverSetHash,
   computeArtifactsHash,
@@ -25,11 +29,7 @@ import {
   deriveAllocationAlgoRef,
   type InsertReceiptClaimantsParams,
   type SelectedReceiptForAttribution,
-} from "@cogni/attribution-ledger";
-import { DrizzleAttributionAdapter } from "@cogni/db-client";
-import { createServiceDbClient } from "@cogni/db-client/service";
-import { identityEvents, userBindings } from "@cogni/db-schema/identity";
-import { users } from "@cogni/db-schema/refs";
+} from "@cogni/operator-attribution-ledger";
 import { extractNodeId, extractScopeId, parseRepoSpec } from "@cogni/repo-spec";
 import { sql } from "drizzle-orm";
 

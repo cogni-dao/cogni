@@ -22,6 +22,7 @@
 
 "use client";
 
+import { ApprovalFragmentScrub } from "@cogni/knowledge-base-ui";
 import {
   AuthProvider,
   createAppDarkTheme,
@@ -75,7 +76,10 @@ export function Providers({
               statement: "Sign in with Ethereum to the app.",
             })}
           >
-            <RainbowKitThemeProvider>{children}</RainbowKitThemeProvider>
+            <RainbowKitThemeProvider>
+              <ApprovalFragmentScrub />
+              {children}
+            </RainbowKitThemeProvider>
           </RainbowKitSiweNextAuthProvider>
         </QueryProvider>
       </AuthProvider>

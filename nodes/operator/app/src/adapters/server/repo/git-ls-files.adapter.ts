@@ -20,7 +20,7 @@ import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 
-import type { RepoListParams, RepoListResult } from "@cogni/ai-tools";
+import type { RepoListParams, RepoListResult } from "@cogni/operator-ai-tools";
 
 import { EVENT_NAMES, makeLogger } from "@/shared/observability";
 

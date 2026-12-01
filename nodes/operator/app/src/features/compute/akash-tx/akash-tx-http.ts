@@ -36,7 +36,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
 
-import type { ProvisionSpec } from "@cogni/ai-tools";
+import type { ProvisionSpec } from "@cogni/operator-ai-tools";
 
 import {
   AkashTxCreateDatabaseCellInputSchema,

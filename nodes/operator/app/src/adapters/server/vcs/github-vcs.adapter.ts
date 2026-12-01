@@ -20,6 +20,7 @@
  * @internal
  */
 
+import { PUSH_TOKEN_PERMISSIONS } from "@cogni/node-contracts";
 import type {
   ApproveWorkflowRunsResult,
   CheckInfo,
@@ -31,8 +32,7 @@ import type {
   NodeCodeCapability,
   PrSummary,
   VcsCapability,
-} from "@cogni/ai-tools";
-import { PUSH_TOKEN_PERMISSIONS } from "@cogni/node-contracts";
+} from "@cogni/operator-ai-tools";
 import { createAppAuth } from "@octokit/auth-app";
 import { Octokit } from "@octokit/core";
 import {

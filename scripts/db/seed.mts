@@ -28,6 +28,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { DrizzleAttributionAdapter } from "@cogni/db-client";
+import { createServiceDbClient } from "@cogni/db-client/service";
+import {
+  billingAccounts,
+  chargeReceipts,
+  executionGrants,
+  graphRuns,
+  llmChargeDetails,
+  schedules,
+  virtualKeys,
+} from "@cogni/db-schema";
+import { identityEvents, userBindings } from "@cogni/db-schema/identity";
+import { users } from "@cogni/db-schema/refs";
 import {
   type AttributionStatementLineRecord,
   computeApproverSetHash,
@@ -44,20 +57,7 @@ import {
   type ReceiptClaimantsRecord,
   type SelectedReceiptForAttribution,
   type UpsertEvaluationParams,
-} from "@cogni/attribution-ledger";
-import { DrizzleAttributionAdapter } from "@cogni/db-client";
-import { createServiceDbClient } from "@cogni/db-client/service";
-import {
-  billingAccounts,
-  chargeReceipts,
-  executionGrants,
-  graphRuns,
-  llmChargeDetails,
-  schedules,
-  virtualKeys,
-} from "@cogni/db-schema";
-import { identityEvents, userBindings } from "@cogni/db-schema/identity";
-import { users } from "@cogni/db-schema/refs";
+} from "@cogni/operator-attribution-ledger";
 import { extractNodeId, extractScopeId, parseRepoSpec } from "@cogni/repo-spec";
 import { and, eq } from "drizzle-orm";
 

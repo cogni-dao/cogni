@@ -11,7 +11,6 @@
  * @public
  */
 
-import type { NodeDeployState } from "@cogni/ai-tools";
 import { withTenantScope } from "@cogni/db-client";
 import { type UserId, userActor } from "@cogni/ids";
 import type {
@@ -19,6 +18,7 @@ import type {
   NodeOperationsOverviewOutput,
 } from "@cogni/node-contracts";
 import { getDaoUrl } from "@cogni/node-shared";
+import type { NodeDeployState } from "@cogni/operator-ai-tools";
 import { desc, eq } from "drizzle-orm";
 
 import {

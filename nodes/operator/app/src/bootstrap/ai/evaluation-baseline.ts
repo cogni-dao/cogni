@@ -7,22 +7,28 @@
  * Scope: Node-owned composition only; no copied tool implementations or graph prompts.
  * Invariants:
  *   - HOST_POLICY_PRESERVED: every replaced contract keeps its existing operator requires gate.
- *   - RELEASE_OWNS_BEHAVIOR: the six baseline tool schemas come from the immutable tools release.
+ *   - RELEASE_OWNS_BEHAVIOR: the baseline tool schemas come from the immutable tools release.
  *   - OTHER_TOOLS_UNCHANGED: product/VCS tools retain their existing bindings and runtime policy.
  * Side-effects: none
  * Links: hub adopt-node-package-release, story.5111
  * @internal
  */
 
-import { type CatalogBoundTool, CORE_TOOL_BUNDLE } from "@cogni/ai-tools";
+import {
+  type CatalogBoundTool,
+  CORE_TOOL_BUNDLE,
+} from "@cogni/operator-ai-tools";
 import { CORE_TOOL_BUNDLE as SHARED_TOOL_BUNDLE } from "@cogni/shared-ai-tools";
 
 const baselineIds = new Set([
   "core__goal_list",
   "core__work_item_query",
-  "core__work_item_transition",
+  "core__work_item_read",
+  "core__work_item_update",
   "core__knowledge_search",
   "core__edo_decide",
+  "core__edo_hypothesize",
+  "core__edo_record_outcome",
   "core__get_current_time",
 ]);
 const sharedById = new Map(
@@ -35,13 +41,27 @@ export const OPERATOR_CORE_TOOL_BUNDLE: readonly CatalogBoundTool[] =
     const shared = sharedById.get(local.contract.name);
     if (!shared)
       throw new Error(`Missing shared evaluation tool: ${local.contract.name}`);
-    if (local.contract.requires === undefined) {
+    if (
+      local.contract.requires === undefined &&
+      local.contract.name !== "core__edo_hypothesize" &&
+      local.contract.name !== "core__edo_record_outcome"
+    ) {
       throw new Error(
         `Missing operator policy for shared evaluation tool: ${local.contract.name}`
       );
     }
+    // Host policy coverage is the bundle entry itself, including an undeclared legacy policy.
+    // Shared scope declarations stay in the released bundle passed to the provider.
+    const { requires: _sharedRequirement, ...contract } = shared.contract;
+    const requires =
+      local.contract.name === "core__work_item_update"
+        ? "node.collaborate"
+        : local.contract.requires;
     return {
       ...shared,
-      contract: { ...shared.contract, requires: local.contract.requires },
+      contract: {
+        ...contract,
+        ...(requires !== undefined ? { requires } : {}),
+      },
     };
   });

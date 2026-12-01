@@ -20,12 +20,12 @@ import {
   type KnowledgeStorePort,
   KnowledgeWriteOutcomeUnknownError,
   KnowledgeWriteScopeRequiredError,
-} from "@cogni/knowledge-store";
+} from "@cogni/operator-knowledge-store";
 import {
   buildDoltgresClient,
   DoltBranchSessionRunner,
   DoltgresKnowledgeStoreAdapter,
-} from "@cogni/knowledge-store/adapters/doltgres";
+} from "@cogni/operator-knowledge-store/adapters/doltgres";
 import { DomainNotEmptyError as PublishedNonempty } from "@cogni/shared-knowledge-store";
 import * as operations from "@cogni/shared-knowledge-store/adapters/doltgres";
 import postgres, { type Sql } from "postgres";
@@ -83,8 +83,8 @@ describe("installed domain artifacts", () => {
       realpathSync(require.resolve("@cogni/shared-knowledge-store/contracts"))
     ).toBe(canonical);
     for (const consumer of [
-      "@cogni/ai-tools",
-      "@cogni/knowledge-store",
+      "@cogni/operator-ai-tools",
+      "@cogni/operator-knowledge-store",
       "@cogni/node-contracts",
     ]) {
       const consumerRequire = createRequire(import.meta.resolve(consumer));
@@ -104,13 +104,13 @@ describe("installed domain artifacts", () => {
       "../package.json"
     );
     expect(JSON.parse(readFileSync(packagePath, "utf8")).version).toBe(
-      "0.20.0"
+      "0.29.0"
     );
     const shared = await import("@cogni/shared-knowledge-store/contracts");
     const contracts = await import("@cogni/node-contracts");
     expect(contracts.KnowledgeRowSchema).toBe(shared.KnowledgeRowSchema);
     const tools = await import("@cogni/shared-ai-tools");
-    const localTools = await import("@cogni/ai-tools");
+    const localTools = await import("@cogni/operator-ai-tools");
     const work = await import("@cogni/work-items");
     for (const field of Object.keys(work.WorkItemDtoSchema.shape)) {
       expect(
@@ -127,7 +127,7 @@ describe("installed domain artifacts", () => {
         receipt: "operator-domain-artifact-binding",
         canonical,
         toolEntry,
-        knowledgeVersion: "0.20.0",
+        knowledgeVersion: "0.29.0",
       })
     );
   });

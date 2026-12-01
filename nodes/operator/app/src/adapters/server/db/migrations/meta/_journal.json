@@ -512,6 +512,20 @@
       "when": 1796068906679,
       "tag": "0072_candidate_reset_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1796159372972,
+      "tag": "0073_operator_internal_principals",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1796159379212,
+      "tag": "0074_operator_role_grants",
+      "breakpoints": true
     }
   ]
 }

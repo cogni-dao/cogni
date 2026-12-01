@@ -16,11 +16,11 @@
  *     (`cogni/<env>/akash-tx-actuator/*`); the app's Akash view is the actuator's own ledger
  *     (`/api/v1/compute/balances` akashSpend, LeaseReadCapability), never a second credential.
  * Side-effects: none (factory only)
- * Links: CherryComputeAdapter (@/adapters/server), ComputeResourcePort (@cogni/ai-tools).
+ * Links: CherryComputeAdapter (@/adapters/server), ComputeResourcePort (@cogni/operator-ai-tools).
  * @internal
  */
 
-import type { ComputeResourcePort } from "@cogni/ai-tools";
+import type { ComputeResourcePort } from "@cogni/operator-ai-tools";
 
 import { CherryComputeAdapter } from "@/adapters/server";
 import type { ServerEnv } from "@/shared/env";

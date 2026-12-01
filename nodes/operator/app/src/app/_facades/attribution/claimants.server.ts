@@ -14,6 +14,10 @@
  * @public
  */
 
+import type {
+  EpochClaimantLineItemDto,
+  EpochClaimantsOutput,
+} from "@cogni/node-contracts";
 import {
   type AttributionClaimant,
   type AttributionEpoch,
@@ -22,11 +26,7 @@ import {
   computeAttributionStatementLines,
   computeReceiptWeights,
   explodeToClaimants,
-} from "@cogni/attribution-ledger";
-import type {
-  EpochClaimantLineItemDto,
-  EpochClaimantsOutput,
-} from "@cogni/node-contracts";
+} from "@cogni/operator-attribution-ledger";
 import { getContainer } from "@/bootstrap/container";
 
 function toLineItemDto(params: {
