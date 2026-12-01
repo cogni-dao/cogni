@@ -335,6 +335,7 @@ export class LangGraphInProcProvider implements GraphExecutorPort {
             tool: record.toolName,
             principalId: current.principalId,
             subjectUserId: current.subjectUserId,
+            tenantId: current.billing.billingAccountId,
             ...(record.reason ? { reason: record.reason.slice(0, 200) } : {}),
           };
           if (record.decision === "allow")

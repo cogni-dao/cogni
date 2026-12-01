@@ -996,7 +996,20 @@ describe("Operator host over released inproc provider", () => {
         success(JSON.stringify({ metrics: [], summary: "Review" })),
       ],
     });
-    expect((await f.run()).final.ok).toBe(true);
+    const audit = vi.spyOn(f.provider["log"], "info");
+    expect(
+      (
+        await f.run(
+          {},
+          {
+            billing: {
+              billingAccountId: "audit-payer",
+              virtualKeyId: "virtual-key",
+            },
+          }
+        )
+      ).final.ok
+    ).toBe(true);
     expect(f.check.mock.calls.map(([p]) => [p.actorId, p.subjectId])).toEqual([
       ["user:principal-node-ai", undefined],
       ["agent:principal-node-ai", "user:requester"],
@@ -1010,10 +1023,25 @@ describe("Operator host over released inproc provider", () => {
           toolCallId: "code-call",
           graphId: "langgraph:pr-review",
           nodeId: "reviewed",
-          tenantId: "payer",
+          tenantId: "audit-payer",
           grantId: "grant",
         },
       });
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: EVENT_NAMES.AI_TOOL_AUTHZ_DECISION,
+        decision: "allow",
+        tenantId: "audit-payer",
+        runId: "run",
+        toolCallId: "code-call",
+        graphId: "langgraph:pr-review",
+        grantId: "grant",
+        principalId: "principal-node-ai",
+        subjectUserId: "requester",
+        nodeId: "reviewed",
+      }),
+      "tool authz decision"
+    );
     expect(f.effects[0]?.context).toMatchObject({
       actorId: "agent:principal-node-ai",
       toolCallId: "code-call",
@@ -1042,9 +1070,33 @@ describe("Operator host over released inproc provider", () => {
         checks: [],
       };
     });
+    const audit = vi.spyOn(f.provider["log"], "warn");
     expectReceipt(
-      await f.run(),
+      await f.run(
+        {},
+        {
+          billing: {
+            billingAccountId: "refused-payer",
+            virtualKeyId: "virtual-key",
+          },
+        }
+      ),
       mode === "deny" ? "policy_denied" : "authz_unavailable"
+    );
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: EVENT_NAMES.AI_TOOL_AUTHZ_DECISION,
+        decision: mode === "deny" ? "deny" : "unavailable",
+        tenantId: "refused-payer",
+        runId: "run",
+        toolCallId: "denied-code",
+        graphId: "langgraph:pr-review",
+        grantId: "grant",
+        principalId: "principal-node-ai",
+        subjectUserId: "requester",
+        nodeId: "reviewed",
+      }),
+      "tool authz decision"
     );
     expect(f.effects).toHaveLength(0);
     expect(f.completion).toHaveBeenCalledOnce();
