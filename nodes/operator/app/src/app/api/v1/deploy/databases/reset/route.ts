@@ -12,8 +12,8 @@
  *   writer `recordNodeRelease` with `databaseReset`. It never opens a database connection, never calls the
  *   actuator and never touches DNS or a lease: the sequencer executes the intent.
  * Invariants:
- *   - SAME_GATE_AS_V1: the shared `gate` (candidate-a -> `node.flight` OR `node.manage_envs`) runs first, then
- *     `envNotServed` and `nodeNotOnDeployVerb`, in the same order as v1. No new role.
+ *   - SAME_GATE_AS_V1: the shared `gate` (candidate-a -> `node.flight` OR `node.manage_envs`) runs first. For a
+ *     node lane `envNotServed` and `nodeNotOnDeployVerb` follow, in the same order as v1. No new role.
  *   - CANDIDATE_A_ONLY: any other env is 422 `env_not_resettable`, decided before any read or write.
  *   - ONE_WRITER_PER_NODE_LANE (CD4): the request travels through `recordNodeRelease`, the one release writer; this
  *     route writes no row itself.
