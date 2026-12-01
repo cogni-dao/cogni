@@ -33,7 +33,7 @@
  *     before clipped diagnostics. Overflow or invalid identities authorize no fallback decision.
  * Side-effects: IO (HTTPS requests to the Akash Console API + workload ingress; provision()
  *   spends real escrow; boot outcomes append to Postgres)
- * Links: ComputeResourcePort (@cogni/ai-tools/capabilities/compute), ./akash-sdl,
+ * Links: ComputeResourcePort (@cogni/operator-ai-tools/capabilities/compute), ./akash-sdl,
  *   ./akash-provider-screen, ./provider-outcome-store,
  *   https://akash.network/docs/api-documentation/console-api/ (endpoints verified against
  *   github.com/akash-network/console apps/api routes), knowledge hub
@@ -49,7 +49,7 @@ import type {
   ProvisionOutput,
   ProvisionSpec,
   ProvisionState,
-} from "@cogni/ai-tools";
+} from "@cogni/operator-ai-tools";
 import type {
   AkashLeaseLogDescriptor,
   AkashTxAllocationPolicy,

@@ -22,7 +22,7 @@ import type {
   NodeCodeListResult,
   NodeCodeReadResult,
   NodeCodeSource,
-} from "@cogni/ai-tools";
+} from "@cogni/operator-ai-tools";
 import { z } from "zod";
 import { EVENT_NAMES } from "@/shared/observability";
 

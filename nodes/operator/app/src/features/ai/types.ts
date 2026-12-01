@@ -4,7 +4,7 @@
 /**
  * Module: `@features/ai/types`
  * Purpose: Internal type definitions for AI feature streaming and tool lifecycle.
- * Scope: Re-exports AiEvent types from @cogni/node-core, re-exports tool types from @cogni/ai-tools. Feature-internal, NOT in shared/.
+ * Scope: Re-exports AiEvent types from @cogni/node-core, re-exports tool types from @cogni/operator-ai-tools. Feature-internal, NOT in shared/.
  * Invariants:
  *   - AiEvents are the ONLY output type from ai_runtime
  *   - toolCallId must be stable across start→result lifecycle
@@ -16,14 +16,6 @@
  * @internal
  */
 
-// Re-export tool types from @cogni/ai-tools package
-export type {
-  BoundTool,
-  ToolContract,
-  ToolErrorCode,
-  ToolImplementation,
-  ToolResult,
-} from "@cogni/ai-tools";
 // Re-export shared AI event types from types layer
 export type {
   AiEvent,
@@ -33,6 +25,14 @@ export type {
   ToolCallStartEvent,
   UsageReportEvent,
 } from "@cogni/node-core";
+// Re-export tool types from @cogni/operator-ai-tools package
+export type {
+  BoundTool,
+  ToolContract,
+  ToolErrorCode,
+  ToolImplementation,
+  ToolResult,
+} from "@cogni/operator-ai-tools";
 
 // Import shared execution error code from ports layer
 import type { AiExecutionErrorCode } from "@/ports";

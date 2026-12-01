@@ -11,12 +11,12 @@
  * @internal
  */
 import type { AiEvent, ToolSourcePort } from "@cogni/ai-core";
+import type { AuthorizationPort } from "@cogni/authorization-core";
 import {
   type CatalogBoundTool,
   EDO_DECIDE_NAME,
   WORK_ITEM_READ_NAME,
-} from "@cogni/ai-tools";
-import type { AuthorizationPort } from "@cogni/authorization-core";
+} from "@cogni/operator-ai-tools";
 import { LANGGRAPH_CATALOG } from "@cogni/operator-graphs";
 import {
   CORE_TOOL_BUNDLE as RELEASED_TOOLS,
@@ -36,6 +36,7 @@ import {
   type CreateGraphOptions,
   createLangGraphInProcProvider,
   type RemoteSourceDeps,
+  requiresInProcess,
 } from "@cogni-dao/langgraph-graphs/inproc";
 import { trace } from "@opentelemetry/api";
 import type {
@@ -148,6 +149,17 @@ export class LangGraphInProcProvider implements GraphExecutorPort {
       const { requires: _hostAction, ...contract } = tool.contract;
       return { contract, implementation: tool.implementation };
     });
+  }
+
+  /** The predicate reads name, effect and requires; retain both host and shared policy. */
+  requiresInProcess(entry: OwnedEntry): boolean {
+    return (
+      requiresInProcess(entry, this.policyBundle) ||
+      requiresInProcess(
+        entry,
+        this.nodeBundle as unknown as readonly SharedBoundTool[]
+      )
+    );
   }
 
   runGraph(req: GraphRunRequest, ctx?: ExecutionContext): GraphRunResult {

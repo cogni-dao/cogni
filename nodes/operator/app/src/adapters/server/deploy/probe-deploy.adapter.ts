@@ -37,7 +37,7 @@ import type {
   NodeDeployState,
   NodeHealthState,
   ReplicaCounts,
-} from "@cogni/ai-tools";
+} from "@cogni/operator-ai-tools";
 
 import type { NodeProber, ServingResult } from "@/ports";
 import {

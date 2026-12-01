@@ -23,7 +23,7 @@
  * @public
  */
 
-import type { CiStatusResult } from "@cogni/ai-tools";
+import type { CiStatusResult } from "@cogni/operator-ai-tools";
 
 /** A merge refusal: the HTTP status to return, a stable code, and a human message. */
 export interface MergeGateRejection {

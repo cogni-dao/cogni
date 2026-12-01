@@ -23,7 +23,7 @@
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
-import type { ProvisionSpec } from "@cogni/ai-tools";
+import type { ProvisionSpec } from "@cogni/operator-ai-tools";
 
 import {
   type PayerCreateRequest,

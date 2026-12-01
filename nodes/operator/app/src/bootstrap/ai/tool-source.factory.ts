@@ -18,7 +18,10 @@
  */
 
 import { createStaticToolSource, type StaticToolSource } from "@cogni/ai-core";
-import { type CatalogBoundTool, contractToRuntime } from "@cogni/ai-tools";
+import {
+  type CatalogBoundTool,
+  contractToRuntime,
+} from "@cogni/operator-ai-tools";
 
 import type { ToolBindings } from "./tool-bindings";
 

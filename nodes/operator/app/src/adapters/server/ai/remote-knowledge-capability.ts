@@ -24,7 +24,7 @@ import type {
   GoverningIndexEntry,
   KnowledgeCapability,
   KnowledgeEntry,
-} from "@cogni/ai-tools";
+} from "@cogni/operator-ai-tools";
 import {
   isRemoteKnowledgeFailure,
   type RemoteIndexRow,

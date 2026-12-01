@@ -83,7 +83,7 @@ describe("installed domain artifacts", () => {
       realpathSync(require.resolve("@cogni/shared-knowledge-store/contracts"))
     ).toBe(canonical);
     for (const consumer of [
-      "@cogni/ai-tools",
+      "@cogni/operator-ai-tools",
       "@cogni/operator-knowledge-store",
       "@cogni/node-contracts",
     ]) {
@@ -110,7 +110,7 @@ describe("installed domain artifacts", () => {
     const contracts = await import("@cogni/node-contracts");
     expect(contracts.KnowledgeRowSchema).toBe(shared.KnowledgeRowSchema);
     const tools = await import("@cogni/shared-ai-tools");
-    const localTools = await import("@cogni/ai-tools");
+    const localTools = await import("@cogni/operator-ai-tools");
     const work = await import("@cogni/work-items");
     for (const field of Object.keys(work.WorkItemDtoSchema.shape)) {
       expect(

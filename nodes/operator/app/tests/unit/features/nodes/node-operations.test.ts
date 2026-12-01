@@ -3,7 +3,7 @@
 
 /** Pure status and exact compute-format coverage for the node operations home. */
 
-import type { NodeDeployState } from "@cogni/ai-tools";
+import type { NodeDeployState } from "@cogni/operator-ai-tools";
 import { describe, expect, it } from "vitest";
 
 import {

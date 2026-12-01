@@ -20,17 +20,17 @@
  * @internal
  */
 
-import {
-  contractToRuntime,
-  createWorkItemReadImplementation,
-  WorkItemQueryOutputSchema,
-  workItemReadContract,
-} from "@cogni/ai-tools";
 import { createEdoCapability } from "@cogni/knowledge-store";
 import {
   FakeEdoResolverAdapter,
   FakeKnowledgeStoreAdapter,
 } from "@cogni/knowledge-store/adapters/fake";
+import {
+  contractToRuntime,
+  createWorkItemReadImplementation,
+  WorkItemQueryOutputSchema,
+  workItemReadContract,
+} from "@cogni/operator-ai-tools";
 import { LANGGRAPH_CATALOG } from "@cogni/operator-graphs";
 import {
   createEdoDecideImplementation,

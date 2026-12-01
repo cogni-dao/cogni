@@ -26,7 +26,7 @@
  * @public
  */
 
-import type { EdoCapability } from "@cogni/ai-tools";
+import type { EdoCapability } from "@cogni/operator-ai-tools";
 import {
   DEFAULT_LOOP_BUDGET,
   encodeGoalTags,

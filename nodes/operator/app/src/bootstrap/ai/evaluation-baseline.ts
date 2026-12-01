@@ -14,7 +14,10 @@
  * @internal
  */
 
-import { type CatalogBoundTool, CORE_TOOL_BUNDLE } from "@cogni/ai-tools";
+import {
+  type CatalogBoundTool,
+  CORE_TOOL_BUNDLE,
+} from "@cogni/operator-ai-tools";
 import { CORE_TOOL_BUNDLE as SHARED_TOOL_BUNDLE } from "@cogni/shared-ai-tools";
 
 const baselineIds = new Set([

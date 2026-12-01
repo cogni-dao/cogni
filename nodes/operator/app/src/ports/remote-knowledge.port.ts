@@ -18,7 +18,7 @@
  * @public
  */
 
-import type { KnowledgeEntry } from "@cogni/ai-tools";
+import type { KnowledgeEntry } from "@cogni/operator-ai-tools";
 
 /** One listed node: the alias the tools name, the node id the assertion's `aud` carries, the https origin. */
 export interface RemoteKnowledgeTarget {

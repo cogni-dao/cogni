@@ -22,7 +22,7 @@ import {
   AiExecutionError,
   type AiExecutionErrorCode,
 } from "@cogni/ai-core";
-import type { KnowledgeCapability } from "@cogni/ai-tools";
+import type { KnowledgeCapability } from "@cogni/operator-ai-tools";
 import { ed25519Thumbprint } from "@cogni-dao/agent-grants/service-auth";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 

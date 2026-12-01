@@ -15,12 +15,12 @@
  *     Exactly one service owns global ingress; stateful/shared infrastructure remains outside
  *     the v0 workload boundary.
  * Side-effects: none (pure)
- * Links: ProvisionSpec (@cogni/ai-tools), https://akash.network/docs (SDL reference),
+ * Links: ProvisionSpec (@cogni/operator-ai-tools), https://akash.network/docs (SDL reference),
  *   infra/akash/README.md (catalog-driven renderer is the vNext home; task.5044)
  * @internal
  */
 
-import type { ProvisionSpec } from "@cogni/ai-tools";
+import type { ProvisionSpec } from "@cogni/operator-ai-tools";
 import { stringify } from "yaml";
 
 export interface AkashSdlOptions {

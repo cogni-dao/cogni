@@ -17,8 +17,8 @@ import type {
   ToolSourcePort,
 } from "@cogni/ai-core";
 import { AiExecutionError } from "@cogni/ai-core";
-import { toBoundToolRuntime } from "@cogni/ai-tools";
 import { FakeAuthorizationAdapter } from "@cogni/authorization-core";
+import { toBoundToolRuntime } from "@cogni/operator-ai-tools";
 import { LANGGRAPH_CATALOG } from "@cogni/operator-graphs";
 import type { AgentGrantsStore, GuardDeps } from "@cogni-dao/agent-grants";
 import { describe, expect, it, vi } from "vitest";
@@ -271,6 +271,7 @@ function fixture(
   }
   return {
     run,
+    provider,
     completion,
     effects,
     authorization,
@@ -311,6 +312,32 @@ function expectReceipt(
 }
 
 describe("Operator host over released inproc provider", () => {
+  it("keeps principal and unknown-tool graphs in process", () => {
+    const { provider } = fixture({ replies: [] });
+    const brain = LANGGRAPH_CATALOG.brain;
+    if (!brain) throw new Error("missing brain");
+    const { principal: _principal, ...entry } = brain;
+    expect(
+      provider.requiresInProcess({
+        ...entry,
+        toolIds: [],
+      })
+    ).toBe(false);
+    expect(
+      provider.requiresInProcess({
+        ...entry,
+        principal: "node-ai",
+        toolIds: [],
+      })
+    ).toBe(true);
+    expect(
+      provider.requiresInProcess({
+        ...entry,
+        toolIds: ["unknown-tool"],
+      })
+    ).toBe(true);
+  });
+
   it("uses the selected reviewed-node sources and retains both review caps", async () => {
     const loader = vi.fn(async () => source);
     const f = fixture({

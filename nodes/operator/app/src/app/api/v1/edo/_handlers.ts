@@ -27,12 +27,12 @@
  * @internal
  */
 
+import type { SessionUser } from "@cogni/node-shared";
 import {
   EdoDecideInputSchema,
   EdoHypothesizeInputSchema,
   EdoRecordOutcomeInputSchema,
-} from "@cogni/ai-tools";
-import type { SessionUser } from "@cogni/node-shared";
+} from "@cogni/operator-ai-tools";
 import {
   CitationTargetNotFoundError,
   CitationTypeMismatchError,

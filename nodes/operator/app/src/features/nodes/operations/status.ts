@@ -3,7 +3,7 @@
 
 /** Pure, conservative rollup from observed deployment evidence to a user-facing node status. */
 
-import type { NodeDeployState } from "@cogni/ai-tools";
+import type { NodeDeployState } from "@cogni/operator-ai-tools";
 import type { NodeStatus } from "@/shared/db/nodes";
 
 export type NodeOperationsStatus =

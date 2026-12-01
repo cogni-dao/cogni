@@ -30,7 +30,7 @@
  * @internal
  */
 
-import type { ComputeBalance } from "@cogni/ai-tools";
+import type { ComputeBalance } from "@cogni/operator-ai-tools";
 
 import type { AkashTxLogger } from "./akash-tx-actuator";
 

@@ -18,12 +18,12 @@
  * @internal
  */
 
-import type { NodeCodeCapability } from "@cogni/ai-tools";
 import {
   type AuthorizationPort,
   type AuthzDecision,
   authzNodeResource,
 } from "@cogni/authorization-core";
+import type { NodeCodeCapability } from "@cogni/operator-ai-tools";
 import {
   GitHubVcsAdapter,
   getExecutionScope,

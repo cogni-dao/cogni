@@ -32,7 +32,7 @@
  * @public
  */
 
-import type { ProvisionState } from "@cogni/ai-tools";
+import type { ProvisionState } from "@cogni/operator-ai-tools";
 
 import type { AkashTxAllocationRecord } from "@/ports";
 

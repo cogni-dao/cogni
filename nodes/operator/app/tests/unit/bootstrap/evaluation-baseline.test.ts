@@ -16,7 +16,7 @@ import {
   CORE_TOOL_BUNDLE,
   TOOL_CATALOG,
   VCS_TOOL_BUNDLE,
-} from "@cogni/ai-tools";
+} from "@cogni/operator-ai-tools";
 import {
   createEdoDecideImplementation,
   createWorkItemUpdateImplementation,

@@ -14,7 +14,7 @@
  *   - Session required; `balances` returned verbatim from ComputeResourcePort; `akashSpend`
  *     is null (never fabricated) until AKASH_ACTUATOR_ACCOUNT_ID is pinned on the runtime.
  * Side-effects: IO (Cherry HTTPS read; Postgres cost-ledger read).
- * Links: ComputeResourcePort (@cogni/ai-tools), DrizzleComputeCostStore (adapters/server/compute),
+ * Links: ComputeResourcePort (@cogni/operator-ai-tools), DrizzleComputeCostStore (adapters/server/compute),
  *   task.5138, story.5039.
  * @public
  */

@@ -21,7 +21,6 @@
  */
 
 import type { SourceSystem, ToolSourcePort } from "@cogni/ai-core";
-import { VCS_TOOL_BUNDLE } from "@cogni/ai-tools";
 import type {
   ExecutionContext,
   GraphFinal,
@@ -44,6 +43,7 @@ import {
   parseMcpConfigFromEnv,
 } from "@cogni/langgraph-graphs";
 import { COGNI_SYSTEM_PRINCIPAL_USER_ID } from "@cogni/node-shared";
+import { VCS_TOOL_BUNDLE } from "@cogni/operator-ai-tools";
 import { LANGGRAPH_CATALOG } from "@cogni/operator-graphs";
 import { GRAPH_RUN_KINDS } from "@cogni/scheduler-core";
 import {
@@ -90,7 +90,7 @@ import {
  * Per UNIFIED_GRAPH_EXECUTOR: all graph execution flows through GraphExecutorPort.
  * Per ROUTING_BY_NAMESPACE_ONLY: NamespaceGraphRouter routes by graphId namespace via Map.
  * Per CATALOG_SINGLE_SOURCE_OF_TRUTH: Provider imports catalog from @cogni/langgraph-graphs.
- * Per MUTUAL_EXCLUSION: Register exactly one langgraph provider (InProc XOR Dev) based on env.
+ * Graphs that require host policy always use the in-process provider.
  *
  * Architecture boundary: Facade calls this factory (app → bootstrap),
  * factory creates router (bootstrap → adapters). Facade never imports adapters.
@@ -108,18 +108,22 @@ export function createGraphExecutor(
 ): GraphExecutorPort {
   const deps = resolveAiAdapterDeps(userId);
 
-  // Per MUTUAL_EXCLUSION: choose provider based on LANGGRAPH_DEV_URL env
-  const devUrl = serverEnv().LANGGRAPH_DEV_URL;
-  const langGraphProvider = devUrl
-    ? createDevProvider(devUrl)
-    : createInProcProvider(deps, completionStreamFn);
-
-  // Build namespace → provider map
+  const inproc = createInProcProvider(deps, completionStreamFn);
   const env = serverEnv();
-  // Both LangGraphInProcProvider and LangGraphDevProvider expose providerId
-  const providerId = (langGraphProvider as LangGraphInProcProvider).providerId;
+  const dev = env.LANGGRAPH_DEV_URL
+    ? createDevProvider(env.LANGGRAPH_DEV_URL)
+    : undefined;
+  const langGraphProvider: GraphExecutorPort = {
+    runGraph(req, ctx) {
+      const name = req.graphId.slice(`${inproc.providerId}:`.length);
+      const entry = LANGGRAPH_CATALOG[name];
+      const selected =
+        dev && entry && !inproc.requiresInProcess(entry) ? dev : inproc;
+      return selected.runGraph(req, ctx);
+    },
+  };
   const providers = new Map<string, GraphExecutorPort>([
-    [providerId, langGraphProvider],
+    [inproc.providerId, langGraphProvider],
     ["sandbox", new LazySandboxGraphProvider(env.LITELLM_MASTER_KEY)],
   ]);
 
@@ -613,7 +617,7 @@ export async function closeMcpConnections(): Promise<void> {
 function createInProcProvider(
   deps: AiAdapterDeps,
   completionStreamFn: CompletionStreamFn
-): GraphExecutorPort {
+): LangGraphInProcProvider {
   const container = getContainer();
   const inprocAdapter = new InProcCompletionUnitAdapter(
     deps,

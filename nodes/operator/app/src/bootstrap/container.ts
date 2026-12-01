@@ -15,17 +15,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
 import type { ToolSourcePort } from "@cogni/ai-core";
-import type {
-  ComputeResourcePort,
-  DeployCapability,
-  EdoCapability,
-  KnowledgeCapability,
-  MetricsCapability,
-  RepoCapability,
-  VcsCapability,
-  WebSearchCapability,
-} from "@cogni/ai-tools";
-import { VCS_TOOL_BUNDLE } from "@cogni/ai-tools";
 import type { AttributionStore } from "@cogni/attribution-ledger";
 import {
   createDefaultRegistries,
@@ -64,6 +53,17 @@ import {
   type NodeStreamPort,
   RedisNodeStreamAdapter,
 } from "@cogni/node-streams";
+import type {
+  ComputeResourcePort,
+  DeployCapability,
+  EdoCapability,
+  KnowledgeCapability,
+  MetricsCapability,
+  RepoCapability,
+  VcsCapability,
+  WebSearchCapability,
+} from "@cogni/operator-ai-tools";
+import { VCS_TOOL_BUNDLE } from "@cogni/operator-ai-tools";
 import {
   type ContributionService,
   createContributionService,

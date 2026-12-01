@@ -13,14 +13,14 @@
  * @internal
  */
 
+import type { UserId } from "@cogni/ids";
+import { toUserId } from "@cogni/ids";
 import type {
   ScheduleCapability,
   ScheduleCreateParams,
   ScheduleInfo,
   ScheduleUpdateParams,
-} from "@cogni/ai-tools";
-import type { UserId } from "@cogni/ids";
-import { toUserId } from "@cogni/ids";
+} from "@cogni/operator-ai-tools";
 import type { ScheduleUserPort } from "@cogni/scheduler-core";
 
 import { getExecutionScope } from "@/adapters/server";

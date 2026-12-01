@@ -17,7 +17,7 @@ import {
   createRepoOpenImplementation,
   createRepoSearchImplementation,
   REPO_CITATION_REGEX,
-} from "@cogni/ai-tools";
+} from "@cogni/operator-ai-tools";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { GitLsFilesAdapter, RipgrepAdapter } from "@/adapters/server";
 

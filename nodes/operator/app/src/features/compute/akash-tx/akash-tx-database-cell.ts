@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0
 // SPDX-FileCopyrightText: 2026 Cogni-DAO
 
+import { COGNI_SYSTEM_BILLING_ACCOUNT_ID } from "@cogni/node-shared";
 /**
  * Purpose: Render a fixed persistent PostgreSQL cell from the actuator's private kit.
  * Scope: Pure reference-to-spec factory; no provider calls, secret reads, or allocations.
@@ -8,8 +9,7 @@
  * Side-effects: none
  * Links: scripts/ops/database-cell-bootstrap.sh, database-cell-binding.data.ts
  */
-import type { ProvisionSpec } from "@cogni/ai-tools";
-import { COGNI_SYSTEM_BILLING_ACCOUNT_ID } from "@cogni/node-shared";
+import type { ProvisionSpec } from "@cogni/operator-ai-tools";
 import { AkashTxError } from "@/ports";
 import type { DatabaseCellBootstrapKit } from "@/shared/secrets/database-cell-binding.data";
 

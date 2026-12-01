@@ -11,8 +11,8 @@
  * @internal
  */
 import { readFileSync } from "node:fs";
-import { CORE_TOOL_BUNDLE } from "@cogni/ai-tools";
 import { COGNI_SYSTEM_PRINCIPAL_USER_ID } from "@cogni/node-shared";
+import { CORE_TOOL_BUNDLE } from "@cogni/operator-ai-tools";
 import { LANGGRAPH_CATALOG } from "@cogni/operator-graphs";
 import { GRAPH_RUN_KINDS, type GraphRun } from "@cogni/scheduler-core";
 import { runAttribution } from "@cogni/work-items";

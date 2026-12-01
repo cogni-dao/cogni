@@ -10,7 +10,7 @@
  * Links: https://cognidao.org/work/items/task.5367
  * @internal
  */
-import type { KnowledgeContributionReadCapability } from "@cogni/ai-tools";
+import type { KnowledgeContributionReadCapability } from "@cogni/operator-ai-tools";
 import type { ContributionService } from "@cogni/operator-knowledge-store";
 import { getExecutionScope } from "@/adapters/server";
 

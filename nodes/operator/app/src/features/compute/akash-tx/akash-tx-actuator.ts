@@ -78,7 +78,7 @@
 import { X509Certificate } from "node:crypto";
 import { rootCertificates } from "node:tls";
 
-import type { ProvisionOutput, ProvisionSpec } from "@cogni/ai-tools";
+import type { ProvisionOutput, ProvisionSpec } from "@cogni/operator-ai-tools";
 
 import {
   type AkashAllocationProbe,
