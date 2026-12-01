@@ -241,7 +241,9 @@ export class LangGraphInProcProvider implements GraphExecutorPort {
               )
             ),
           toolIds: forSubject(entry.toolIds),
-          ...(entry.program ? { requiredToolIds: [EDO_DECIDE_NAME] } : {}),
+          ...(id === "cogni" || id === "work-prioritizer"
+            ? { requiredToolIds: [EDO_DECIDE_NAME] }
+            : {}),
           ...(otherSubject || (this.nodeId && this.nodeOrigin)
             ? { sourceContextRequired: true }
             : {}),
