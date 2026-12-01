@@ -18,8 +18,10 @@
  *   - ONE_WRITER_PER_NODE_LANE (CD4): the request travels through `recordNodeRelease`, the one release writer; this
  *     route writes no row itself.
  *   - NEVER_ACCEPT_A_FIELD_THAT_DOES_NOTHING (CD1): the node's repo-spec at the serving sha must declare
- *     `state.database.reset: supported` (409 `reset_unsupported`, decided by the release writer). The operator node
- *     is `reset_unsupported` until its request row and schedule step ship (design cohort 0b).
+ *     `state.database.reset: supported` (409 `reset_unsupported`, decided by the release writer).
+ *   - OPERATOR_REQUEST_ROW (cohort 0b): the operator is not on the deploy verb. For it the body must carry
+ *     `sourceSha` (the refused build), and the verb writes one `candidate_reset_requests` row; the build's own
+ *     `migrate` init reads it on its next retry. `sourceSha` for any other node is a 400 (CD1).
  *   - SHARED_DATABASE_GUARD: the node's candidate database is shared with its open test envs (story.5159). While
  *     any is held, 409 `reset_blocked_test_envs` lists them; the caller closes them first.
  *   - ONE_RESET_PER_10_MIN: when the lane's current release is a reset under 10 minutes old, 429
@@ -34,6 +36,7 @@
  */
 
 import { NextResponse } from "next/server";
+import { requestOperatorCandidateReset } from "@/app/_facades/deploy/operator-candidate-reset.server";
 import { recordNodeRelease } from "@/app/_facades/deploy/record-node-release.server";
 import { getSessionUser } from "@/app/_lib/auth/session";
 import { createNodeDeployStore } from "@/bootstrap/capabilities/node-deploy-store";
@@ -45,6 +48,7 @@ import {
 } from "@/contracts/deploy.databases.reset.v1.contract";
 import { testEnvSlots } from "@/features/node-deploy/test-env";
 import { getNodeId } from "@/shared/config";
+import { serverEnv } from "@/shared/env";
 import { EVENT_NAMES, logEvent } from "@/shared/observability";
 
 import { gate } from "../../workloads/_lib/gate";
@@ -75,7 +79,7 @@ export const POST = wrapRouteHandlerWithLogging(
       const parsed = DeployDatabaseResetInputSchema.safeParse(body);
       if (!parsed.success)
         return NextResponse.json({ error: "Invalid request" }, { status: 400 });
-      const { nodeId, env } = parsed.data;
+      const { nodeId, env, sourceSha } = parsed.data;
       // CANDIDATE_A_ONLY: refused before any authz read, node lookup or write.
       if (env !== DATABASE_RESET_ENV)
         return NextResponse.json(
@@ -92,15 +96,80 @@ export const POST = wrapRouteHandlerWithLogging(
       const node = g.node;
       const wrongEnv = envNotServed(DATABASE_RESET_ENV, node.id, g.catalogRow);
       if (wrongEnv) return wrongEnv;
-      // The operator's own flights are not on the deploy verb; its reset request row is design cohort 0b.
-      if (node.id === getNodeId())
+      // OPERATOR_REQUEST_ROW: the operator's flights are not on the deploy verb; one row asks its own migrator.
+      if (node.id === getNodeId()) {
+        if (!sourceSha)
+          return NextResponse.json(
+            {
+              error: "Invalid request",
+              message:
+                "the operator reset needs sourceSha: the 40-hex build that was refused",
+            },
+            { status: 400 }
+          );
+        // The reset targets the REFUSED build. A request for the serving build would sit armed and wipe the
+        // database on that pod's next restart, so it is refused.
+        if (sourceSha === serverEnv().APP_BUILD_SHA?.trim())
+          return NextResponse.json(
+            {
+              error: "reset_target_serving",
+              message:
+                "sourceSha is the build already serving; name the refused build you are flighting",
+            },
+            { status: 409 }
+          );
+        const result = await requestOperatorCandidateReset({
+          actor: `user:${sessionUser.id}`,
+          targetSha: sourceSha,
+        });
+        if (!result.ok)
+          return result.error === "reset_rate_limited"
+            ? NextResponse.json(
+                {
+                  error: result.error,
+                  retryAfterSeconds: result.retryAfterSeconds,
+                },
+                { status: 429 }
+              )
+            : NextResponse.json(
+                {
+                  error: result.error,
+                  message:
+                    "the serving operator build predates the reset request table",
+                },
+                { status: 409 }
+              );
+        ctx.log.info(
+          {
+            event: EVENT_NAMES.DEPLOY_DATABASE_RESET_REQUESTED,
+            reqId: ctx.reqId,
+            routeId: ctx.routeId,
+            nodeId: node.id,
+            env: DATABASE_RESET_ENV,
+            actor: `user:${sessionUser.id}`,
+            targetSha: sourceSha,
+            requestId: result.requestId,
+          },
+          EVENT_NAMES.DEPLOY_DATABASE_RESET_REQUESTED
+        );
         return NextResponse.json(
           {
-            error: "reset_unsupported",
-            message:
-              "the operator candidate database has no reset control yet (story.5036 cohort 0b); a divergent flight refuses while the previous build keeps serving",
+            requestId: result.requestId,
+            nodeId: node.id,
+            env: DATABASE_RESET_ENV,
+            sourceSha,
           },
-          { status: 409 }
+          { status: 200 }
+        );
+      }
+      // CD1: only the operator takes a sourceSha; a deploy-verb node resets its desired build.
+      if (sourceSha)
+        return NextResponse.json(
+          {
+            error: "Invalid request",
+            message: "sourceSha is for the operator node only",
+          },
+          { status: 400 }
         );
       // ONE_WRITER_PER_NODE_LANE (CD4): only a lane the catalog hands to this verb is recorded.
       const notOnVerb = nodeNotOnDeployVerb(

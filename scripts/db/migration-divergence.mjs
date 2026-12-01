@@ -7,7 +7,8 @@
  * Scope: Pure functions only; does not do IO, hold a database client or read process.env. `scripts/db/migrate.mjs` owns every effect and sibling-imports this file.
  * Invariants:
  *   - PREFIX_NEVER_RESETS: a ledger that is a prefix of the journal (including an empty one) is never divergent.
- *   - RESET_IS_CANDIDATE_A_ONLY: `reset` is honored only when the deploy environment is `candidate-a`; any unknown mode or env resolves to `refuse`.
+ *   - EXPLICIT_ONLY (design v12): the modes are `refuse` and `report`; any other value, including the retired `reset`, resolves to `refuse`. A reset happens only through a request (`planRequestedReset`).
+ *   - REQUEST_IS_BOUND: a request resets only on candidate-a, only for the build whose SHA it names, and only within REQUEST_MAX_AGE_MS.
  *   - NO_DROP_OWNED: the wipe is one DROP per object owned by the app role. Grants and default privileges live on schema `public`, which is kept.
  *   - ONE_KNOWN_FOREIGN_OBJECT: only `public.database_recovery_probe()` (provisioned, owned by the PG user) is skipped; any other foreign owner refuses.
  * Side-effects: none
@@ -15,12 +16,20 @@
  * @internal
  */
 
-export const DIVERGENCE_MODES = ["refuse", "report", "reset"];
+export const DIVERGENCE_MODES = ["refuse", "report"];
 export const RESET_ENVIRONMENT = "candidate-a";
 export const ABANDON_ALLOCATIONS_BINDING = "test-fleet";
 export const OPEN_ALLOCATION_STATES = ["preparing", "allocated"];
 export const WIPE_LOCK_TIMEOUT = "30s";
 export const WIPE_MAX_TRIES = 3;
+/** A reset request older than this is ignored (design v12 "Operator reset request"). */
+export const REQUEST_MAX_AGE_MS = 60 * 60 * 1000;
+export const RESET_WIPE = {
+  keepSchema: "public",
+  dropSchemas: ["drizzle"],
+  lockTimeout: WIPE_LOCK_TIMEOUT,
+  maxTries: WIPE_MAX_TRIES,
+};
 /** The single provisioned object a reset leaves alone (provision.sh owns it as the PG user). */
 export const PRESERVED_FOREIGN_FUNCTION = "database_recovery_probe";
 
@@ -28,13 +37,29 @@ function refuse(code) {
   return Object.assign(new Error(code), { code });
 }
 
-/** Unknown mode, or `reset` outside candidate-a, fails closed to `refuse`. */
-export function resolveDivergenceMode(raw, deployEnvironment) {
+/** `report` is the only non-default mode; anything else, including the retired `reset`, fails closed to `refuse`. */
+export function resolveDivergenceMode(raw) {
   const mode = typeof raw === "string" ? raw.trim() : "";
-  if (mode === "report") return "report";
-  if (mode === "reset" && deployEnvironment === RESET_ENVIRONMENT)
-    return "reset";
-  return "refuse";
+  return mode === "report" ? "report" : "refuse";
+}
+
+/**
+ * The explicit reset decision: the newest `candidate_reset_requests` row resets only on candidate-a, only for the
+ * build it names (`target_sha` equals this image's `APP_BUILD_SHA`), and only while it is young. Returns the
+ * request id to reset under, or null.
+ */
+export function planRequestedReset({
+  row,
+  buildSha,
+  deployEnvironment,
+  nowMs,
+}) {
+  if (deployEnvironment !== RESET_ENVIRONMENT || !row) return null;
+  const sha = typeof buildSha === "string" ? buildSha.trim() : "";
+  if (!/^[0-9a-f]{40}$/.test(sha) || String(row.targetSha) !== sha) return null;
+  const at = new Date(row.requestedAt).getTime();
+  if (!Number.isFinite(at) || nowMs - at > REQUEST_MAX_AGE_MS) return null;
+  return { requestId: String(row.id) };
 }
 
 /**
@@ -64,23 +89,12 @@ export function firstDivergentIndex(ledger, journal, accepted = new Map()) {
 /**
  * The decision. `index` is `firstDivergentIndex`'s result.
  * prefix -> none; divergent + refuse -> throws migration_history_unknown;
- * divergent + report -> report; divergent + reset -> the wipe plan.
+ * divergent + report -> report. A reset never comes from here (EXPLICIT_ONLY).
  */
 export function planDivergence({ mode, index }) {
   if (index === null) return { action: "none" };
   if (mode === "report")
     return { action: "report", firstDivergentIndex: index };
-  if (mode === "reset")
-    return {
-      action: "reset",
-      firstDivergentIndex: index,
-      wipe: {
-        keepSchema: "public",
-        dropSchemas: ["drizzle"],
-        lockTimeout: WIPE_LOCK_TIMEOUT,
-        maxTries: WIPE_MAX_TRIES,
-      },
-    };
   throw refuse("migration_history_unknown");
 }
 

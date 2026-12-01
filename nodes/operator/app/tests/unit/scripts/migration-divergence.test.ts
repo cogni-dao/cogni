@@ -18,7 +18,10 @@ import {
   isRetryableWipeError,
   planAllocations,
   planDivergence,
+  planRequestedReset,
   planWipe,
+  REQUEST_MAX_AGE_MS,
+  RESET_WIPE,
   resolveDivergenceMode,
   withWipeRetries,
 } from "../../../../../../scripts/db/migration-divergence.mjs";
@@ -31,16 +34,58 @@ const journal = [
 const row = (hash: string, when: number) => ({ hash, when });
 
 describe("resolveDivergenceMode", () => {
-  it("honors reset only on candidate-a and treats anything unknown as refuse", () => {
-    expect(resolveDivergenceMode("reset", "candidate-a")).toBe("reset");
-    expect(resolveDivergenceMode("reset", "preview")).toBe("refuse");
-    expect(resolveDivergenceMode("reset", "production")).toBe("refuse");
-    expect(resolveDivergenceMode("reset", undefined)).toBe("refuse");
-    expect(resolveDivergenceMode("report", "production")).toBe("report");
-    expect(resolveDivergenceMode(undefined, "candidate-a")).toBe("refuse");
-    expect(resolveDivergenceMode("", "candidate-a")).toBe("refuse");
-    expect(resolveDivergenceMode("reset-always", "candidate-a")).toBe("refuse");
-    expect(resolveDivergenceMode("RESET", "candidate-a")).toBe("refuse");
+  it("is explicit-only: report or refuse; the retired reset and anything unknown are refuse", () => {
+    expect(resolveDivergenceMode("report")).toBe("report");
+    for (const raw of [
+      "reset",
+      "reset-always",
+      "RESET",
+      "",
+      undefined,
+      "bogus",
+    ])
+      expect(resolveDivergenceMode(raw)).toBe("refuse");
+  });
+});
+
+describe("planRequestedReset", () => {
+  const SHA = "a".repeat(40);
+  const now = Date.parse("2026-11-30T12:00:00Z");
+  const row = (over: Record<string, unknown> = {}) => ({
+    id: "11111111-1111-4111-8111-111111111111",
+    targetSha: SHA,
+    requestedAt: new Date(now - 60_000),
+    ...over,
+  });
+  const base = { buildSha: SHA, deployEnvironment: "candidate-a", nowMs: now };
+
+  it("resets for a young request that names this build, on candidate-a", () => {
+    expect(planRequestedReset({ ...base, row: row() })).toEqual({
+      requestId: "11111111-1111-4111-8111-111111111111",
+    });
+  });
+
+  it("ignores a request for another build (B's request is never used by C)", () => {
+    expect(
+      planRequestedReset({ ...base, row: row({ targetSha: "b".repeat(40) }) })
+    ).toBeNull();
+  });
+
+  it("ignores it outside candidate-a, without a request, with no build sha, or when it is too old", () => {
+    for (const env of ["preview", "production", undefined])
+      expect(
+        planRequestedReset({ ...base, deployEnvironment: env, row: row() })
+      ).toBeNull();
+    expect(planRequestedReset({ ...base, row: null })).toBeNull();
+    expect(
+      planRequestedReset({ ...base, buildSha: "", row: row() })
+    ).toBeNull();
+    expect(
+      planRequestedReset({
+        ...base,
+        row: row({ requestedAt: new Date(now - REQUEST_MAX_AGE_MS - 1) }),
+      })
+    ).toBeNull();
   });
 });
 
@@ -77,7 +122,7 @@ describe("firstDivergentIndex", () => {
 
 describe("planDivergence", () => {
   it("never resets a prefix ledger in any mode", () => {
-    for (const mode of ["refuse", "report", "reset"])
+    for (const mode of ["refuse", "report"])
       expect(planDivergence({ mode, index: null })).toEqual({ action: "none" });
   });
 
@@ -94,16 +139,15 @@ describe("planDivergence", () => {
     });
   });
 
-  it("plans the wipe in reset mode: keep public, drop drizzle, 30s lock timeout, 3 tries", () => {
-    expect(planDivergence({ mode: "reset", index: 4 })).toEqual({
-      action: "reset",
-      firstDivergentIndex: 4,
-      wipe: {
-        keepSchema: "public",
-        dropSchemas: ["drizzle"],
-        lockTimeout: "30s",
-        maxTries: 3,
-      },
+  it("never resets from divergence; the requested-reset wipe keeps public, drops drizzle, 30s lock timeout, 3 tries", () => {
+    expect(() => planDivergence({ mode: "reset", index: 4 })).toThrow(
+      "migration_history_unknown"
+    );
+    expect(RESET_WIPE).toEqual({
+      keepSchema: "public",
+      dropSchemas: ["drizzle"],
+      lockTimeout: "30s",
+      maxTries: 3,
     });
   });
 });

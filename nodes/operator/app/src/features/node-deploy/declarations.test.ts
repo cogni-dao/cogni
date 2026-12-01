@@ -924,6 +924,27 @@ describe("declaresDatabaseReset (story.5036 slice 2, the reset capability)", () 
   it("a value other than `supported` does not parse, so it is unsupported", () => {
     expect(declaresDatabaseReset(withState({ reset: "yes" }))).toBe(false);
   });
+
+  it("a node may state only `reset`, without declaring database placement", () => {
+    const resetOnly = stringify({
+      ...parse(ROOT_SPEC),
+      state: { database: { reset: "supported" } },
+    });
+    expect(declaresDatabaseReset(resetOnly)).toBe(true);
+  });
+
+  it("placement, when present, still needs all three environments", () => {
+    const partial = stringify({
+      ...parse(ROOT_SPEC),
+      state: {
+        database: {
+          environments: { "candidate-a": placement },
+          reset: "supported",
+        },
+      },
+    });
+    expect(declaresDatabaseReset(partial)).toBe(false);
+  });
 });
 
 describe("the stored release spec's reset request flag (story.5036 slice 2)", () => {
