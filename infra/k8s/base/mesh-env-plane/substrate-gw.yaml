@@ -115,6 +115,13 @@ spec:
             #   against controlplane.tailscale.com (ipn/ipnlocal/local.go#L6817-L6821,
             #   control/controlclient/direct.go#L410, #L519). substrate-gw.sh always passes --login-server.
             - { name: TS_PANIC_IF_HIT_MAIN_CONTROL, value: "true" }
+            # - Reap dead peers (story.5174, bug.5679): netstack keeps a forwarded flow until its TCP
+            #   keepalive fails, 7200 s idle + 9 x 75 s by default (wgengine/netstack/netstack.go#L125-L139,
+            #   #L1651-L1675). A closed Akash lease never sends a FIN, so its Postgres backend held a role
+            #   slot 131 min (Mimir numbackends, 2026-12-01). 45 s + 9 x 10 s drops a dead peer in about
+            #   2 min 15 s; a live peer answers the probe and keeps its flow.
+            - { name: TS_NETSTACK_KEEPALIVE_IDLE, value: "45s" }
+            - { name: TS_NETSTACK_KEEPALIVE_INTERVAL, value: "10s" }
             - { name: HOME, value: /tmp }
             # Not a Kubernetes-aware tailscale: no API discovery, no kube state store.
             - { name: KUBERNETES_SERVICE_HOST, value: "" }
