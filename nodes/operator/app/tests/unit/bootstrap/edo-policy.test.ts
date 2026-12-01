@@ -8,6 +8,14 @@ import {
   type KnowledgeStorePort,
 } from "@cogni/knowledge-store";
 import { DoltgresEdoResolverAdapter } from "@cogni/knowledge-store/adapters/doltgres";
+import {
+  createEdoDecideImplementation,
+  createEdoHypothesizeImplementation,
+  createEdoRecordOutcomeImplementation,
+  edoDecideContract,
+  edoHypothesizeContract,
+  edoRecordOutcomeContract,
+} from "@cogni/shared-ai-tools";
 import { createRunAttribution } from "@cogni/work-items";
 import { type AgentGrantsStore, guardTools } from "@cogni-dao/agent-grants";
 import type { Sql } from "postgres";
@@ -92,7 +100,7 @@ const hypothesis = {
   evaluateAt: new Date("2027-01-01"),
 };
 
-describe("operator EDO composition over released 0.27", () => {
+describe("operator EDO composition over the released tools", () => {
   it("sanitizes all three writes before released mapping; preserves source confidence, citations and host commit attribution", async () => {
     const f = fixture();
     const h = await f.tools.hypothesize({ ...hypothesis, confidencePct: 99 });
@@ -107,6 +115,7 @@ describe("operator EDO composition over released 0.27", () => {
       id: "outcome-parity",
       hypothesisId: h.id,
       edge: "validates",
+      confidencePct: 99,
     });
     for (const entry of [h, d, o.outcome]) {
       expect(entry).toMatchObject({
@@ -144,6 +153,67 @@ describe("operator EDO composition over released 0.27", () => {
         edge: "validates",
       })
     ).rejects.toThrow("different content");
+  });
+
+  it("pairs released EDO schemas and implementations with Operator policy and run attribution", async () => {
+    const f = fixture();
+    const deps = { edoCapability: f.tools };
+    const h = await createEdoHypothesizeImplementation(deps).execute(
+      edoHypothesizeContract.inputSchema.parse({
+        ...hypothesis,
+        evaluateAt: hypothesis.evaluateAt.toISOString(),
+        confidencePct: 99,
+        resolutionStrategy: "metric:operator-health",
+      })
+    );
+    expect(
+      edoHypothesizeContract.outputSchema.parse(h).entry.confidencePct
+    ).toBe(50);
+    expect(f.rows.get(h.entry.id)?.resolutionStrategy).toBe(
+      "metric:operator-health"
+    );
+    const d = await createEdoDecideImplementation(deps).execute(
+      edoDecideContract.inputSchema.parse({
+        ...text,
+        id: "released-decision",
+        derivesFromHypothesisId: h.entry.id,
+        confidencePct: 99,
+      })
+    );
+    expect(edoDecideContract.outputSchema.parse(d).entry.confidencePct).toBe(
+      50
+    );
+    const o = await createEdoRecordOutcomeImplementation(deps).execute(
+      edoRecordOutcomeContract.inputSchema.parse({
+        ...text,
+        id: "released-outcome",
+        hypothesisId: h.entry.id,
+        edge: "validates",
+        confidencePct: 99,
+      })
+    );
+    expect(
+      edoRecordOutcomeContract.outputSchema.parse(o).outcome.confidencePct
+    ).toBe(50);
+    for (const entry of f.rows.values()) expect(entry.title).toBe(clean);
+    for (const message of f.commits)
+      expect(message).toContain(
+        "by actor:node-ai\nRequested-by: requester\nRun: run-edo system_scheduled"
+      );
+  });
+
+  it.each([
+    "metric:",
+    "http://not-an-operator-strategy",
+    " ",
+    "a".repeat(201),
+  ])("retains Operator resolutionStrategy refusal before shared writes: %s", async (resolutionStrategy) => {
+    const f = fixture();
+    await expect(
+      f.tools.hypothesize({ ...hypothesis, resolutionStrategy })
+    ).rejects.toThrow();
+    expect(f.rows.size).toBe(0);
+    expect(f.commits).toEqual([]);
   });
 
   it("reads host attribution per call and refuses missing principals or forged commit lines before any write", async () => {

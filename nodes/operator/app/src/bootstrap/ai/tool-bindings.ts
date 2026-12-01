@@ -28,8 +28,6 @@ import type {
   WebSearchCapability,
 } from "@cogni/operator-ai-tools";
 import {
-  createEdoHypothesizeImplementation,
-  createEdoRecordOutcomeImplementation,
   createKnowledgeContributionReadImplementation,
   createKnowledgeIndexImplementation,
   createKnowledgeReadImplementation,
@@ -79,6 +77,8 @@ import {
 
 import {
   createEdoDecideImplementation,
+  createEdoHypothesizeImplementation,
+  createEdoRecordOutcomeImplementation,
   createGoalListImplementation,
   createKnowledgeSearchImplementation,
   createWorkItemQueryImplementation,

@@ -10,7 +10,11 @@
  * Links: hub inproc-provider-package-design, agent-run-authority, story.0085
  * @internal
  */
-import type { AiEvent, ToolSourcePort } from "@cogni/ai-core";
+import type {
+  AiEvent,
+  ToolAuthzRequirement,
+  ToolSourcePort,
+} from "@cogni/ai-core";
 import type { AuthorizationPort } from "@cogni/authorization-core";
 import {
   type CatalogBoundTool,
@@ -37,6 +41,7 @@ import {
   createLangGraphInProcProvider,
   type RemoteSourceDeps,
   requiresInProcess,
+  type SourceContext,
 } from "@cogni-dao/langgraph-graphs/inproc";
 import { trace } from "@opentelemetry/api";
 import type {
@@ -79,33 +84,74 @@ type OwnedEntry = (typeof LANGGRAPH_CATALOG)[string];
 type OwnedOptions = Parameters<OwnedEntry["graphFactory"]>[0];
 
 /** Project only the older Operator factory's supported program/source fields. No catalog substitution. */
-function operatorGraphOptions(options: CreateGraphOptions): OwnedOptions {
-  const { program, sourceContext } = options;
+function operatorGraphOptions(
+  options: CreateGraphOptions,
+  trustedSource: SourceContext | undefined,
+  requiresMission: boolean,
+  isPrReview: boolean
+): OwnedOptions {
+  const { program, sourceContext: source } = options;
   if (program !== undefined && program !== "cogni" && program !== "work-review")
     throw new Error("operator_program_invalid");
-  if (sourceContext && !sourceContext.origin)
-    throw new Error("operator_origin_unavailable");
+  let sourceContext: OwnedOptions["sourceContext"];
+  if (source) {
+    if (
+      !trustedSource ||
+      !source.nodeId.trim() ||
+      source.nodeId !== trustedSource.nodeId ||
+      !source.origin ||
+      source.origin !== trustedSource.origin
+    )
+      throw new Error("operator_source_invalid");
+    if (
+      source.architect &&
+      (source.architect.id !== trustedSource.architect?.id ||
+        source.architect.content !== trustedSource.architect.content ||
+        source.architect.sourceRef !== trustedSource.architect.sourceRef)
+    )
+      throw new Error("operator_architect_invalid");
+    sourceContext = {
+      nodeId: source.nodeId,
+      origin: source.origin,
+      ...(source.mission
+        ? {
+            mission: {
+              content: source.mission.content,
+              sourceRef: source.mission.sourceRef,
+              buildSha: source.mission.buildSha,
+            },
+          }
+        : {}),
+      ...(source.governingIndex
+        ? {
+            governingIndex: source.governingIndex.map((row) => ({
+              id: row.id,
+              domain: row.domain,
+              entryType: row.entryType,
+              useWhen: row.useWhen,
+            })),
+          }
+        : {}),
+      ...(source.architect
+        ? {
+            architect: {
+              id: source.architect.id,
+              content: source.architect.content,
+              sourceRef: source.architect.sourceRef,
+            },
+          }
+        : {}),
+    };
+  }
+  if (requiresMission && !sourceContext?.mission?.content.trim())
+    throw new Error("operator_mission_unavailable");
+  if (isPrReview && !sourceContext?.governingIndex?.length)
+    throw new Error("operator_index_unavailable");
   return {
     llm: options.llm,
     tools: options.tools,
     ...(program !== undefined ? { program } : {}),
-    ...(sourceContext?.origin
-      ? {
-          sourceContext: {
-            nodeId: sourceContext.nodeId,
-            origin: sourceContext.origin,
-            ...(sourceContext.mission
-              ? { mission: sourceContext.mission }
-              : {}),
-            ...(sourceContext.governingIndex
-              ? { governingIndex: sourceContext.governingIndex }
-              : {}),
-            ...(sourceContext.architect
-              ? { architect: sourceContext.architect }
-              : {}),
-          },
-        }
-      : {}),
+    ...(sourceContext !== undefined ? { sourceContext } : {}),
     ...(options.systemPrompt !== undefined
       ? { systemPrompt: options.systemPrompt }
       : {}),
@@ -118,6 +164,10 @@ function operatorGraphOptions(options: CreateGraphOptions): OwnedOptions {
 export class LangGraphInProcProvider implements GraphExecutorPort {
   readonly providerId = LANGGRAPH_PROVIDER_ID;
   private readonly log;
+  private readonly hostPolicyById: ReadonlyMap<
+    string,
+    ToolAuthzRequirement | undefined
+  >;
   private readonly policyBundle: readonly SharedBoundTool[];
 
   constructor(
@@ -141,6 +191,9 @@ export class LangGraphInProcProvider implements GraphExecutorPort {
       component: "LangGraphInProcProvider",
       ...(nodeId ? { nodeId } : {}),
     });
+    this.hostPolicyById = new Map(
+      nodeBundle.map((t) => [t.contract.name, t.contract.requires])
+    );
     const sharedById = new Map(RELEASED_TOOLS.map((t) => [t.contract.name, t]));
     this.policyBundle = nodeBundle.map((tool) => {
       const shared = sharedById.get(tool.contract.name);
@@ -173,12 +226,20 @@ export class LangGraphInProcProvider implements GraphExecutorPort {
       otherSubject ? ids.filter((id) => id !== WORK_ITEM_READ_NAME) : ids;
     const graphName = req.graphId.slice(`${this.providerId}:`.length);
     const owned = LANGGRAPH_CATALOG[graphName];
+    let trustedSource: SourceContext | undefined;
     const catalog: LangGraphCatalog = Object.fromEntries(
       Object.entries(LANGGRAPH_CATALOG).map(([id, entry]) => {
         const binding: CatalogEntry = {
           ...entry,
           graphFactory: (options) =>
-            entry.graphFactory(operatorGraphOptions(options)),
+            entry.graphFactory(
+              operatorGraphOptions(
+                options,
+                trustedSource,
+                !!entry.program || id === "pr-review",
+                id === "pr-review"
+              )
+            ),
           toolIds: forSubject(entry.toolIds),
           ...(entry.program ? { requiredToolIds: [EDO_DECIDE_NAME] } : {}),
           ...(otherSubject || (this.nodeId && this.nodeOrigin)
@@ -241,7 +302,8 @@ export class LangGraphInProcProvider implements GraphExecutorPort {
           accountId: scope.billing.billingAccountId,
           subjectUserId: scope.subjectUserId,
           abortSignal: scope.abortSignal,
-          runAs: (identity, fn) => runInScope({ ...scope, ...identity }, fn),
+          runAs: (identity, fn) =>
+            runInScope({ ...getExecutionScope(), ...identity }, fn),
         }),
       },
       ...(this.writerAuthority
@@ -258,9 +320,7 @@ export class LangGraphInProcProvider implements GraphExecutorPort {
           }
         : {}),
       authorizeTool: operatorToolAuthorization(
-        (id) =>
-          this.nodeBundle.find((t) => t.contract.name === id)?.contract
-            .requires ?? this.toolSource.getBoundTool(id)?.requires,
+        this.hostPolicyById,
         this.authorization,
         req.graphId,
         (record) => {
@@ -280,8 +340,8 @@ export class LangGraphInProcProvider implements GraphExecutorPort {
           else this.log.warn(fields, "tool authz decision");
         }
       ),
-      sourceContext: () =>
-        operatorSourceContext(
+      sourceContext: async () => {
+        const result = await operatorSourceContext(
           {
             nodeId: this.nodeId,
             nodeOrigin: this.nodeOrigin,
@@ -295,7 +355,10 @@ export class LangGraphInProcProvider implements GraphExecutorPort {
           req.runId,
           graphName,
           otherSubject
-        ),
+        );
+        if (!("kind" in result)) trustedSource = result;
+        return result;
+      },
     };
     return createLangGraphInProcProvider(deps).runGraph(
       {

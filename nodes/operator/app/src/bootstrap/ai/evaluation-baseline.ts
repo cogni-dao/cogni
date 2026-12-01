@@ -27,6 +27,8 @@ const baselineIds = new Set([
   "core__work_item_update",
   "core__knowledge_search",
   "core__edo_decide",
+  "core__edo_hypothesize",
+  "core__edo_record_outcome",
   "core__get_current_time",
 ]);
 const sharedById = new Map(
@@ -39,19 +41,27 @@ export const OPERATOR_CORE_TOOL_BUNDLE: readonly CatalogBoundTool[] =
     const shared = sharedById.get(local.contract.name);
     if (!shared)
       throw new Error(`Missing shared evaluation tool: ${local.contract.name}`);
-    if (local.contract.requires === undefined) {
+    if (
+      local.contract.requires === undefined &&
+      local.contract.name !== "core__edo_hypothesize" &&
+      local.contract.name !== "core__edo_record_outcome"
+    ) {
       throw new Error(
         `Missing operator policy for shared evaluation tool: ${local.contract.name}`
       );
     }
+    // Host policy coverage is the bundle entry itself, including an undeclared legacy policy.
+    // Shared scope declarations stay in the released bundle passed to the provider.
+    const { requires: _sharedRequirement, ...contract } = shared.contract;
+    const requires =
+      local.contract.name === "core__work_item_update"
+        ? "node.collaborate"
+        : local.contract.requires;
     return {
       ...shared,
       contract: {
-        ...shared.contract,
-        requires:
-          local.contract.name === "core__work_item_update"
-            ? "node.collaborate"
-            : local.contract.requires,
+        ...contract,
+        ...(requires !== undefined ? { requires } : {}),
       },
     };
   });

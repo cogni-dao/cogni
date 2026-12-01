@@ -21,6 +21,8 @@ import {
   createEdoDecideImplementation,
   createWorkItemUpdateImplementation,
   edoDecideContract,
+  edoHypothesizeContract,
+  edoRecordOutcomeContract,
   workItemUpdateContract,
 } from "@cogni/shared-ai-tools";
 import {
@@ -152,6 +154,26 @@ describe("operator released tool composition", () => {
     expect(() => createBoundToolSource([...bundle, update], bindings)).toThrow(
       "TOOL_BINDING_DUPLICATE"
     );
+  });
+
+  it("uses the released contracts for all three EDO writers while retaining explicit undeclared host policies", () => {
+    for (const contract of [
+      edoDecideContract,
+      edoHypothesizeContract,
+      edoRecordOutcomeContract,
+    ]) {
+      const tool = OPERATOR_CORE_TOOL_BUNDLE.find(
+        (t) => t.contract.name === contract.name
+      );
+      expect(tool?.contract.inputSchema).toBe(contract.inputSchema);
+      expect(tool?.contract.outputSchema).toBe(contract.outputSchema);
+    }
+    for (const contract of [edoHypothesizeContract, edoRecordOutcomeContract]) {
+      const tool = OPERATOR_CORE_TOOL_BUNDLE.find(
+        (t) => t.contract.name === contract.name
+      );
+      expect(tool?.contract.requires).toBeUndefined();
+    }
   });
 
   it("enforces the collaborator policy before an update reaches the host store", async () => {

@@ -11,13 +11,27 @@
  * @internal
  */
 import { readFileSync } from "node:fs";
+import type { ToolSourcePort } from "@cogni/ai-core";
 import { COGNI_SYSTEM_PRINCIPAL_USER_ID } from "@cogni/node-shared";
 import { CORE_TOOL_BUNDLE } from "@cogni/operator-ai-tools";
 import { LANGGRAPH_CATALOG } from "@cogni/operator-graphs";
 import { GRAPH_RUN_KINDS, type GraphRun } from "@cogni/scheduler-core";
+import {
+  edoDecideContract,
+  CORE_TOOL_BUNDLE as RELEASED_TOOLS,
+  toBoundToolRuntime,
+} from "@cogni/shared-ai-tools";
 import { runAttribution } from "@cogni/work-items";
+import {
+  type AgentGrantsStore,
+  resolveInternalPrincipal,
+} from "@cogni-dao/agent-grants";
+import { createLangGraphInProcProvider } from "@cogni-dao/langgraph-graphs/inproc";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { getExecutionScope } from "@/adapters/server/ai/execution-scope";
+import {
+  getExecutionScope,
+  runInScope,
+} from "@/adapters/server/ai/execution-scope";
 import { runGraphWithScope } from "@/bootstrap/graph-executor.factory";
 import type { GraphExecutorPort, GraphRunRequest, LlmService } from "@/ports";
 
@@ -34,12 +48,6 @@ vi.mock("@/bootstrap/container", () => ({
   resolveServiceDb: () => ({ $client: {} }),
 }));
 vi.mock("@/adapters/server", () => ({}));
-vi.mock("@cogni-dao/agent-grants", async (original) => ({
-  ...(await original<typeof import("@cogni-dao/agent-grants")>()),
-  createPostgresAgentGrantsStore: () => ({
-    findInternalPrincipal: host.principal,
-  }),
-}));
 
 const req: GraphRunRequest = {
   runId: "durable-run",
@@ -56,25 +64,95 @@ const ledger = (patch: Partial<GraphRun> = {}) => ({
 });
 function launch(requester?: string, graphId = req.graphId) {
   const mutate = vi.fn();
-  const execute = vi.fn(() => {
-    const scope = getExecutionScope();
-    // This is the released builder used by both migrated writer bindings.
-    mutate(runAttribution(scope, log));
-    return {
-      stream: (async function* () {
-        yield { type: "done" as const };
-      })(),
-      final: Promise.resolve({
-        ok: true as const,
-        runId: req.runId,
-        requestId: req.runId,
-      }),
-    };
+  const slug = LANGGRAPH_CATALOG[graphId.slice("langgraph:".length)]?.principal;
+  const released = RELEASED_TOOLS.find(
+    (t) => t.contract.name === edoDecideContract.name
+  );
+  if (!released) throw new Error("Released EDO contract required");
+  const runtime = {
+    ...toBoundToolRuntime(released),
+    validateInput: (input: unknown) => input,
+    validateOutput: (output: unknown) => output,
+    redact: (output: unknown) => output,
+    exec: async () => {
+      mutate(runAttribution(getExecutionScope(), log));
+      return {};
+    },
+  };
+  const tools: ToolSourcePort = {
+    getBoundTool: (id) => (id === edoDecideContract.name ? runtime : undefined),
+    hasToolId: (id) => id === edoDecideContract.name,
+    listToolSpecs: () => [runtime.spec],
+  };
+  // The released provider, not the launcher or this fixture, owns admission and guard.runAs.
+  const provider = createLangGraphInProcProvider({
+    catalog: {
+      [graphId.slice("langgraph:".length)]: {
+        displayName: "Identity fixture",
+        description: "Exercise the actual provider identity owner",
+        toolIds: [edoDecideContract.name],
+        requiredToolIds: [edoDecideContract.name],
+        ...(slug ? { principal: slug } : {}),
+        graphFactory: ({ tools }) => ({
+          invoke: async (input) => {
+            await tools[0]?.invoke({
+              id: "decision",
+              domain: "strategy",
+              title: "Decide",
+              content: "Evidence",
+              sourceType: "agent",
+              derivesFromHypothesisId: "goal",
+            });
+            return input;
+          },
+        }),
+      },
+    },
+    toolBundle: [released],
+    tools,
+    completion: {
+      executeCompletionUnit: () => {
+        throw new Error("No model call expected");
+      },
+    },
+    authority: {
+      resolvePrincipal: (slug) =>
+        resolveInternalPrincipal(
+          {
+            findInternalPrincipal: host.principal,
+          } as unknown as AgentGrantsStore,
+          slug
+        ),
+      guardDeps: {
+        withStore: async (run) =>
+          run({
+            hasLiveRole: async () => true,
+            liveScopes: async (_id: string, scopes: readonly string[]) =>
+              scopes,
+          } as unknown as AgentGrantsStore),
+        adminCheck: async () => "allow",
+      },
+    },
+    scope: {
+      current: () => {
+        const scope = getExecutionScope();
+        return {
+          accountId: scope.billing.billingAccountId,
+          subjectUserId: scope.subjectUserId,
+          runAs: (identity, fn) =>
+            runInScope({ ...getExecutionScope(), ...identity }, fn),
+        };
+      },
+    },
+    log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  });
+  const execute = vi.fn((request: GraphRunRequest) => {
+    expect(getExecutionScope().principalId).toBeUndefined();
+    return provider.runGraph(request);
   });
   const executor: GraphExecutorPort = { runGraph: execute };
   const result = runGraphWithScope({
     executor,
-    // Payload hints must never replace the ledger kind.
     req: { ...req, graphId, ...{ runKind: "user_immediate" } },
     ...(requester
       ? { ctx: { actorUserId: requester, requestId: "request" } }
@@ -84,7 +162,23 @@ function launch(requester?: string, graphId = req.graphId) {
     usageSource: "litellm",
     nodeId: "operator",
   });
-  return { execute, mutate, result };
+  const events: import("@cogni/ai-core").AiEvent[] = [];
+  const final = (async () => {
+    for await (const event of result.stream) events.push(event);
+    return result.final;
+  })();
+  return {
+    execute,
+    mutate,
+    result: {
+      ...result,
+      stream: (async function* () {
+        await final;
+        yield* events;
+      })(),
+      final,
+    },
+  };
 }
 
 describe("durable run identity admission (story.0085)", () => {
@@ -146,8 +240,26 @@ describe("durable run identity admission (story.0085)", () => {
   it("a missing seed never substitutes the requester for the actor", async () => {
     host.principal.mockResolvedValue(null);
     const { mutate, result } = launch("human");
-    expect(await result.final).toMatchObject({ ok: false });
+    expect(await result.final).toMatchObject({
+      ok: true,
+      structuredOutput: { receipt: { code: "policy_denied" } },
+    });
     expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it("leaves principal-store outages to the shared admission receipt", async () => {
+    host.principal.mockRejectedValue(new Error("store unavailable"));
+    const { execute, mutate, result } = launch("human");
+    const events = [];
+    for await (const event of result.stream) events.push(event);
+    expect(await result.final).toMatchObject({
+      ok: true,
+      structuredOutput: { receipt: { code: "authz_unavailable" } },
+    });
+    expect(execute).toHaveBeenCalledOnce();
+    expect(mutate).not.toHaveBeenCalled();
+    expect(events.filter((e) => e.type === "assistant_final")).toHaveLength(1);
+    expect(events.filter((e) => e.type === "done")).toHaveLength(1);
   });
 
   it("binds Operating Review to its own seeded identity", async () => {
@@ -168,7 +280,7 @@ describe("durable run identity admission (story.0085)", () => {
   it("every catalog writer has a node-owned seed and grants stay separate", () => {
     const sql = readFileSync(
       new URL(
-        "../../../src/adapters/server/db/migrations/0072_operator_internal_principals.sql",
+        "../../../src/adapters/server/db/migrations/0073_operator_internal_principals.sql",
         import.meta.url
       ),
       "utf8"
