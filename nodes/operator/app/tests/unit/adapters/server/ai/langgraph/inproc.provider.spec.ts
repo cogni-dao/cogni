@@ -18,7 +18,15 @@ import type {
 } from "@cogni/ai-core";
 import { AiExecutionError } from "@cogni/ai-core";
 import { FakeAuthorizationAdapter } from "@cogni/authorization-core";
-import { toBoundToolRuntime } from "@cogni/operator-ai-tools";
+import { InternalGraphRunOutputSchema } from "@cogni/node-contracts";
+import {
+  createNodeCodeListImplementation,
+  createNodeCodeReadImplementation,
+  type NodeCodeCapability,
+  nodeCodeListContract,
+  nodeCodeReadContract,
+  toBoundToolRuntime,
+} from "@cogni/operator-ai-tools";
 import { LANGGRAPH_CATALOG } from "@cogni/operator-graphs";
 import type { AgentGrantsStore, GuardDeps } from "@cogni-dao/agent-grants";
 import { INPROC_EVENTS } from "@cogni-dao/langgraph-graphs/inproc";
@@ -37,10 +45,31 @@ import {
   selectArchitectEntryId,
 } from "@/adapters/server/ai/langgraph/inproc.provider";
 import { operatorToolAuthorization } from "@/adapters/server/ai/langgraph/operator-tool-authorization";
+import {
+  boundStructuredOutput,
+  cachedRunResponse,
+} from "@/app/api/internal/graphs/[graphId]/runs/route";
 import { OPERATOR_CORE_TOOL_BUNDLE } from "@/bootstrap/ai/evaluation-baseline";
+import { createNodeCodeCapability } from "@/bootstrap/capabilities/node-code";
 import { assembleAssistantMessage } from "@/features/ai/services/assemble-assistant-message";
 import type { CompletionFinalResult, GraphRunRequest } from "@/ports";
 import { EVENT_NAMES } from "@/shared/observability";
+
+const codeTransport = vi.hoisted(() => ({
+  read: vi.fn<NodeCodeCapability["read"]>(),
+  list: vi.fn<NodeCodeCapability["list"]>(),
+}));
+// The capability, scope and principal/delegation checks are real. Only GitHub IO is replaced.
+vi.mock("@/adapters/server", async () => ({
+  ...(await import("@/adapters/server/ai/execution-scope")),
+  ...(await import("@/adapters/server/ai/run-node-authorization")),
+  REVIEW_NODE_CODE_POLICY: {},
+  GitHubVcsAdapter: class {
+    nodeCodeReader() {
+      return codeTransport;
+    }
+  },
+}));
 
 vi.mock("@/shared/config", async (original) => ({
   ...(await original<typeof import("@/shared/config")>()),
@@ -103,11 +132,26 @@ const decision = {
   derivesFromHypothesisId: "goal-one",
   sourceType: "agent",
 };
+const paidUsage: Extract<AiEvent, { type: "usage_report" }> = {
+  type: "usage_report",
+  fact: {
+    runId: "run",
+    attempt: 0,
+    usageUnitId: "paid-code-call",
+    source: "litellm",
+    executorType: "inproc",
+    graphId: "langgraph:pr-review",
+    inputTokens: 11,
+    outputTokens: 7,
+    costUsd: 0.001,
+  },
+};
 
 function fixture(
   options: {
     graph?: string;
     replies?: CompletionFinalResult[];
+    reportUsage?: boolean;
     missingPrincipal?: boolean;
     granted?: boolean;
     authorityUnavailable?: boolean;
@@ -125,7 +169,9 @@ function fixture(
       const final = pending.shift();
       if (!final) throw new Error("unscripted model call");
       return {
-        stream: (async function* () {})(),
+        stream: (async function* () {
+          if (options.reportUsage) yield paidUsage;
+        })(),
         final: Promise.resolve(final),
       };
     }
@@ -334,7 +380,252 @@ function expectReceipt(
   );
 }
 
+function bindRealNodeCode(f: ReturnType<typeof fixture>) {
+  const metadata = {
+    nodeId: "reviewed",
+    origin: "https://reviewed.example",
+    repo: "owner/repo",
+    commitSha: "a".repeat(40),
+    path: "file.ts",
+    citation: `repo:owner/repo@${"a".repeat(40)}:file.ts`,
+    complete: true,
+    exists: true,
+  };
+  codeTransport.read.mockReset().mockResolvedValue({
+    ...metadata,
+    content: "export const value = 1;",
+    sha256: "b".repeat(64),
+    lineStart: 1,
+    lineEnd: 1,
+    totalLines: 1,
+    fileComplete: true,
+  });
+  codeTransport.list.mockReset().mockResolvedValue({
+    ...metadata,
+    entries: [{ path: "file.ts", type: "file", sha: "a".repeat(40) }],
+  });
+  const capability = createNodeCodeCapability({
+    getAuthorization: () => f.authorization,
+    nodeId: "operator",
+    origin: "https://operator.example",
+    owner: "cogni-dao",
+    repo: "cogni",
+    commitSha: "c".repeat(40),
+    appId: "123",
+    privateKeyBase64: "a2V5",
+    log: { info: vi.fn(), warn: vi.fn() },
+  });
+  for (const runtime of [
+    toBoundToolRuntime({
+      contract: nodeCodeReadContract,
+      implementation: createNodeCodeReadImplementation({
+        nodeCodeCapability: capability,
+      }),
+    }),
+    toBoundToolRuntime({
+      contract: nodeCodeListContract,
+      implementation: createNodeCodeListImplementation({
+        nodeCodeCapability: capability,
+      }),
+    }),
+  ])
+    f.runtimes.set(runtime.id, runtime);
+}
+
 describe("Operator host over released inproc provider", () => {
+  describe.each([
+    "core__node_code_read",
+    "core__node_code_list",
+  ] as const)("real %s capability authority boundary", (tool) => {
+    it.each([
+      ["principal", "deny"],
+      ["delegation", "deny"],
+      ["principal", "unavailable"],
+      ["delegation", "unavailable"],
+      ["principal", "throw"],
+      ["delegation", "throw"],
+    ] as const)("stops after outer allow and inner %s %s", async (lock, mode) => {
+      const f = fixture({
+        loader: async () => source,
+        reportUsage: true,
+        replies: [
+          success("", [call("inner-refusal", tool, { path: "file.ts" })]),
+          success("Must not reach another paid completion"),
+          success(JSON.stringify({ metrics: [], summary: "Must not decide" })),
+        ],
+      });
+      bindRealNodeCode(f);
+      const scopes: ExecutionScope[] = [];
+      f.check.mockImplementation(async () => {
+        scopes.push(getExecutionScope());
+        // Outer principal + delegation allow; only the real capability recheck refuses.
+        if (scopes.length !== (lock === "principal" ? 3 : 4))
+          return { decision: "allow", code: "authz_allowed", checks: [] };
+        if (mode === "throw") throw new Error("private FGA outage detail");
+        return {
+          decision: "deny",
+          code: mode === "deny" ? "authz_denied" : "authz_unavailable",
+          checks: [],
+        };
+      });
+      const result = await f.run();
+      const code = mode === "deny" ? "policy_denied" : "authz_unavailable";
+      expectReceipt(result, code);
+      const receipt = { code, retryable: false, lookup: { tool, scope: null } };
+      expect(result.final.structuredOutput?.receipt).toEqual(receipt);
+      expect(result.events).toContainEqual({
+        type: "tool_call_result",
+        toolCallId: "inner-refusal",
+        isError: true,
+        result: {
+          error:
+            mode === "deny"
+              ? "node_code_authz_denied"
+              : "node_code_authz_unavailable",
+          errorCode: code,
+          retryable: false,
+          lookup: receipt.lookup,
+        },
+      });
+      expect(JSON.stringify(result)).not.toContain("private FGA");
+      expect(codeTransport.read).not.toHaveBeenCalled();
+      expect(codeTransport.list).not.toHaveBeenCalled();
+      expect(f.completion).toHaveBeenCalledOnce();
+      expect(result.final.usage).toMatchObject({
+        promptTokens: 11,
+        completionTokens: 7,
+      });
+      expect(result.events.filter((e) => e.type === "usage_report")).toEqual([
+        paidUsage,
+      ]);
+      expect(f.effects).toEqual([]);
+      expect(scopes).toHaveLength(lock === "principal" ? 3 : 4);
+      for (const scope of scopes)
+        expect(scope).toMatchObject({
+          principalId: "principal-node-ai",
+          subjectUserId: "requester",
+          actorUserId: "requester",
+          nodeId: "operator",
+          codeSubject: subject,
+          billing: { billingAccountId: "payer" },
+          runId: "run",
+          runKind: "user_immediate",
+          grantId: "grant",
+        });
+      for (const [index, [params]] of f.check.mock.calls.entries()) {
+        expect(params).toMatchObject({
+          actorId:
+            index % 2 === 0
+              ? "user:principal-node-ai"
+              : "agent:principal-node-ai",
+          ...(index % 2 === 1 ? { subjectId: "user:requester" } : {}),
+          action: "node.flight",
+          resource: "node:reviewed",
+          context: { nodeId: "reviewed", tenantId: "payer", grantId: "grant" },
+        });
+        if (index < 2)
+          expect(params.context).toMatchObject({
+            runId: "run",
+            toolCallId: "inner-refusal",
+            graphId: "langgraph:pr-review",
+          });
+      }
+      // The actual route's bounded persistence/replay helpers consume the provider output.
+      const persisted = JSON.parse(
+        JSON.stringify({
+          runId: "run",
+          traceId: null,
+          ok: result.final.ok,
+          errorCode: null,
+          structuredOutput: boundStructuredOutput(
+            result.final.structuredOutput
+          ),
+          assistant: assembleAssistantMessage("run", result.events),
+        })
+      );
+      expect(
+        InternalGraphRunOutputSchema.parse(cachedRunResponse(persisted))
+          .structuredOutput
+      ).toEqual(result.final.structuredOutput);
+      expect(
+        JSON.parse(
+          persisted.assistant.parts.find(
+            (p: { type: string }) => p.type === "text"
+          ).text
+        ).receipt
+      ).toEqual(receipt);
+    });
+
+    it("retains admitted source output and completes the useful review", async () => {
+      const f = fixture({
+        loader: async () => source,
+        replies: [
+          success("", [call("admitted-code", tool, { path: "file.ts" })]),
+          success("Gathered real code"),
+          success(JSON.stringify({ metrics: [], summary: "Review complete" })),
+        ],
+      });
+      bindRealNodeCode(f);
+      const result = await f.run();
+      expect(result.final).toMatchObject({
+        ok: true,
+        structuredOutput: { summary: "Review complete" },
+      });
+      expect(result.final.structuredOutput).not.toHaveProperty("receipt");
+      expect(f.check).toHaveBeenCalledTimes(4);
+      expect(
+        codeTransport[tool === "core__node_code_read" ? "read" : "list"]
+      ).toHaveBeenCalledOnce();
+      const output = result.events.find(
+        (e) => e.type === "tool_call_result" && e.toolCallId === "admitted-code"
+      );
+      expect(output).toMatchObject({
+        result: {
+          complete: true,
+          ...(tool === "core__node_code_read"
+            ? { content: "export const value = 1;" }
+            : { entries: [{ path: "file.ts" }] }),
+        },
+      });
+      expect(output).not.toHaveProperty("isError", true);
+      expect(f.completion).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([
+      "source transport failed",
+      "node_code_authz_denied",
+      "node_code_authz_unavailable",
+    ])("does not infer authority from source exception text: %s", async (message) => {
+      const f = fixture({
+        loader: async () => source,
+        replies: [
+          success("", [call("source-error", tool, { path: "file.ts" })]),
+          success("Gathered available evidence"),
+          success(
+            JSON.stringify({ metrics: [], summary: "Source unavailable" })
+          ),
+        ],
+      });
+      bindRealNodeCode(f);
+      codeTransport[
+        tool === "core__node_code_read" ? "read" : "list"
+      ].mockRejectedValue(new Error(message));
+      const result = await f.run();
+      expect(result.final).toMatchObject({
+        ok: true,
+        structuredOutput: { summary: "Source unavailable" },
+      });
+      expect(result.final.structuredOutput).not.toHaveProperty("receipt");
+      expect(result.events).toContainEqual({
+        type: "tool_call_result",
+        toolCallId: "source-error",
+        isError: true,
+        result: { error: message },
+      });
+      expect(f.completion).toHaveBeenCalledTimes(3);
+    });
+  });
+
   it("keeps principal and unknown-tool graphs in process", () => {
     const { provider } = fixture({ replies: [] });
     const brain = LANGGRAPH_CATALOG.brain;

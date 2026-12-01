@@ -18,12 +18,17 @@
  * @internal
  */
 
+import type { ToolFailureReceipt } from "@cogni/ai-core";
 import {
   type AuthorizationPort,
   type AuthzDecision,
   authzNodeResource,
 } from "@cogni/authorization-core";
-import type { NodeCodeCapability } from "@cogni/operator-ai-tools";
+import {
+  NODE_CODE_LIST_NAME,
+  NODE_CODE_READ_NAME,
+  type NodeCodeCapability,
+} from "@cogni/operator-ai-tools";
 import {
   GitHubVcsAdapter,
   getExecutionScope,
@@ -31,6 +36,23 @@ import {
   withRunNodeAuthorization,
 } from "@/adapters/server";
 import { findServiceLinkTarget, type LinkTarget } from "@/shared/config";
+
+/** Only verified authority branches emit receipts; source failures stay ordinary errors. */
+class NodeCodeAuthorityError extends Error {
+  readonly receipt: ToolFailureReceipt;
+
+  constructor(
+    tool: typeof NODE_CODE_READ_NAME | typeof NODE_CODE_LIST_NAME,
+    code: "policy_denied" | "authz_unavailable"
+  ) {
+    super(
+      code === "policy_denied"
+        ? "node_code_authz_denied"
+        : "node_code_authz_unavailable"
+    );
+    this.receipt = { code, retryable: false, lookup: { tool, scope: null } };
+  }
+}
 
 /**
  * Read one UTF-8 file of a pinned commit through this node's GitHub App (host-owned, no model argument).
@@ -146,7 +168,9 @@ export function createNodeCodeCapability(deps: {
       deps.log
     );
   }
-  async function scoped(): Promise<NodeCodeCapability> {
+  async function scoped(
+    tool: typeof NODE_CODE_READ_NAME | typeof NODE_CODE_LIST_NAME
+  ): Promise<NodeCodeCapability> {
     const scope = getExecutionScope();
     if (!scope.principalId || scope.nodeId !== deps.nodeId)
       throw new Error("node_code_scope_unavailable");
@@ -157,12 +181,13 @@ export function createNodeCodeCapability(deps: {
         ? (deps.findLinkTarget ?? findServiceLinkTarget)(subject.nodeId)
         : undefined;
     if (subject && subject.nodeId !== deps.nodeId && !linked)
-      throw new Error("node_code_authz_denied");
+      throw new NodeCodeAuthorityError(tool, "policy_denied");
     const subjectOrigin = linked?.origin ?? origin;
     if (subject ? !adapter || !subjectOrigin : !reader)
       throw new Error("node_code_source_unavailable");
     const authorization = deps.getAuthorization?.();
-    if (!authorization) throw new Error("node_code_authz_unavailable");
+    if (!authorization)
+      throw new NodeCodeAuthorityError(tool, "authz_unavailable");
     // `scope.nodeId` stays this node; the flight authority is checked on the node whose code is read.
     const authzNodeId = subject?.nodeId ?? deps.nodeId;
     let decision: AuthzDecision;
@@ -184,13 +209,14 @@ export function createNodeCodeCapability(deps: {
         },
       });
     } catch {
-      throw new Error("node_code_authz_unavailable");
+      throw new NodeCodeAuthorityError(tool, "authz_unavailable");
     }
     if (decision.decision !== "allow")
-      throw new Error(
+      throw new NodeCodeAuthorityError(
+        tool,
         decision.code === "authz_unavailable"
-          ? "node_code_authz_unavailable"
-          : "node_code_authz_denied"
+          ? "authz_unavailable"
+          : "policy_denied"
       );
     if (subject && adapter && subjectOrigin) {
       // A fresh reader per call, bound to the PR head; the serving reader stays untouched.
@@ -212,7 +238,7 @@ export function createNodeCodeCapability(deps: {
     return reader;
   }
   return {
-    read: async (input) => (await scoped()).read(input),
-    list: async (input) => (await scoped()).list(input),
+    read: async (input) => (await scoped(NODE_CODE_READ_NAME)).read(input),
+    list: async (input) => (await scoped(NODE_CODE_LIST_NAME)).list(input),
   };
 }
