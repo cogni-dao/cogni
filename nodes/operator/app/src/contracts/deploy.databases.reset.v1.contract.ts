@@ -71,6 +71,7 @@ export const DatabaseResetRefusalSchema = z.enum([
   "reset_blocked_test_envs",
   "reset_rate_limited",
   "reset_target_serving",
+  "reset_wrong_operator",
   "workload_not_deployed",
   "workload_not_running",
 ]);

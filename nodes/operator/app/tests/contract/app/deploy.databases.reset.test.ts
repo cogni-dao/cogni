@@ -293,6 +293,23 @@ describe("POST /api/v1/deploy/databases/reset", () => {
       operatorReset.mockResolvedValue({ ok: true, requestId: REQUEST });
     });
 
+    it.each([
+      "production",
+      "preview",
+    ])("409 reset_wrong_operator on a %s operator, before any write", async (own) => {
+      envState.DEPLOY_ENVIRONMENT = own;
+      const res = await post({
+        nodeId: OPERATOR_ID,
+        env: "candidate-a",
+        sourceSha: SHA,
+      });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({
+        error: "reset_wrong_operator",
+      });
+      expect(operatorReset).not.toHaveBeenCalled();
+    });
+
     it("400 without sourceSha; nothing is written", async () => {
       const res = await post({ nodeId: OPERATOR_ID, env: "candidate-a" });
       expect(res.status).toBe(400);
