@@ -94,15 +94,19 @@ function launch(requester?: string, graphId = req.graphId) {
         requiredToolIds: [edoDecideContract.name],
         ...(slug ? { principal: slug } : {}),
         graphFactory: ({ tools }) => ({
-          invoke: async (input) => {
-            await tools[0]?.invoke({
-              id: "decision",
-              domain: "strategy",
-              title: "Decide",
-              content: "Evidence",
-              sourceType: "agent",
-              derivesFromHypothesisId: "goal",
-            });
+          invoke: async (input, config) => {
+            const receipt = await tools[0]?.invoke(
+              {
+                id: "decision",
+                domain: "strategy",
+                title: "Decide",
+                content: "Evidence",
+                sourceType: "agent",
+                derivesFromHypothesisId: "goal",
+              },
+              config
+            );
+            expect(JSON.parse(receipt as string)).not.toHaveProperty("error");
             return input;
           },
         }),

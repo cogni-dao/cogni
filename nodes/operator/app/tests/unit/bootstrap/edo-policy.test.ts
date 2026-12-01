@@ -172,6 +172,14 @@ describe("operator EDO composition over the released tools", () => {
     expect(f.rows.get(h.entry.id)?.resolutionStrategy).toBe(
       "metric:operator-health"
     );
+    // The original Operator schema permits a namespaced value containing slashes.
+    const urlStrategy = "http://not-an-operator-strategy";
+    const urlHypothesis = await f.tools.hypothesize({
+      ...hypothesis,
+      id: "url-strategy-parity",
+      resolutionStrategy: urlStrategy,
+    });
+    expect(urlHypothesis.resolutionStrategy).toBe(urlStrategy);
     const d = await createEdoDecideImplementation(deps).execute(
       edoDecideContract.inputSchema.parse({
         ...text,
@@ -204,7 +212,6 @@ describe("operator EDO composition over the released tools", () => {
 
   it.each([
     "metric:",
-    "http://not-an-operator-strategy",
     " ",
     "a".repeat(201),
   ])("retains Operator resolutionStrategy refusal before shared writes: %s", async (resolutionStrategy) => {
