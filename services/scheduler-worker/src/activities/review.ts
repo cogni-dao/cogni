@@ -24,11 +24,18 @@
  *     run that did not evaluate (graph failed, no structured output, missing rule, missing
  *     metric, no code read, no hub entry read, uncited verdict, head moved) concludes `failure` titled `PR Review: COULD NOT EVALUATE` and logs
  *     `review.could_not_evaluate {reason}`. With `fail_on_error: false` it stays neutral.
+ *   - UNFUNDED_IS_NOT_A_VERDICT (bug.5626): a graph that failed with `provider_unfunded` (the
+ *     operator's provider account is out of credit) reports reason `unfunded`, not `graph_failed`,
+ *     and its check title is "PR Review: COULD NOT EVALUATE (em dash) provider out of credit". Other
+ *     graph failures keep `graph_failed`.
+ *   - REMOTE_READ_IS_NOT_A_VERDICT (task.5448): a review of a connected node whose hub read ended with
+ *     `remote_access_requested`, `remote_policy_denied` or `remote_unavailable` reports the could-not-evaluate
+ *     reason of the SAME name, not `graph_failed`: the target's switch, not the PR, decided the outcome.
  *   - CHECK_IS_REQUEST_BOUND: a request-bound review's check summary ends with one machine block
  *     (requestId, operator buildSha, model, citations, evidence). The buildSha is the serving
  *     operator's (graph host field, else the pr-context build) — never this worker's.
  * Side-effects: IO (HTTP to operator review plane)
- * Links: bug.5000, task.0191, task.0410, task.0280, story.5102, docs/spec/unified-graph-launch.md,
+ * Links: bug.5000, task.0191, task.0410, task.0280, story.5102, https://node-template.cognidao.org/knowledge/graph-run-launch-contract,
  *   services/scheduler-worker/src/adapters/review-http.ts
  * @internal
  */
@@ -46,8 +53,10 @@ import {
 import type { GraphRunResult } from "@cogni/temporal-workflows";
 import {
   aggregateGateStatuses,
+  COULD_NOT_EVALUATE_UNFUNDED,
   collectCitations,
   composeCheckSummary,
+  couldNotEvaluateTitle,
   type EvaluationOutput,
   type EvidenceBundle,
   evaluateCriteria,
@@ -68,6 +77,16 @@ import { translateHttpError } from "./index.js";
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
+
+/**
+ * Graph error codes of a failed read of ANOTHER node's hub (`AI_EXECUTION_ERROR_CODES` in
+ * `@cogni/ai-core`). Each one is its own could-not-evaluate reason (task.5448).
+ */
+const REMOTE_READ_REASONS: ReadonlySet<string> = new Set([
+  "remote_access_requested",
+  "remote_policy_denied",
+  "remote_unavailable",
+]);
 
 export interface ReviewActivityDeps {
   /** HTTP client for the operator's internal review GitHub plane. */
@@ -329,7 +348,7 @@ export function createReviewActivities(deps: ReviewActivityDeps) {
           conclusion: mapConclusion(conclusion),
           title:
             couldNotEvaluate && failOnError
-              ? "PR Review: COULD NOT EVALUATE"
+              ? couldNotEvaluateTitle(couldNotEvaluate)
               : `PR Review: ${conclusion.toUpperCase()}`,
           summary: checkRunSummary,
         });
@@ -511,7 +530,12 @@ export function evaluateGraphResult(
       const reason = !rule
         ? "missing_rule"
         : !graphResult.ok
-          ? "graph_failed"
+          ? graphResult.errorCode === "provider_unfunded"
+            ? COULD_NOT_EVALUATE_UNFUNDED
+            : graphResult.errorCode &&
+                REMOTE_READ_REASONS.has(graphResult.errorCode)
+              ? graphResult.errorCode
+              : "graph_failed"
           : !structured
             ? "no_structured_output"
             : structured.noCodeRead === true

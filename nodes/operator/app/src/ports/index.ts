@@ -103,6 +103,11 @@ export type {
 export type { BuiltImageResolverPort } from "./built-image.port";
 export { BuiltImageRegistryError } from "./built-image.port";
 export type {
+  CandidateBacklogSourcePort,
+  CandidateOpenPr,
+  CandidateRepo,
+} from "./candidate-backlog.port";
+export type {
   CatalogNodeOwnerProjection,
   CatalogNodeRegistryPort,
   CatalogNodeRegistryReconcileSummary,
@@ -225,8 +230,16 @@ export type {
   ResolveNodeRepoInput,
   SharedLaneInfraEnv,
 } from "./deploy-plane.port";
+export type {
+  EdgeCatalogNode,
+  EdgeHostCatalogPort,
+} from "./edge-host-catalog.port";
 export type { EpochsRead } from "./epochs-read.port";
 export { EpochsReadError } from "./epochs-read.port";
+export type {
+  FleetLanesDownReading,
+  FleetObservationReaderPort,
+} from "./fleet-observation.port";
 export type {
   GovernanceRun,
   GovernanceStatusPort,
@@ -239,6 +252,11 @@ export type {
   IdentityAttestationRepositoryPort,
   IdentityAttestationSignerPort,
 } from "./identity-attestation.port";
+export type {
+  KnowledgeRead,
+  KnowledgeReadCounter,
+  KnowledgeReaderClass,
+} from "./knowledge-read-counter.port";
 export type {
   LangfuseObservationPage,
   LangfuseObservationQuery,
@@ -277,9 +295,12 @@ export {
   normalizeErrorToExecutionCode,
 } from "./llm.port";
 export type {
+  LokiInstantQuery,
+  LokiInstantReaderPort,
   LokiLogLine,
   LokiQueryRange,
   LokiReaderPort,
+  LokiVectorSample,
 } from "./loki-reader.port";
 export type {
   InstantQueryParams,
@@ -311,6 +332,12 @@ export type { ModelProviderResolverPort } from "./model-provider-resolver.port";
 export type { NodeAddressPort } from "./node-address.port";
 export { NodeAddressError } from "./node-address.port";
 export type {
+  NodeApproverRead,
+  NodeApproverReader,
+  NodeApproverTarget,
+  NodeApproverUnavailableReason,
+} from "./node-approver-reader.port";
+export type {
   AttemptMesh,
   AttemptPatch,
   AttemptPhase,
@@ -334,9 +361,11 @@ export type {
   ProbePort,
   RecordReleaseInput,
   ReleaseRow,
+  RequestStopResult,
   SecretsPort,
   SequencerClock,
   SequencerLog,
+  StopRecord,
   StorePort,
   SubstrateTransport,
   WorkloadKey,
@@ -347,10 +376,14 @@ export {
   consecutiveFailures,
   DnsZoneIdentityError,
   IN_FLIGHT_PHASES,
+  isTestEnvKey,
+  isTestEnvSpec,
   keyString,
   MAX_ATTEMPT_STEPS,
   PayerError,
   SERVED_ATTEMPT_PHASES,
+  TEST_ENV_KEY_RE,
+  TEST_ENV_MARKER_ENV,
   withResolvedImage,
 } from "./node-deploy.port";
 export type {
@@ -420,6 +453,9 @@ export type {
   VerificationStatus,
 } from "./onchain-verifier.port";
 export type {
+  EnsureGeneratedKeysInput,
+  EnsureGeneratedKeysResult,
+  GeneratedSecretRecipe,
   OperatorSecretsPlanePort,
   SecretWriteOp,
   WriteNodeSecretInput,
@@ -452,6 +488,14 @@ export type {
   ReceiptDelivery,
   ReceiptDeliveryTarget,
 } from "./receipt-delivery.port";
+export type {
+  RemoteIndexRow,
+  RemoteKnowledgeFailure,
+  RemoteKnowledgeFailureCode,
+  RemoteKnowledgeReadPort,
+  RemoteKnowledgeTarget,
+} from "./remote-knowledge.port";
+export { isRemoteKnowledgeFailure } from "./remote-knowledge.port";
 export type {
   ReviewCheckFacts,
   ReviewKpiRepo,

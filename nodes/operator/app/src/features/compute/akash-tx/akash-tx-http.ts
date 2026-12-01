@@ -178,6 +178,10 @@ function toSpec(parsed: AkashTxCreateInput["spec"]): ProvisionSpec {
           },
         }
       : {}),
+    // bug.5670: the cell guard reads this. Absent stays absent: it means "judge as the binder".
+    ...(parsed.databaseBinding
+      ? { databaseBinding: parsed.databaseBinding }
+      : {}),
   };
 }
 

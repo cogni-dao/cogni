@@ -625,6 +625,8 @@ describe("env-VM mesh plane: one instance per tailnet (task.5428 P4)", () => {
       { name: "TS_FORCE_NOISE_443", value: "true" },
       { name: "TS_DISABLE_FEATURE", value: "captiveportal,clientupdate" },
       { name: "TS_PANIC_IF_HIT_MAIN_CONTROL", value: "true" },
+      { name: "TS_NETSTACK_KEEPALIVE_IDLE", value: "45s" },
+      { name: "TS_NETSTACK_KEEPALIVE_INTERVAL", value: "10s" },
     ];
     const gwEnv = (docs: Doc[], name: string) =>
       docs

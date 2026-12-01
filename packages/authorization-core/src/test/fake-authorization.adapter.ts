@@ -7,7 +7,7 @@
  * Scope: In-memory exact-match decisions over AuthzCheckParams. Does not model local roles or production policy.
  * Invariants: Fake defaults to deny; unavailable can be configured distinctly from deny.
  * Side-effects: none
- * Links: docs/spec/rbac.md
+ * Links: https://cognidao.org/knowledge/authz-port-contract
  * @public
  */
 
@@ -130,6 +130,25 @@ export class FakeAuthorizationAdapter implements AuthorizationPort {
 
   hasRelation(tuple: AuthzRelationTuple): boolean {
     return this.relations.has(relationKey(tuple));
+  }
+
+  async listRelationsByObject(
+    object: string,
+    relation?: string
+  ): Promise<AuthzListDecision> {
+    if (this.listUnavailableReason !== undefined) {
+      const reason = this.listUnavailableReason;
+      this.listUnavailableReason = undefined;
+      return { decision: "failure", code: "authz_list_unavailable", reason };
+    }
+    const tuples = [...this.relations]
+      .map((key) => JSON.parse(key) as AuthzRelationTuple)
+      .filter(
+        (tuple) =>
+          tuple.object === object &&
+          (relation === undefined || tuple.relation === relation)
+      );
+    return { decision: "success", code: "authz_list_success", tuples };
   }
 
   /** Set the next listRelations() to fail-closed (authz_list_unavailable). */

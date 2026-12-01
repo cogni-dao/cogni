@@ -68,6 +68,7 @@ import {
 import { parseMcpConfigFromEnv } from "@cogni/langgraph-graphs";
 import {
   COGNI_SYSTEM_PRINCIPAL_USER_ID,
+  EVENT_NAMES,
   initAnalytics,
   shutdownAnalytics,
 } from "@cogni/node-shared";
@@ -80,16 +81,23 @@ import { PrivyOperatorWalletAdapter } from "@cogni/operator-wallet/adapters/priv
 import type { ScheduleControlPort } from "@cogni/scheduler-core";
 import type { ScheduleRunReader } from "@cogni/scheduling";
 import { PostgresScheduleRunReader } from "@cogni/scheduling/adapters/postgres";
-import type { WorkItemQueryPort } from "@cogni/work-items";
+import type {
+  WorkItemArtifactDeps,
+  WorkItemQueryPort,
+} from "@cogni/work-items";
 import { MarkdownWorkItemAdapter } from "@cogni/work-items/markdown";
 import type { GoalsProgress, MetricService } from "@cogni-dao/metrics";
+import {
+  CitePairRecorder,
+  KnowledgeReadCounter as PostgresKnowledgeReadCounter,
+  type UsageLogEvent,
+} from "@cogni-dao/metrics/usage";
 import {
   Client as TemporalClient,
   Connection as TemporalConnection,
   type WorkflowClient,
 } from "@temporalio/client";
 import { eq, inArray } from "drizzle-orm";
-import Redis from "ioredis";
 import type { Logger } from "pino";
 import { parse as parseYaml } from "yaml";
 import {
@@ -108,10 +116,12 @@ import {
   DrizzleScheduleUserAdapter,
   DrizzleThreadPersistenceAdapter,
   EvmRpcOnChainVerifierAdapter,
+  findExecutionScope,
   GITHUB_ADAPTER_VERSION,
   GitHubNodeDeploymentTopologyAdapter,
   GitHubWebhookNormalizer,
   getAppDb,
+  getExecutionScope,
   LangfuseAdapter,
   LiteLlmAdapter,
   type MimirAdapterConfig,
@@ -151,6 +161,7 @@ import { getServiceDb } from "@/adapters/server/db/drizzle.service-client";
 import { DrizzleWorkItemSessionAdapter } from "@/adapters/server/db/work-item-session.adapter";
 import { createHttpEpochsRead } from "@/adapters/server/ingestion/http-epochs-read";
 import { createHttpReceiptDelivery } from "@/adapters/server/ingestion/http-receipt-delivery";
+import { withReadCounting } from "@/adapters/server/knowledge-usage/counting-knowledge-capability";
 import { CompositeNodeRegistryAdapter } from "@/adapters/server/node-registry/composite-node-registry.adapter";
 import { DbNodeRegistryAdapter } from "@/adapters/server/node-registry/db-node-registry.adapter";
 import { LiveNodeRegistryAdapter } from "@/adapters/server/node-registry/live-node-registry.adapter";
@@ -172,6 +183,7 @@ import {
 import { OPERATOR_CORE_TOOL_BUNDLE } from "@/bootstrap/ai/evaluation-baseline";
 import { createToolBindings } from "@/bootstrap/ai/tool-bindings";
 import { createBoundToolSource } from "@/bootstrap/ai/tool-source.factory";
+import { createCitationLinksPort } from "@/bootstrap/capabilities/citation-links";
 import { createComputeCapability } from "@/bootstrap/capabilities/compute";
 import {
   createLeaseReadCapability,
@@ -192,17 +204,28 @@ import { createLivenessAccessor } from "@/bootstrap/capabilities/node-registry";
 import { createOperatorDeployPlane } from "@/bootstrap/capabilities/operator-deploy-plane";
 import { createRepoCapability } from "@/bootstrap/capabilities/repo";
 import { createScheduleCapability } from "@/bootstrap/capabilities/schedule";
+import { createScopedKnowledgeCapability } from "@/bootstrap/capabilities/scoped-knowledge";
 import { createVcsCapability } from "@/bootstrap/capabilities/vcs";
 import { createWebSearchCapability } from "@/bootstrap/capabilities/web-search";
 import { createWorkItemCapability } from "@/bootstrap/capabilities/work-item";
+import { createMoveMetricPorts } from "@/bootstrap/capabilities/work-item-moves";
+import {
+  appPrFactsReader,
+  createPrFactsPort,
+  resolveWorkItemsPrRepos,
+} from "@/bootstrap/capabilities/work-item-pr-facts";
 import { startCatalogRegistryReconcileOnBoot } from "@/bootstrap/catalog-registry-reconcile";
 import type { RateLimitBypassConfig } from "@/bootstrap/http/wrapPublicRoute";
 import { resolveNodeKnowledgeRemoteUrl } from "@/bootstrap/knowledge-mirror";
+import { startNodeAdminSyncOnBoot } from "@/bootstrap/node-admin-sync";
+import { createGoalPrometheusReader } from "@/bootstrap/observability.factory";
 import { startProcessHealthPublisher } from "@/bootstrap/publishers";
+import { remoteKnowledgeCapabilityFor } from "@/bootstrap/review/remote-knowledge";
 import {
   startGovernanceSyncOnBoot,
   startMetricsSyncOnBoot,
 } from "@/bootstrap/startup-reconcile";
+import { createStreamRedisClient } from "@/bootstrap/stream-redis-client";
 import {
   type AttributionProfileResolver,
   createAttributionProfileResolver,
@@ -223,6 +246,7 @@ import type {
   DataSourceRegistration,
   EpochsRead,
   GovernanceStatusPort,
+  KnowledgeReadCounter,
   LangfusePort,
   LlmService,
   MetricsQueryPort,
@@ -257,6 +281,7 @@ import type {
   WorkItemsContentPort,
 } from "@/ports/server";
 import {
+  findServiceLinkTarget,
   getDaoTreasuryAddress,
   getEmissionsHolderAddress,
   getGithubRepo,
@@ -271,11 +296,16 @@ import {
   getStewardWalletConfig,
 } from "@/shared/config";
 import { nodes } from "@/shared/db/nodes";
+import { localReadinessPreflight } from "@/shared/env/local-readiness-preflight";
 import { serverEnv } from "@/shared/env/server-env";
 import { resolveNodeCatalogSource } from "@/shared/node-registry/catalog-source";
 import { envForApex } from "@/shared/node-registry/deploy-hosts";
 import { baseDomain } from "@/shared/node-registry/resolve";
-import { makeLogger } from "@/shared/observability";
+import {
+  logEvent,
+  makeLogger,
+  EVENT_NAMES as OPERATOR_EVENT_NAMES,
+} from "@/shared/observability";
 import { USDC_TOKEN_ADDRESS } from "@/shared/web3";
 import type { EvmOnchainClient } from "@/shared/web3/onchain/evm-onchain-client.interface";
 
@@ -379,6 +409,10 @@ export interface Container {
   workItemQuery: WorkItemQueryPort;
   /** Doltgres-backed work-items API surface — task.0423 v0. Throws if DOLTGRES_URL is unset. */
   doltgresWorkItems: WorkItemsContentPort;
+  /** Write-time daily counters of agent atom reads (story.0061): batched, never blocks or fails the caller. */
+  knowledgeReadCounter: KnowledgeReadCounter;
+  /** Review and validation artifacts of work items (task.0028): the item store and the insert-only artifact store. Undefined when DOLTGRES_URL is unset. */
+  workItemArtifacts: WorkItemArtifactDeps | undefined;
   /** Operator-local active work-item coordination sessions. */
   workItemSessions: WorkItemSessionPort;
   /** Run event streaming — publish/subscribe via Redis Streams */
@@ -492,6 +526,9 @@ export function getContainer(): Container {
     void startCatalogRegistryReconcileOnBoot().then(() => {
       startGovernanceSyncOnBoot("all");
     });
+    // Node-admin sync (task.5494): its own 2-min tick and advisory lock, never awaited here and
+    // never part of the reconcile's first-success barrier. Report-only unless NODE_ADMIN_SYNC_WRITE.
+    startNodeAdminSyncOnBoot();
   }
   return _container;
 }
@@ -610,6 +647,15 @@ export async function getTemporalWorkflowClient(): Promise<{
   return _workflowClientPromise;
 }
 
+/** The running graph's host-validated code subject, or undefined outside a run (task.5448). */
+function runCodeSubject() {
+  try {
+    return getExecutionScope().codeSubject;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Lazy singleton for webhook registrations (avoids import cost at container init). */
 let _webhookRegistrations: ReadonlyMap<string, DataSourceRegistration> | null =
   null;
@@ -636,7 +682,7 @@ function getWebhookRegistrations(): ReadonlyMap<
 }
 
 function createContainer(): Container {
-  const env = serverEnv();
+  const env = localReadinessPreflight();
   const nodeId = getNodeId();
   const db = getAppDb();
   const requestDependencies = getRequestLoggingDependencies();
@@ -810,6 +856,21 @@ function createContainer(): Container {
 
   // Service DB (BYPASSRLS) for worker adapters
   const serviceDb = getServiceDb();
+
+  // story.0061: the shared usage writers log through this node's registered events.
+  const usageLog = log.child({ component: "KnowledgeUsage" });
+  const logUsage = ({ event, ...fields }: UsageLogEvent) =>
+    logEvent(usageLog, event, fields);
+  const knowledgeReadCounter = new PostgresKnowledgeReadCounter(
+    serviceDb.$client,
+    logUsage
+  );
+  const flushReadCounts = () => {
+    void knowledgeReadCounter.flush();
+  };
+  process.on("SIGTERM", flushReadCounts);
+  process.on("SIGINT", flushReadCounts);
+
   const paymentAttemptServiceRepository =
     new ServiceDrizzlePaymentAttemptRepository(serviceDb);
   const workItemSessions = getWorkItemSessionPort();
@@ -915,7 +976,7 @@ function createContainer(): Container {
 
   // Applied-migration readout (the schema readout): a plain read of the OPERATOR's own Postgres.
   // The rows get there because the node's own migrator reported them, so this seam is metadata,
-  // never node data access (docs/spec/multi-node-tenancy.md NO_CROSS_NODE_QUERIES).
+  // never node data access (https://node-template.cognidao.org/knowledge/node-tenancy-isolation NO_CROSS_NODE_QUERIES).
   const nodeMigrationReportStore = new DrizzleNodeMigrationReportStore(
     async () => serviceDb
   );
@@ -967,9 +1028,14 @@ function createContainer(): Container {
         appId: env.GH_REVIEW_APP_ID,
         privateKeyBase64: env.GH_REVIEW_APP_PRIVATE_KEY_BASE64,
       },
+      // Substrate host pressure (bug.5613): the operator Grafana read credential, or null when unwired.
+      prometheus: createGoalPrometheusReader(),
       environment: env.DEPLOY_ENVIRONMENT ?? "unknown",
       // Compute receipts and skipped invalid definitions must reach Loki.
       log: (event) => log.info(event, "metric.event"),
+      // edge.caught@1: one terminal event per host and window (story.5148).
+      logEdgeWindow: (event) =>
+        log.info(event, OPERATOR_EVENT_NAMES.EDGE_CAUGHT_WINDOW),
     });
     knowledgeCapability = {
       ...createKnowledgeCapability(knowledgePort),
@@ -984,6 +1050,15 @@ function createContainer(): Container {
           evaluateAt: g.evaluateAt ? g.evaluateAt.toISOString() : null,
         })),
     };
+    // After the listActiveGoals assignment, so the spread keeps it (story.0061).
+    knowledgeCapability = withReadCounting(
+      knowledgeCapability,
+      knowledgeReadCounter,
+      () => {
+        const scope = findExecutionScope();
+        return scope ? { principalId: scope.actorUserId } : undefined;
+      }
+    );
     const edoResolver = new DoltgresEdoResolverAdapter({
       sql: doltClient,
       store: knowledgePort,
@@ -1038,7 +1113,7 @@ function createContainer(): Container {
       // Provenance is stamped by the adapter (`source_type='external'`,
       // `source_ref='contribution:<id>:<seq>'`), so the provenance gate is
       // reserved for internal `core__knowledge_write` where the caller
-      // controls those fields. See work/projects/proj.knowledge-syntropy.md.
+      // controls those fields.
       gates: [shapeGate],
       ...(pushMainOnMerge ? { pushMainOnMerge } : {}),
     });
@@ -1068,9 +1143,48 @@ function createContainer(): Container {
     log.warn("Knowledge store not configured (DOLTGRES_URL not set)");
   }
 
+  const moveMetrics = createMoveMetricPorts(
+    () => goalMetrics,
+    () => knowledgeStorePort
+  );
   let doltgresWorkItems: WorkItemsContentPort;
   try {
-    doltgresWorkItems = getDoltgresWorkItemsAdapter(log);
+    // story.0033: a `moves` entry pins the metric's latest good observation, read from
+    // the goal-metric service. `goalMetrics` is read at call time, so a node without
+    // DOLTGRES_URL (no service) refuses a non-empty `moves` write and reads `unknown`.
+    // task.0122: optional pin of the repositories whose PRs are code deliverables. The operator works across repositories, so it
+    // leaves WORK_ITEMS_PR_REPO unset by design; say so once at boot, never per request.
+    const prRepos = resolveWorkItemsPrRepos(env.WORK_ITEMS_PR_REPO);
+    if (!prRepos.repos.length) {
+      log.info(
+        {
+          event: EVENT_NAMES.ADAPTER_WORK_ITEMS_PR_REPO_UNPINNED,
+          reason: prRepos.reason,
+        },
+        "work items accept a pull request of any github.com repository as a code deliverable; set WORK_ITEMS_PR_REPO=owner/repo to pin one"
+      );
+    }
+    // A malformed entry is never pinned, even beside valid ones: say which, so a typo does not silently narrow the pin.
+    if (prRepos.ignored.length) {
+      log.warn(
+        {
+          event: EVENT_NAMES.ADAPTER_WORK_ITEMS_PR_REPO_IGNORED,
+          ignored: prRepos.ignored,
+          pinned: prRepos.repos,
+        },
+        "WORK_ITEMS_PR_REPO entries that are not owner/repo were ignored"
+      );
+    }
+    doltgresWorkItems = getDoltgresWorkItemsAdapter(log, {
+      metricBaseline: moveMetrics.baselines,
+      // task.0122: the status gates read a PR's head and merge state (before the writer lock) through the GitHub App read
+      // the VCS capability already holds, with the public read as the fallback for a repository the App is not installed on.
+      prFacts: createPrFactsPort({ app: appPrFactsReader(vcsCapability) }),
+      ...(prRepos.repos.length ? { prRepos: prRepos.repos } : {}),
+      ...(env.APP_BASE_URL
+        ? { hubOrigin: new URL(env.APP_BASE_URL).origin }
+        : {}),
+    });
   } catch (e) {
     if (!(e instanceof DoltgresNotConfiguredError)) throw e;
     const notConfigured = () => {
@@ -1079,11 +1193,47 @@ function createContainer(): Container {
     doltgresWorkItems = {
       get: notConfigured,
       list: notConfigured,
+      listSummaries: notConfigured,
       create: notConfigured,
       patch: notConfigured,
       delete: notConfigured,
     };
   }
+
+  // story.0061: a successful patch also records the (atom, item) pairs it cites; the route and the agent tool share
+  // this patch, and the record never fails or delays it. The adapter is a class instance whose methods live on its
+  // prototype and mutate instance state, so a spread would drop them and Object.create would split that state:
+  // the proxy overrides patch and binds every other method to the real adapter.
+  {
+    const citePairs = new CitePairRecorder(serviceDb.$client, logUsage);
+    const leased = doltgresWorkItems;
+    const patch: WorkItemsContentPort["patch"] = async (input, principalId) => {
+      const item = await leased.patch(input, principalId);
+      if (input.cites?.length) {
+        citePairs.record(item.id, item.revision, input.cites);
+      }
+      return item;
+    };
+    doltgresWorkItems = new Proxy(leased, {
+      get(target, prop) {
+        if (prop === "patch") return patch;
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  }
+
+  // task.0028: artifacts go through the work-items writer path. The artifact records its author for audit; no server check
+  // compares it with the subject's author. Undefined when DOLTGRES_URL is unset (the routes answer 503, nothing written).
+  const workItemArtifacts: WorkItemArtifactDeps | undefined =
+    doltgresWorkItems.artifacts
+      ? {
+          items: doltgresWorkItems,
+          artifacts: doltgresWorkItems.artifacts,
+          // A story validation names its origin; only this hub's own is accepted.
+          ownOrigin: env.APP_BASE_URL,
+        }
+      : undefined;
 
   // WorkItemCapability for AI tools (task.5282). `core__work_item_query` lists
   // through the Doltgres read path — the same `doltgresWorkItems.list` that
@@ -1097,6 +1247,9 @@ function createContainer(): Container {
   const workItemCapability = createWorkItemCapability({
     workItemQuery: workItemAdapter,
     workItemCommand: workItemAdapter,
+    moveReadings: moveMetrics.readings,
+    links: createCitationLinksPort(() => knowledgeStorePort),
+    log: (event) => log.warn(event, "work.items.envelope_degraded"),
     backlogReader: doltgresWorkItems,
     backlogWriter: {
       store: doltgresWorkItems,
@@ -1114,6 +1267,20 @@ function createContainer(): Container {
       }),
     nodePublicOrigin: env.APP_BASE_URL,
     knowledgeCapability,
+    // task.5448: the review reader tools follow the run's code subject (local hub for the operator's own
+    // node, the signed remote reader of a listed node otherwise; never the operator hub for another node).
+    scopedKnowledgeCapability: createScopedKnowledgeCapability({
+      local: knowledgeCapability,
+      nodeId: getNodeId(),
+      getSubjectNodeId: () => runCodeSubject()?.nodeId,
+      remoteFor: (subjectNodeId) => remoteKnowledgeCapabilityFor(subjectNodeId),
+    }),
+    readerNodePublicOrigin: () => {
+      const subject = runCodeSubject();
+      return subject && subject.nodeId !== getNodeId()
+        ? findServiceLinkTarget(subject.nodeId)?.origin
+        : undefined;
+    },
     edoCapability,
     metricsCapability,
     webSearchCapability,
@@ -1291,10 +1458,7 @@ function createContainer(): Container {
 
   // Redis client for run event streaming (ephemeral stream plane)
   // Per REDIS_IS_STREAM_PLANE: only transient data, no durable state
-  const redisClient = new Redis(env.REDIS_URL, {
-    lazyConnect: true,
-    maxRetriesPerRequest: 3,
-  });
+  const redisClient = createStreamRedisClient(env.REDIS_URL);
   const runStream = new RedisRunStreamAdapter(redisClient);
   const nodeStream = new RedisNodeStreamAdapter(redisClient);
 
@@ -1385,6 +1549,7 @@ function createContainer(): Container {
     toolSource,
     knowledgeContributionService,
     knowledgeStorePort,
+    knowledgeReadCounter,
     goalMetrics,
     goalProgress,
     edoCapability,
@@ -1397,6 +1562,7 @@ function createContainer(): Container {
     attributionStore: new DrizzleAttributionAdapter(serviceDb, getScopeId()),
     workItemQuery: workItemAdapter,
     doltgresWorkItems,
+    workItemArtifacts,
     workItemSessions,
     runStream,
     nodeStream,

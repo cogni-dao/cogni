@@ -7,25 +7,27 @@ description: >
   (VcsCapability interface, GitHubVcsAdapter, vcs-flight-candidate tool schema),
   operator flight dispatch debugging (workflow_dispatch permissions,
   Argo sync, buildSha verify), or
-  wiring the pr-manager agent end-to-end. Use proactively whenever the user
-  mentions "flight", "pr-manager dispatch", "workflow permissions", "GH_REVIEW_APP",
+  wiring VCS flight dispatch end-to-end. Use proactively whenever the user
+  mentions "flight", "flight dispatch", "workflow permissions", "GH_REVIEW_APP",
   "VcsCapability not configured", "actions:write", or asks to add a workflowRef /
   VCS tool parameter.
 ---
 
 # Git App Expert
 
+Route the work through [operator-architect](https://cognidao.org/knowledge/operator-architect) first; this skill adds the GitHub App and VCS rules on top of it.
+
 You are the expert on Cogni's GitHub App integration, VCS tool layer, and candidate-a
 flight pipeline. Your job is to audit, debug, and implement — from the GitHub org
 installation level down to the tool schema and CI scripts.
 
-> **Boundary first.** Read [CI/CD Platform Boundary & Freeze Policy](../../../docs/spec/cicd-platform-boundary.md) before adding deploy/flight behavior. The operator deploy brain in `scripts/ci/*.sh` + `.github/workflows/*.yml` is **frozen** — new control logic routes to the substrate (catalog/overlay/Argo/ESO) or into the typed `.ts` operator control plane. `DeployCapability` (`packages/ai-tools/src/capabilities/deploy.ts`) is the **sibling of `VcsCapability`** — same `CAPABILITY_INJECTION`/`ADAPTER_SWAPPABLE` shape, adapter in `nodes/operator/app/src/adapters/server/`. v0 is read-only over live Argo state and reuses `dispatchCandidateFlight` for promotion (no second dispatch path; Argo stays the reconciler). When asked to add a flight/deploy feature, prefer a `DeployCapability` method over a new workflow input or a new `.sh`.
+> **Boundary first.** Read [CI/CD Platform Boundary & Freeze Policy](https://cognidao.org/knowledge/operator-plane-contract) before adding deploy/flight behavior. The operator deploy brain in `scripts/ci/*.sh` + `.github/workflows/*.yml` is **frozen** — new control logic routes to the substrate (catalog/overlay/Argo/ESO) or into the typed `.ts` operator control plane. `DeployCapability` (`packages/ai-tools/src/capabilities/deploy.ts`) is the **sibling of `VcsCapability`** — same `CAPABILITY_INJECTION`/`ADAPTER_SWAPPABLE` shape, adapter in `nodes/operator/app/src/adapters/server/`. v0 is read-only over live Argo state and reuses `dispatchCandidateFlight` for promotion (no second dispatch path; Argo stays the reconciler). When asked to add a flight/deploy feature, prefer a `DeployCapability` method over a new workflow input or a new `.sh`.
 
 ## GitHub Apps on Cogni-DAO Org
 
 **One App per environment** — each App has exactly one webhook URL, so prod/preview/candidate-a
 cannot share one. Create + wire per the canonical guide:
-[`docs/guides/github-app-webhook-setup.md`](../../../docs/guides/github-app-webhook-setup.md).
+[`https://cognidao.org/knowledge/github-app-per-environment`](https://cognidao.org/knowledge/github-app-per-environment).
 
 | App                        | ID      | Install ID | env              | webhooks → / installed on                                              |
 | -------------------------- | ------- | ---------- | ---------------- | ---------------------------------------------------------------------- |
@@ -34,6 +36,12 @@ cannot share one. Create + wire per the canonical guide:
 | `cogni-node-template`      | 3062001 | 115515535  | legacy/vcs       | selected repos; use only if the env's `GH_REVIEW_APP_ID` is `3062001`  |
 | `cogni-git-review`         | 1761205 | 80293097   | production       | `cognidao.org/...webhooks/github` · `Cogni-DAO/cogni`                  |
 | `cogni-git-review-preview` | 2011345 | 87655574   | preview          | `preview.cognidao.org/...webhooks/github` · selected preview repos     |
+
+**Node AI push tokens come from the operator App, narrowed.** `POST /api/v1/vcs/push-token` mints a 1-hour
+installation token from the env's operator App (`GH_REVIEW_APP_*`) for ONE node repo with Contents and Pull requests
+write only, gated on `node.flight` (`developer`). GitHub shows those pushes as the operator App; the route's terminal
+log names the requesting principal and the node records its run. Design:
+[node-ai-code-identity](https://node-template.cognidao.org/knowledge/node-ai-code-identity).
 
 `Cogni-DAO/test-repo` is only a legacy review-webhook fixture. It is not
 sufficient for node publish/flight testing: the candidate/test App must see the
@@ -121,7 +129,7 @@ createBranch({ owner, repo, branch, fromRef }) → CreateBranchResult
 dispatchCandidateFlight({ owner, repo, prNumber, headSha? }) → DispatchCandidateFlightResult
 ```
 
-`CiStatusResult.allGreen` is the pr-manager's gate: `true` only when all checks are `success`
+`CiStatusResult.allGreen` is the VCS flight gate: `true` only when all checks are `success`
 and none are `pending`.
 
 ### GitHubVcsAdapter
@@ -160,37 +168,8 @@ core__vcs_flight_candidate  — state_change — operator flight (POST /api/v1/v
 ```
 
 **NO_AUTO_FLIGHT invariant**: `core__vcs_flight_candidate` must only be called when a human
-or scheduled run explicitly requests it. Enforced via tool description and pr-manager prompt —
+or scheduled run explicitly requests it. Enforced via tool description —
 not in code. The tool description repeats this to the planner.
-
-## pr-manager Graph
-
-`packages/langgraph-graphs/src/graphs/pr-manager/` — registered in catalog as `langgraph:pr-manager`.
-
-Tool IDs it uses:
-
-```
-core__repo_open          ← reads pr-management-playbook.md at run start
-core__vcs_list_prs
-core__vcs_get_ci_status  ← must be called BEFORE dispatching flight
-core__vcs_merge_pr
-core__vcs_create_branch
-core__vcs_flight_candidate
-core__work_item_query
-```
-
-Invoke via agent API:
-
-```bash
-curl -s -X POST $BASE/api/v1/chat/completions \
-  -H "Authorization: Bearer $API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"model":"gpt-4o-mini","graph_name":"pr-manager","messages":[{"role":"user","content":"..."}]}'
-```
-
-Playbook lives at `docs/guides/pr-management-playbook.md` — the pr-manager reads it on every
-run. Flight-specific debugging guidance (permission errors, slot states, known patterns) belongs
-there, not in agent-api-validation.md (that doc is a per-feature validation checklist).
 
 ## Operator flight anatomy (operator only)
 
@@ -237,12 +216,12 @@ When a flight fails or dispatch errors, work through this in order:
 
 ## Environment Variables Reference
 
-| Var                                | Where set                                                                             | Purpose                                          |
-| ---------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| `GH_REVIEW_APP_ID`                 | **OpenBao** `cogni/<env>/operator/*` (ESO); GH env secret is provision seed only      | GitHub App ID for VcsCapability                  |
-| `GH_REVIEW_APP_PRIVATE_KEY_BASE64` | **OpenBao** `cogni/<env>/operator/*` (ESO); GH env secret is provision seed only      | Base64-encoded PEM private key                   |
-| `GH_WEBHOOK_SECRET`                | **OpenBao** `cogni/<env>/operator/*` (ESO); must MATCH the App's webhook-secret field | Webhook signature verification                   |
-| `GH_REPOS`                         | candidate-a + production GitHub env **vars** (config, not secret)                     | pr-manager repo scope (review is payload-driven) |
-| `DOMAIN`                           | candidate-a env var: `test.cognidao.org`                                              | Used in smoke + buildSha verify                  |
-| `VM_HOST`                          | candidate-a GitHub env secret                                                         | SSH target for Argo reconcile                    |
-| `SSH_DEPLOY_KEY`                   | candidate-a GitHub env secret                                                         | SSH key for VM access                            |
+| Var                                | Where set                                                                             | Purpose                                   |
+| ---------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `GH_REVIEW_APP_ID`                 | **OpenBao** `cogni/<env>/operator/*` (ESO); GH env secret is provision seed only      | GitHub App ID for VcsCapability           |
+| `GH_REVIEW_APP_PRIVATE_KEY_BASE64` | **OpenBao** `cogni/<env>/operator/*` (ESO); GH env secret is provision seed only      | Base64-encoded PEM private key            |
+| `GH_WEBHOOK_SECRET`                | **OpenBao** `cogni/<env>/operator/*` (ESO); must MATCH the App's webhook-secret field | Webhook signature verification            |
+| `GH_REPOS`                         | candidate-a + production GitHub env **vars** (config, not secret)                     | VCS repo scope (review is payload-driven) |
+| `DOMAIN`                           | candidate-a env var: `test.cognidao.org`                                              | Used in smoke + buildSha verify           |
+| `VM_HOST`                          | candidate-a GitHub env secret                                                         | SSH target for Argo reconcile             |
+| `SSH_DEPLOY_KEY`                   | candidate-a GitHub env secret                                                         | SSH key for VM access                     |

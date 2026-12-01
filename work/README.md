@@ -21,9 +21,7 @@ tags: [work, meta]
 | Directory     | Purpose                                                                 |
 | ------------- | ----------------------------------------------------------------------- |
 | `charters/`   | Strategic themes (`chr.<slug>.md`)                                      |
-| `projects/`   | Phased roadmaps (`proj.<slug>.md`)                                      |
-| `handoffs/`   | Agent handoff packets (bounded, per work item)                          |
-| `_templates/` | Templates for charters, projects, items, handoffs                       |
+| `_templates/` | Charter template                                                        |
 | ~~`items/`~~  | Removed 2026-05-04 — work items now in prod Doltgres at `cognidao.org`. |
 
 ## Work Item Types
@@ -161,77 +159,24 @@ external_refs:
 | `labels`         | No          | CSV labels                                                                                                         |
 | `external_refs`  | No          | External URLs                                                                                                      |
 
-## Handoffs
-
-Handoffs are bounded, derived summaries that give the next developer (human or agent) enough context to resume work on a specific item. They are **not** canonical state — the work item is the source of truth.
-
-### Layout
-
-```
-work/handoffs/
-  {workItemId}.handoff.md                          # rolling (overwritten each run)
-  archive/{workItemId}/{YYYY-MM-DDTHH-MM-SS}.md   # snapshots (archived before overwrite)
-```
-
-### Contract
-
-Handoff files use the template at `_templates/handoff.md`. Required frontmatter:
-
-| Field          | Req | Description                           |
-| -------------- | --- | ------------------------------------- |
-| `id`           | Yes | Same as filename stem                 |
-| `type`         | Yes | `handoff`                             |
-| `work_item_id` | Yes | Parent work item ID (e.g. `bug.0004`) |
-| `status`       | Yes | `active` or `archived`                |
-| `created`      | Yes | YYYY-MM-DD                            |
-| `updated`      | Yes | YYYY-MM-DD                            |
-| `branch`       | No  | Git branch                            |
-| `last_commit`  | No  | Short SHA of last relevant commit     |
-
-Required sections (6 max):
-
-1. **Context** — 3-5 bullets, no prose
-2. **Current State** — facts only
-3. **Decisions Made** — link to spec/ADR/PR, not prose
-4. **Next Actions** — checklist, max 10 items
-5. **Risks / Gotchas** — max 5 bullets
-6. **Pointers** — key files, commands, dashboards
-
-### Limits
-
-| Constraint            | Limit                                      |
-| --------------------- | ------------------------------------------ |
-| Max lines             | 200                                        |
-| Max sections          | 6                                          |
-| Max links per section | 12                                         |
-| Stack traces          | max 30 lines                               |
-| Code blocks           | max 60 lines (link to file/commit instead) |
-| Full transcripts/logs | never (link to run log instead)            |
-
-### Rules
-
-- **HANDOFF_IS_DERIVED** — Handoffs summarize; canonical state lives in the work item
-- **HANDOFF_IS_BOUNDED** — Rolling handoff is regenerated, not appended; archive old versions
-- **NO_LOGS_IN_HANDOFF** — Raw tool calls, transcripts, and verbose logs belong in `work/runs/` or observability, not handoffs
-
 ## Hard Rules
 
 1. **ID_IMMUTABLE** — `id` never changes once assigned
-2. **PROJECTS_REF_BY_ID** — Projects reference work items by ID only, never by file path
-3. **ITEMS_NOT_IN_CODE** — Work items must not be referenced in code or docs/spec; only projects may reference item IDs
-4. **SPECS_ARE_AS_BUILT** — Specs describe what IS, not what WILL BE; roadmaps live in projects
-5. **ITEMS_ARE_PR_SIZED** — If an item spans multiple PRs, break it up
-6. **PR_LINKS_ITEM** — Every PR references exactly one Work Item ID (e.g., `WI: bug.0004`)
-7. **SLUG_RENAME_OK** — Renaming the slug portion of a filename is allowed; renaming `<type>.<num>` is forbidden
-8. **WORK_ITEMS_MOVE_TO_API** — New work items live in the Cogni API/Dolt source of truth, not a generated markdown index.
+2. **ITEMS_NOT_IN_CODE** — Work items must not be referenced in code or docs/spec
+3. **SPECS_ARE_AS_BUILT** — Specs describe what IS, not what WILL BE; roadmaps live in `story` work items
+4. **ITEMS_ARE_PR_SIZED** — If an item spans multiple PRs, break it up
+5. **PR_LINKS_ITEM** — Every PR references exactly one Work Item ID (e.g., `WI: bug.0004`)
+6. **SLUG_RENAME_OK** — Renaming the slug portion of a filename is allowed; renaming `<type>.<num>` is forbidden
+7. **WORK_ITEMS_MOVE_TO_API** — New work items live in the Cogni API/Dolt source of truth, not a generated markdown index.
 
 ## Agent Safety
 
 - All work-item reads and writes go through the Cogni API (`https://cognidao.org/api/v1/work/items`). The legacy `work/items/*.md` corpus was imported 2026-05-04 and removed; do not recreate it.
 - Do not create or update a generated work item index.
+- Do not write Markdown handoffs or project files. Handoff, rollout and plan state live in the work item (`summary` and `outcome`, reconciled in place with a PATCH `reason`). A `story` replaces a project file.
 - The server allocates new IDs in the `5000+` range; legacy IDs (`<5000`) are preserved from the markdown corpus.
 
 ## Related
 
-- [Documentation System](../docs/README.md)
-- [Spec + Project Lifecycle](../docs/spec/development-lifecycle.md)
+- [Documentation System](https://github.com/cogni-dao/cogni/blob/2321821e61dd12aa0cf75d235bd668ff65739109/docs/README.md)
+- [Spec + Project Lifecycle](https://node-template.cognidao.org/knowledge/work-item-status-machine)

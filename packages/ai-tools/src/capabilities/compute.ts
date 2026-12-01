@@ -18,7 +18,7 @@
  *     v1 write path bills a managed account in USD, so there is nothing to settle on-chain yet
  *     (vNext: pass-through billing per spawning account + programmatic crypto funding).
  * Side-effects: none (interface only)
- * Links: docs/spec/cicd-platform-boundary.md § "The next layer: a typed operator control plane",
+ * Links: https://cognidao.org/knowledge/operator-plane-contract § "The next layer: a typed operator control plane",
  *   story.5011 (preview balance-suspension incident), task.5044 (Akash write half),
  *   sibling of ./deploy DeployCapability.
  * @public
@@ -128,6 +128,12 @@ export interface ProvisionSpec {
   readonly placement?: ProvisionPlacement;
   /** Retain paid storage on ordinary teardown; retirement requires a separate audited operation. */
   readonly retentionPolicy?: "retain";
+  /**
+   * Actuator-wire policy field (bug.5670), not a provider concept. `"none"`: the operator lowered this
+   * release as a worker, so it binds no node database cell. Only the node-deploy sequencer may set it.
+   * Absent means the release is judged as the cell binder (fail closed).
+   */
+  readonly databaseBinding?: "none";
 }
 
 /** Lifecycle state of a provisioned workload, uniform across providers. */

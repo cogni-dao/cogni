@@ -446,6 +446,7 @@ services:
         "/app/nodes/operator/app/migrations",
       ]
     environment:
+      - NODE_NAME=operator
       - DATABASE_URL=${DATABASE_URL?DATABASE_URL is required}
     depends_on:
       postgres:
@@ -493,12 +494,12 @@ services:
       DOLTGRES_PASSWORD: ${DOLTGRES_PASSWORD:-doltgres}
       # DoltHub mirror creds — read by the entrypoint wrapper below. Optional:
       # when unset, the server starts normally and dolt_push fails with
-      # "no credentials" if attempted. See docs/runbooks/dolthub-remote-bootstrap.md.
+      # "no credentials" if attempted. See https://cognidao.org/knowledge/dolthub-mirror-bootstrap.
       DOLT_CREDS_JWK: ${DOLT_CREDS_JWK:-}
       DOLT_CREDS_KEYID: ${DOLT_CREDS_KEYID:-}
     # Wrap the default entrypoint to install Dolt creds before the server
     # starts. Script is a no-op when DOLT_CREDS_JWK/KEYID env are unset.
-    # See docs/runbooks/dolthub-remote-bootstrap.md.
+    # See https://cognidao.org/knowledge/dolthub-mirror-bootstrap.
     entrypoint: ["/usr/local/bin/install-creds.sh"]
     # Host port 5435 (5432 is Postgres); k3s pods reach via EndpointSlice → node InternalIP:5435.
     ports:
@@ -584,6 +585,11 @@ services:
   alloy:
     image: grafana/alloy:v1.14.0
     restart: unless-stopped
+    # bug.5608: uncapped alloy RSS ran 350-500 MiB (7-day max 573 MiB on candidate-a,
+    # 487 production) and helped starve the scheduler-worker restart (bug.5627).
+    # GOMEMLIMIT makes the Go GC hold the heap near 320 MiB; mem_limit only stops a
+    # runaway above the observed peak.
+    mem_limit: 640m
     # cAdvisor must see the host cgroup tree before it can discover Docker actors.
     cgroup: host
     networks:
@@ -622,6 +628,7 @@ services:
       - --server.http.listen-addr=0.0.0.0:12345
       - --storage.path=/var/lib/alloy
     environment:
+      - GOMEMLIMIT=320MiB
       - DEPLOY_ENVIRONMENT=${DEPLOY_ENVIRONMENT}
       - LOKI_WRITE_URL=${LOKI_WRITE_URL}
       - LOKI_USERNAME=${LOKI_USERNAME}

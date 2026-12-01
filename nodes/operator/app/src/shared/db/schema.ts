@@ -8,7 +8,7 @@
  *   operator-local ones in sibling files here.
  * Invariants: This file must not define any tables - only re-export from the package.
  * Side-effects: none
- * Links: docs/spec/packages-architecture.md
+ * Links: https://node-template.cognidao.org/knowledge/package-isolation-rules
  * @public
  */
 
@@ -25,6 +25,7 @@ export * from "@cogni/db-schema/profile";
 export * from "@cogni/db-schema/refs";
 export * from "@cogni/db-schema/scheduling";
 export * from "./akash-tx-allocations";
+export * from "./candidate-reset-requests";
 export * from "./compute-cost-intervals";
 export * from "./metric-observations";
 export * from "./node-migration-reports";

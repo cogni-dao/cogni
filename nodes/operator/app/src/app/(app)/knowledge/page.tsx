@@ -16,14 +16,14 @@
  *   `?mode=goals` deep-link (parsed with the published GoalsProgressSchema, so a
  *   malformed read degrades to the client fetch); otherwise both stay deferred.
  * Side-effects: IO (Doltgres reads via container port)
- * Links: [KnowledgeDashboardView](./view.tsx), ./_server/loaders.ts, docs/spec/knowledge-syntropy.md
+ * Links: [KnowledgeDashboardView](./view.tsx), ./_server/loaders.ts, https://node-template.cognidao.org/knowledge/knowledge-recall-path
  * @public
  */
 
 import { GoalsProgressSchema } from "@cogni-dao/metrics/contracts";
 import { redirect } from "next/navigation";
 
-import { loadGoalsProgress } from "@/app/_facades/metrics/goal-metrics.server";
+import { loadGoalsProgress } from "@/app/_facades/metrics.server";
 import { getContainer } from "@/bootstrap/container";
 import { getServerSessionUser } from "@/lib/auth/server";
 import {

@@ -7,10 +7,11 @@
  * Scope: Validates governance-managed payment, governance schedule, and activity ledger configuration structures. Does not enforce chain/token values (chain validation happens in accessor layer via chainId parameter).
  * Invariants: EVM address format required; activity sources require source_refs. REPO_SPEC_AUTHORITY — single canonical schema definition.
  * Side-effects: none
- * Links: .cogni/repo-spec.yaml, docs/spec/node-operator-contract.md
+ * Links: .cogni/repo-spec.yaml, https://node-template.cognidao.org/knowledge/node-sovereignty-contract
  * @public
  */
 
+import { RETIRED_SECRET_REFS_MESSAGE } from "@cogni/node-declarations";
 import { z } from "zod";
 
 /**
@@ -111,7 +112,7 @@ export type GovernanceScheduleSpec = z.infer<typeof governanceScheduleSchema>;
 /**
  * Schema for the unified `governance` section of repo-spec — the node/scope's
  * on-chain DAO identity (contracts + chain) AND its governance schedules.
- * (identity-model.md `scope_id (1)──(1) dao_address`: each scope has one DAO; this
+ * (https://cognidao.org/knowledge/identity-keys-no-overload `scope_id (1)──(1) dao_address`: each scope has one DAO; this
  * is its governance binding.) All fields optional — a node without on-chain
  * governance still validates; the DAO accessors return null when identity is incomplete.
  */
@@ -301,13 +302,19 @@ const serviceEnvKeySchema = z
     "service environment keys must be uppercase names"
   );
 
-export const nodeServiceSecretRefSchema = z
-  .object({ key: serviceEnvKeySchema })
-  .strict();
+/**
+ * `secret_refs` is retired (bug.5254). A node secret has ONE declaration: its entry in
+ * `.cogni/secrets-catalog.yaml`, whose `workloads` names the services that receive it. A repo-spec that
+ * still carries `secret_refs` (top level or on a service) is refused with the fixed message, never
+ * stripped (CD1: a declared field is never ignored). The message is owned by
+ * `@cogni-dao/node-declarations` (the node CI check and this deploy refusal share one literal).
+ */
+export { RETIRED_SECRET_REFS_MESSAGE };
 
-export type NodeServiceSecretRefSpec = z.infer<
-  typeof nodeServiceSecretRefSchema
->;
+/** The refused `secret_refs` field: absent parses, any value (even `[]`) fails with the fixed message. */
+const retiredSecretRefsSchema = z
+  .never({ message: RETIRED_SECRET_REFS_MESSAGE })
+  .optional();
 
 const relativeBuildPathSchema = z
   .string()
@@ -406,15 +413,8 @@ export const nodeServiceSpecSchema = z
         message: "A service may declare at most 16 sibling bindings",
       })
       .default({}),
-    /** Value-free logical secret needs; scope is derived outside Git. */
-    secret_refs: z
-      .array(nodeServiceSecretRefSchema)
-      .max(32)
-      .refine(
-        (refs) => new Set(refs.map((ref) => ref.key)).size === refs.length,
-        "secret_refs keys must be unique"
-      )
-      .default([]),
+    /** Retired (bug.5254): refused with a fixed message. Node secrets live in the catalog. */
+    secret_refs: retiredSecretRefsSchema,
     bind_host: z.literal("0.0.0.0").default("0.0.0.0"),
     /** Explicit for every declared service; environment policy owns recommended sizes. */
     resources: nodeServiceResourcesSchema,
@@ -422,6 +422,20 @@ export const nodeServiceSpecSchema = z
   .strict();
 
 export type NodeServiceSpec = z.infer<typeof nodeServiceSpecSchema>;
+
+/**
+ * A service as FROZEN in a recorded release (`artifactPlan.services`), read back on every sequencer
+ * tick, release GET and bundle lookup. Releases recorded before `secret_refs` was retired carry it
+ * (`[]` from the old default, or real keys). The stored path drops it and never acts on it: the secret
+ * keys a release delivers are the frozen `secretKeys`, not this field. The loud refusal belongs to the
+ * authoring surface only (the repo-spec parse). Never use this schema to parse a repo-spec.
+ */
+export const storedNodeServiceSpecSchema = z.preprocess((value) => {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return value;
+  const { secret_refs: _retired, ...rest } = value as Record<string, unknown>;
+  return rest;
+}, nodeServiceSpecSchema);
 
 // ---------------------------------------------------------------------------
 // Blue/green workloads (task.5400, story.5127): the deploy spec a release stores. A node declares
@@ -495,7 +509,11 @@ const workloadCompanionSchema = z
 
 export const nodeWorkloadSpecSchema = z
   .object({
-    /** Present only for the explicit Score/repo-spec companion bridge. */
+    /**
+     * The SDL service name of the routed container (the Score container key), when it is not the
+     * workload `name`. Set by the manifest lowering for a differing key, for companions and for
+     * qualification (task.5490); readers use `serviceName ?? name`.
+     */
     serviceName: serviceNameSchema.optional(),
     companions: z.array(workloadCompanionSchema).min(1).max(7).optional(),
     artifactPlan: z
@@ -505,7 +523,7 @@ export const nodeWorkloadSpecSchema = z
           .string()
           .regex(/^ghcr\.io\/[a-z0-9._-]+\/[a-z0-9._-]+$/),
         /** Frozen same-SHA build declarations, including services pruned in this environment. */
-        services: z.array(nodeServiceSpecSchema).min(1).max(8),
+        services: z.array(storedNodeServiceSpecSchema).min(1).max(8),
         bundleDigest: workloadImageSchema.optional(),
         selectedImages: z
           .record(serviceNameSchema, workloadImageSchema)
@@ -523,6 +541,13 @@ export const nodeWorkloadSpecSchema = z
      * replaces `image` with the digest and drops this flag once the sequencer pins it (write-once).
      */
     imagePending: z.literal(true).optional(),
+    /**
+     * True when this release is an explicit candidate database reset request (story.5036 slice 2,
+     * `POST /api/v1/deploy/databases/reset`). Set by the operator on a NEW release of the serving sha, NEVER by
+     * a manifest. The sequencer delivers `MIGRATION_RESET_REQUEST_ID=<this release's id>` (candidate-a only).
+     * App only. Absent = no reset requested.
+     */
+    resetRequested: z.literal(true).optional(),
     command: z.array(z.string().max(8192)).min(1).max(32).optional(),
     /** Container port. An http app is exposed on 80; a tcp state service on the same number. */
     port: z.number().int().min(1).max(65535),
@@ -551,8 +576,8 @@ export const nodeWorkloadSpecSchema = z
       .default([]),
     /**
      * Secret KEY NAMES (value-free) the operator delivers to an `app` from the node's own OpenBao
-     * bucket: the `cogni-node-app-v1` profile keys plus the node's declared `secret_refs`
-     * (task.5405). Set by the operator when it lowers a declaration at a source sha, NEVER by a
+     * bucket: the `cogni-node-app-v1` profile keys plus the catalog entries whose `workloads` names the
+     * app service (task.5405, bug.5254). Set by the operator when it lowers a declaration at a source sha, NEVER by a
      * manifest. Absent = the profile keys only. Operator/fleet credentials are refused at lowering.
      */
     secretKeys: z.array(serviceEnvKeySchema).max(64).optional(),
@@ -749,17 +774,6 @@ export const nodeDeploymentSchema = z
       } else {
         artifactsByName.set(service.artifact.name, service.artifact);
       }
-      const bindingKeys = new Set(Object.keys(service.bindings));
-      const conflictingSecret = service.secret_refs.find((ref) =>
-        bindingKeys.has(ref.key)
-      );
-      if (conflictingSecret) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["services", index, "secret_refs"],
-          message: `${conflictingSecret.key} cannot be both a sibling binding and a secret ref`,
-        });
-      }
     });
     if (
       deployment.services.filter((service) => service.visibility === "public")
@@ -884,13 +898,25 @@ export const nodeStateSpecSchema = z
   .object({
     database: z
       .object({
+        /**
+         * Placement for every promotion environment. Optional so a node can state only `reset`
+         * (story.5036): when present, all three keys stay required (no silent fallback).
+         */
         environments: z
           .object({
             "candidate-a": databasePlacementSchema,
             preview: databasePlacementSchema,
             production: databasePlacementSchema,
           })
-          .strict(),
+          .strict()
+          .optional(),
+        /**
+         * story.5036 (design v12, explicit-only): the node declares that its own migrator, in the image built at
+         * this sha, resets on a candidate-a `MIGRATION_RESET_REQUEST_ID` (`@cogni-dao/node-migrator`). The operator's
+         * `POST /api/v1/deploy/databases/reset` refuses (409 `reset_unsupported`) unless it reads this at the
+         * serving sha. Absent = unsupported. A claim travels with the build that implements it.
+         */
+        reset: z.literal("supported").optional(),
       })
       .strict(),
   })
@@ -974,7 +1000,7 @@ export type OperatorWalletSpec = z.infer<typeof operatorWalletSpecSchema>;
  * Privy wallet funds this one pinned address via a single constrained transfer
  * (OperatorWalletPort.withdrawToSteward); a human then completes each vendor
  * checkout in USDC. Deliberately node-generic and NOT named "operator" to avoid
- * overloading the operator node / operator wallet. See docs/design/node-steward-wallet.md.
+ * overloading the operator node / operator wallet. See https://node-template.cognidao.org/knowledge/steward-wallet-design.
  */
 export const stewardWalletSpecSchema = z.object({
   /** Checksummed EVM address of the human-custodied steward wallet (USDC on Base). */
@@ -1343,20 +1369,11 @@ export const repoSpecSchema = z
     deployment: nodeDeploymentSchema.optional(),
 
     /**
-     * story.5137 / task.5411 — secret KEY names the node's `app` workload needs BEYOND the
-     * `cogni-node-app-v1` profile keys. The node-deploy verb reads this; the legacy
-     * `deployment.services[].secret_refs` is still read as a fallback for nodes not yet migrated.
-     * Values live only in OpenBao; this lists names, never values.
+     * Retired (bug.5254): refused with a fixed message. A node secret is declared once, in
+     * `.cogni/secrets-catalog.yaml` with `workloads`. Declared here (and not left to `.passthrough()`) so a
+     * stale repo-spec fails loudly instead of its keys being silently dropped.
      */
-    secret_refs: z
-      .array(nodeServiceSecretRefSchema)
-      .optional()
-      .refine(
-        (refs) =>
-          refs === undefined ||
-          new Set(refs.map((r) => r.key)).size === refs.length,
-        "secret_refs keys must be unique"
-      ),
+    secret_refs: retiredSecretRefsSchema,
 
     /** Provider-neutral state substrate requested by this sovereign node. */
     state: nodeStateSpecSchema.optional(),

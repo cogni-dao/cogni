@@ -6,7 +6,7 @@ schema_version: "0.1.4"
 # Unique identity for this node deployment (infrastructure only).
 # Scopes ledger tables alongside scope_id. Never used for governance domain.
 # Generated once at init; must never change for an existing deployment.
-# See: docs/spec/identity-model.md
+# See: https://cognidao.org/knowledge/identity-keys-no-overload
 node_id: "4ff8eac1-4eba-4ed0-931b-b1fe4f64713d"
 
 # Governance domain (project). V0 default: 'default' (single-project node).
@@ -69,7 +69,7 @@ governance:
   signal_contract: "0x590FC79B9c925C377fA63F4AaF54cdbF4Ee273A1" # DAO's CogniSignal Contract Address
   chain_id: "8453" # Chain ID: Eth Sepolia testnet
   base_url: "https://proposal.cognidao.org" # v0 Base URL: cogni-proposal-launcher service
-  # Governance council schedules (charter-scoped per governance-council.md).
+  # Governance council schedules (charter-scoped).
   # Each triggers a sandbox agent run with a 1-word entrypoint. Cron: https://crontab.guru/
   schedules:
     - charter: HEARTBEAT
@@ -103,7 +103,7 @@ payments_in:
 # Outbound: human-custodied steward wallet that settles vendor invoices
 # (OpenRouter, Cherry) via manual USDC crypto checkout. Mirrors
 # nodes/operator/.cogni/repo-spec.yaml. MVP: reuse the governance approver wallet.
-# See docs/design/node-steward-wallet.md.
+# See https://node-template.cognidao.org/knowledge/steward-wallet-design.
 payments_out:
   steward_wallet:
     address: "0x070075F1389Ae1182aBac722B36CA12285d0c949"

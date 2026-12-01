@@ -16,18 +16,72 @@
 
 import { createHash } from "node:crypto";
 import {
+  createGrafanaMimirAdapter,
+  HttpLangfuseGatewayReceiptVerifier,
   HttpLangfuseOwnershipVerifier,
   HttpLangfuseReader,
   HttpLangfuseRootOwnershipVerifier,
   HttpLokiReader,
 } from "@/adapters/server";
-import type { LangfuseReaderPort, LokiReaderPort } from "@/ports";
+import type {
+  LangfuseReaderPort,
+  LokiInstantReaderPort,
+  LokiReaderPort,
+  MetricsQueryPort,
+} from "@/ports";
 import { getNodeId } from "@/shared/config/repoSpec.server";
 import { serverEnv } from "@/shared/env";
 import { TokenBucketRateLimiter } from "./http/rateLimiter";
 
 /** The operator's Loki reader, or null when `GRAFANA_URL`/`GRAFANA_SERVICE_ACCOUNT_TOKEN` are unset. */
 export function createLokiReader(): LokiReaderPort | null {
+  const env = serverEnv();
+  if (!env.GRAFANA_URL || !env.GRAFANA_SERVICE_ACCOUNT_TOKEN) {
+    return null;
+  }
+  return new HttpLokiReader({
+    grafanaUrl: env.GRAFANA_URL,
+    token: env.GRAFANA_SERVICE_ACCOUNT_TOKEN,
+  });
+}
+
+/**
+ * The operator's Mimir (Prometheus) instant reader for the substrate host-pressure goal calculator (bug.5613),
+ * or null when `GRAFANA_URL`/`GRAFANA_SERVICE_ACCOUNT_TOKEN` are unset. It reads through the governed Grafana
+ * datasource proxy (`createGrafanaMimirAdapter`). Datasource discovery runs on first use, not at boot, and a failed
+ * discovery is retried on the next read, so a Grafana outage at startup cannot pin the reader broken.
+ */
+export function createGoalPrometheusReader(): Pick<
+  MetricsQueryPort,
+  "queryInstant"
+> | null {
+  const env = serverEnv();
+  const { GRAFANA_URL: grafanaUrl, GRAFANA_SERVICE_ACCOUNT_TOKEN: token } = env;
+  if (!grafanaUrl || !token) {
+    return null;
+  }
+  let adapter: ReturnType<typeof createGrafanaMimirAdapter> | undefined;
+  const get = () => {
+    adapter ??= createGrafanaMimirAdapter({
+      grafanaUrl,
+      bearerToken: token,
+      timeoutMs: 10_000,
+    }).catch((error: unknown) => {
+      adapter = undefined;
+      throw error;
+    });
+    return adapter;
+  };
+  return { queryInstant: async (params) => (await get()).queryInstant(params) };
+}
+
+/**
+ * The same Loki reader with instant metric queries (`edge.caught@1` counts, story.5148), or null when unwired.
+ * One adapter, one token: this only widens the type the caller sees.
+ */
+export function createLokiMetricReader():
+  | (LokiReaderPort & LokiInstantReaderPort)
+  | null {
   const env = serverEnv();
   if (!env.GRAFANA_URL || !env.GRAFANA_SERVICE_ACCOUNT_TOKEN) {
     return null;
@@ -62,6 +116,10 @@ export function createLangfuseReader(): LangfuseReaderPort | null {
     ...(env.GRAFANA_URL && env.GRAFANA_SERVICE_ACCOUNT_TOKEN
       ? {
           rootOwnership: new HttpLangfuseRootOwnershipVerifier({
+            grafanaUrl: env.GRAFANA_URL,
+            token: env.GRAFANA_SERVICE_ACCOUNT_TOKEN,
+          }),
+          laneReceipts: new HttpLangfuseGatewayReceiptVerifier({
             grafanaUrl: env.GRAFANA_URL,
             token: env.GRAFANA_SERVICE_ACCOUNT_TOKEN,
           }),

@@ -5,6 +5,8 @@ description: Authoritative reference for the cogni-template test pyramid and pro
 
 # test-expert
 
+Route the work through [operator-architect](https://cognidao.org/knowledge/operator-architect) first; this skill adds the test pyramid and e2e topology rules on top of it.
+
 Reference desk for writing and debugging tests in this monorepo. Leads with the matrix; gotchas follow because half of test failures here trace back to one of eight repeated mistakes.
 
 There are two distinct things people lump together as "tests":
@@ -62,7 +64,7 @@ The full token-distribution loop has a **proven, product-code e2e** most agents 
 | `scripts/e2e/verify-publish-condition-on-fork.ts`   | The scoped `DistributionPublishCondition` answers ERC-165 so `DAO.grantWithCondition` doesn't revert, and `isGranted` allows ONLY the publish shape (positive + negative execute checks).                                                                                             | `pnpm tsx scripts/e2e/verify-publish-condition-on-fork.ts` against a running `scripts/e2e/start-fork.sh`.                                                                                                                                        | None — fork.                       |
 | `scripts/e2e/seed-toks2.mts` (+ `SEED_INCREMENT=1`) | Seeds a toks2 review epoch (or an increment folded onto the prior manifest) for the local-UI walk rig.                                                                                                                                                                                | `DATABASE_SERVICE_URL=… pnpm tsx scripts/e2e/seed-toks2.mts`.                                                                                                                                                                                    | None — local DB.                   |
 
-**GAP (known):** these are manual harnesses — `finalize-mint-claim.ts` is now `pnpm test:walk:dev` but NOT yet in CI (`ci.yaml`), and the fork-condition + toks2 rig have no `pnpm test:*` alias. Wiring `test:walk` into a CI lane (needs anvil + temporal + postgres) is the missing repeatable regression gate for tokenomics — same shape as the `env-e2e` gap above. Spec: `docs/spec/tokenomics-distribution.md` (§ "What is proven", § "Local rig vs production").
+**GAP (known):** these are manual harnesses — `finalize-mint-claim.ts` is now `pnpm test:walk:dev` but NOT yet in CI (`ci.yaml`), and the fork-condition + toks2 rig have no `pnpm test:*` alias. Wiring `test:walk` into a CI lane (needs anvil + temporal + postgres) is the missing repeatable regression gate for tokenomics — same shape as the `env-e2e` gap above. Spec: `https://node-template.cognidao.org/knowledge/distribution-lifecycle` (§ "What is proven", § "Local rig vs production").
 
 ## What agents can actually run locally
 
@@ -113,7 +115,7 @@ If the user is about to mock the database, push back — use **Component** with 
 
 ## Related but distinct: agent API validation
 
-When the user's question is "does the machine-agent API actually work end-to-end against canary or a local stack?" — that's **validation**, not testing. See `docs/guides/agent-api-validation.md`: a curl-based checklist for discover → register → execute graph → list runs → stream events. It's a human/agent-driven probe, not a CI suite. Point at that guide when the user is validating the agent API surface rather than writing a unit/component/stack test.
+When the user's question is "does the machine-agent API actually work end-to-end against canary or a local stack?" — that's **validation**, not testing. See `https://cognidao.org/knowledge/prove-node-agent-api`: a curl-based checklist for discover → register → execute graph → list runs → stream events. It's a human/agent-driven probe, not a CI suite. Point at that guide when the user is validating the agent API surface rather than writing a unit/component/stack test.
 
 ## Environment e2e test lane — GitHub App + DoltHub + flight
 
@@ -123,15 +125,15 @@ This is the production-like lane for questions such as "can the operator really 
 
 Current test topology:
 
-| Boundary              | Value / rule                                                                                                                                                                           | Source                                                                                                                  |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| GitHub App            | `cogni-operator-test` for candidate/test. It must be an env-scoped App, installed on the disposable mint org as **all repositories**, with `workflows:write`.                          | `.claude/skills/git-app-expert/SKILL.md`, `docs/guides/github-app-webhook-setup.md`, `docs/spec/node-ci-cd-contract.md` |
-| GitHub mint org       | `cogni-test-org` via `NODE_MINT_OWNER` and `NODE_TEMPLATE_OWNER`. Candidate/preview operators must not mint into `Cogni-DAO`.                                                          | `infra/k8s/overlays/{candidate-a,preview}/operator/kustomization.yaml`                                                  |
-| Parent pin repo       | `cogni-test-org/cogni-monorepo` via `NODE_SUBMODULE_PARENT_OWNER` / `NODE_SUBMODULE_PARENT_REPO` for test runs.                                                                        | `infra/k8s/overlays/candidate-a/operator/kustomization.yaml`                                                            |
-| DoltHub knowledge org | `cogni-test-nodes` via explicit `DOLTHUB_OWNER`. Production uses `cogni-dao`; non-prod must fail closed rather than silently creating prod knowledge repos.                            | `.claude/skills/database-expert/SKILL.md`, `docs/runbooks/dolthub-remote-bootstrap.md`                                  |
-| Control endpoint      | Candidate operator remains `https://test.cognidao.org`. This is where the test App calls operator APIs; it is not a node-workload DNS suffix.                                          | hub `test-fleet-parity-boundary`                                                                                        |
-| Deploy target         | Test-org Akash nodes serve at `https://<node>-test.cogni-testing.org` (live: `spawny-boi-test.cogni-testing.org`). Follow the release to `active`, then read `/version.buildSha` once. | hub `test-fleet-parity-boundary`, `nodes/operator/app/src/features/node-deploy/AGENTS.md`                               |
-| DNS credential        | The writer token is restricted to the `cogni-testing.org` zone and held by candidate-a OpenBao/ESO, never by `cogni-test-org`.                                                         | hub `test-fleet-parity-boundary`, `.claude/skills/cicd-secrets-expert/SKILL.md`                                         |
+| Boundary              | Value / rule                                                                                                                                                                           | Source                                                                                                                                                                    |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub App            | `cogni-operator-test` for candidate/test. It must be an env-scoped App, installed on the disposable mint org as **all repositories**, with `workflows:write`.                          | `.claude/skills/git-app-expert/SKILL.md`, `https://cognidao.org/knowledge/github-app-per-environment`, `https://node-template.cognidao.org/knowledge/node-ci-sovereignty` |
+| GitHub mint org       | `cogni-test-org` via `NODE_MINT_OWNER` and `NODE_TEMPLATE_OWNER`. Candidate/preview operators must not mint into `Cogni-DAO`.                                                          | `infra/k8s/overlays/{candidate-a,preview}/operator/kustomization.yaml`                                                                                                    |
+| Parent pin repo       | `cogni-test-org/cogni-monorepo` via `NODE_SUBMODULE_PARENT_OWNER` / `NODE_SUBMODULE_PARENT_REPO` for test runs.                                                                        | `infra/k8s/overlays/candidate-a/operator/kustomization.yaml`                                                                                                              |
+| DoltHub knowledge org | `cogni-test-nodes` via explicit `DOLTHUB_OWNER`. Production uses `cogni-dao`; non-prod must fail closed rather than silently creating prod knowledge repos.                            | `.claude/skills/database-expert/SKILL.md`, `https://cognidao.org/knowledge/dolthub-mirror-bootstrap`                                                                      |
+| Control endpoint      | Candidate operator remains `https://test.cognidao.org`. This is where the test App calls operator APIs; it is not a node-workload DNS suffix.                                          | hub `test-fleet-parity-boundary`                                                                                                                                          |
+| Deploy target         | Test-org Akash nodes serve at `https://<node>-test.cogni-testing.org` (live: `spawny-boi-test.cogni-testing.org`). Follow the release to `active`, then read `/version.buildSha` once. | hub `test-fleet-parity-boundary`, `nodes/operator/app/src/features/node-deploy/AGENTS.md`                                                                                 |
+| DNS credential        | The writer token is restricted to the `cogni-testing.org` zone and held by candidate-a OpenBao/ESO, never by `cogni-test-org`.                                                         | hub `test-fleet-parity-boundary`, `.claude/skills/cicd-secrets-expert/SKILL.md`                                                                                           |
 
 Recent PR context to know before changing this lane:
 
@@ -208,13 +210,12 @@ Triage in this order:
 
 ## References
 
-- `docs/guides/testing.md` — APP_ENV=test pattern + fake adapter conventions
-- `docs/guides/full-stack-testing.md` — stack-test specifics
-- `docs/guides/agent-api-validation.md` — machine-agent API validation checklist (validation, not testing)
-- `docs/guides/github-app-webhook-setup.md` — per-env GitHub App setup; `cogni-operator-test` is the candidate/test app
-- `docs/spec/node-ci-cd-contract.md` — submodule-pinned node CI/CD, test org identity, node-ref flight constraints
-- `docs/runbooks/dolthub-remote-bootstrap.md` — `DOLTHUB_OWNER`, DoltHub PAT, and Dolt push credential split
-- `work/projects/proj.system-test-architecture.md` — mock-LLM + FakeLlmAdapter strategy
+- `https://node-template.cognidao.org/knowledge/node-test-contract` — APP_ENV=test pattern + fake adapter conventions
+- `https://github.com/cogni-dao/cogni/blob/2321821e61dd12aa0cf75d235bd668ff65739109/docs/guides/full-stack-testing.md` — stack-test specifics
+- `https://cognidao.org/knowledge/prove-node-agent-api` — machine-agent API validation checklist (validation, not testing)
+- `https://cognidao.org/knowledge/github-app-per-environment` — per-env GitHub App setup; `cogni-operator-test` is the candidate/test app
+- `https://node-template.cognidao.org/knowledge/node-ci-sovereignty` — submodule-pinned node CI/CD, test org identity, node-ref flight constraints
+- `https://cognidao.org/knowledge/dolthub-mirror-bootstrap` — `DOLTHUB_OWNER`, DoltHub PAT, and Dolt push credential split
 - `nodes/operator/app/tests/external/AGENTS.md` — per-lane invariants for external tests
 - `.github/workflows/ci.yaml` — exact CI step list; compare against this matrix if anything above looks wrong
 - AGENTS.md, Local execution safety — which checks you may run locally

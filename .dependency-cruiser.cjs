@@ -20,6 +20,7 @@ const srcLayers = {
   bootstrap: "^nodes/operator/app/src/bootstrap",
   lib: "^nodes/operator/app/src/lib",
   auth: "^nodes/operator/app/src/auth\\.ts$",
+  instrumentation: "^nodes/operator/app/src/instrumentation(?:\\.node)?\\.ts$",
   proxy: "^nodes/operator/app/src/proxy\\.ts$",
   components: "^nodes/operator/app/src/components",
   styles: "^nodes/operator/app/src/styles",
@@ -61,6 +62,22 @@ module.exports = {
   allowedSeverity: "error",
 
   allowed: [
+    // Next's Edge-safe entry loads its Node-only instrumentation module.
+    {
+      from: { path: "^nodes/operator/app/src/instrumentation\\.ts$" },
+      to: { path: [layers.instrumentation] },
+    },
+    // Node startup may invoke only the local admission composition bridge.
+    {
+      from: { path: "^nodes/operator/app/src/instrumentation\\.node\\.ts$" },
+      to: {
+        path: [
+          layers.instrumentation,
+          "^nodes/operator/app/src/bootstrap/startup-preflight\\.ts$",
+        ],
+      },
+    },
+
     // core → core, types
     {
       from: { path: layers.core },
@@ -342,7 +359,7 @@ module.exports = {
       name: "no-internal-adapter-imports",
       severity: "error",
       from: {
-        path: "^nodes/operator/app/src/(?!adapters/server/)(?!auth\\.ts$)(?!bootstrap/container\\.ts$)(?!bootstrap/graph-executor\\.factory\\.ts$)(?!bootstrap/agent-discovery\\.ts$)(?!bootstrap/node-deploy-sequencer\\.ts$)(?!bootstrap/jobs/(syncGovernanceSchedules|reconcileCatalogNodeRegistry)\\.job\\.ts$)",
+        path: "^nodes/operator/app/src/(?!adapters/server/)(?!auth\\.ts$)(?!bootstrap/container\\.ts$)(?!bootstrap/graph-executor\\.factory\\.ts$)(?!bootstrap/agent-discovery\\.ts$)(?!bootstrap/node-deploy-sequencer\\.ts$)(?!bootstrap/jobs/(syncGovernanceSchedules|reconcileCatalogNodeRegistry|syncNodeAdmins)\\.job\\.ts$)",
       },
       to: {
         path: "^nodes/operator/app/src/adapters/server/(?!index\\.ts$).*\\.ts$",
@@ -635,7 +652,7 @@ module.exports = {
       from: {
         path: "^nodes/operator/app/src/",
         pathNot:
-          "^nodes/operator/app/src/(auth\\.ts|bootstrap/container\\.ts|bootstrap/jobs/(syncGovernanceSchedules|reconcileCatalogNodeRegistry)\\.job\\.ts)$",
+          "^nodes/operator/app/src/(auth\\.ts|bootstrap/container\\.ts|bootstrap/jobs/(syncGovernanceSchedules|reconcileCatalogNodeRegistry|syncNodeAdmins)\\.job\\.ts)$",
       },
       to: {
         path: "^nodes/operator/app/src/adapters/server/db/drizzle\\.service-client\\.ts$",
@@ -776,7 +793,6 @@ module.exports = {
       comment:
         "PURE_POLICY_NO_IO — policy modules must not import viem, " +
         "@polymarket/clob-client (any version), app/bootstrap, or any node/service code. " +
-        "See docs/design/poly-positions.md § Capability A. " +
         "Path is `nodes/<X>/(app|graphs)/` so within-package imports under " +
         "`nodes/poly/packages/market-provider/src/policy/` don't false-fire (task.0421).",
     },

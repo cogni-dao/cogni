@@ -55,6 +55,25 @@ export interface WorkloadKey {
 export const keyString = (k: WorkloadKey): string =>
   `${k.nodeId}/${k.env}/${k.workload}`;
 
+/**
+ * A test env's workload key (story.5159): `te` + 6 lowercase letters. One plain label (no hyphen, no digit), so
+ * `<slug>-<key>` is a sibling host the edge guard already admits.
+ */
+export const TEST_ENV_KEY_RE = /^te[a-z]{6}$/;
+export const isTestEnvKey = (workload: string): boolean =>
+  TEST_ENV_KEY_RE.test(workload);
+/**
+ * The env var `testEnvSpec` sets on every test env release spec. The key shape alone also matches real words
+ * (`template`, `terminal`, `telegram`, `temporal`), so anything that ACTS on a row (TTL stop, topology filter)
+ * needs the key shape AND this marker in the stored spec.
+ */
+export const TEST_ENV_MARKER_ENV = "COGNI_TEST_ENV";
+export const isTestEnvSpec = (spec: {
+  readonly name: string;
+  readonly env?: Readonly<Record<string, string>> | undefined;
+}): boolean =>
+  isTestEnvKey(spec.name) && spec.env?.[TEST_ENV_MARKER_ENV] === "1";
+
 export interface ReleaseRow extends WorkloadKey {
   readonly id: string;
   readonly sourceSha: string;
@@ -92,13 +111,32 @@ export function withResolvedImage(
 
 export type DesiredState = "running" | "stopped";
 
+/** Who asked to stop a workload and, for retained state, to destroy one lease (task.5491). */
+export interface StopRecord {
+  readonly requestedBy: string;
+  readonly at: string;
+  readonly destroy?:
+    | {
+        readonly dseq: string;
+        readonly by: string;
+        readonly at: string;
+      }
+    | undefined;
+}
+
 export interface DesiredRow extends WorkloadKey {
   readonly state: DesiredState;
   readonly releaseId: string;
   readonly updatedAt: Date;
   /** Durable game-day intent (an operator verb), consumed and cleared by the sequencer. */
   readonly gameDayRequestedAt?: Date | undefined;
+  /** The stop record; undefined while running, and for a row stopped by hand before the verb. */
+  readonly stop?: StopRecord | undefined;
 }
+
+export type RequestStopResult =
+  | { readonly ok: true; readonly desired: DesiredRow }
+  | { readonly ok: false; readonly reason: "not_found" | "release_changed" };
 
 /** Hard cap of persisted steps per attempt; the newest are kept (task.5400 observability). */
 export const MAX_ATTEMPT_STEPS = 100;
@@ -166,7 +204,10 @@ export const SERVED_ATTEMPT_PHASES: readonly AttemptPhase[] = [
   "lost",
 ];
 
-/** `egress` = source-IP admission (catalog `compute_egress_cidrs`); `mesh` = the env tailnet. */
+/**
+ * `egress` = source-IP admission (its catalog `compute_egress_cidrs` firewall rows were deleted by
+ * task.5428, so only drain and rollback history use it); `mesh` = the env tailnet.
+ */
 export type SubstrateTransport = "egress" | "mesh";
 
 /**
@@ -269,6 +310,12 @@ export interface PayerSpec {
    * node's catalog `required_placement_countries[<env>]` (task.5405). Absent = the actuator's default screening.
    */
   readonly placement?: { readonly requiredCountryCodes: readonly string[] };
+  /**
+   * `"none"` (bug.5670): the release was lowered as a worker, so it binds no node database cell and the
+   * actuator's cell guard does not judge it as the binder. Set only by `toPayerSpec` from the release's
+   * frozen `runtimeProfile`; absent means "judge as the binder".
+   */
+  readonly databaseBinding?: "none";
   readonly services: readonly {
     readonly name: string;
     readonly image: string;
@@ -377,6 +424,12 @@ export interface PayerPort {
   delete(req: {
     readonly cogniKey: string;
     readonly externalName: string;
+    /**
+     * task.5491: the explicit destroy of retained storage. Sent only by the sequencer, only for a stored,
+     * dseq-matched, audited destroy. Omitted from the wire when unset. The actuator still refuses a
+     * database cell with an applied binding.
+     */
+    readonly destroyRetainedData?: true | undefined;
   }): Promise<void>;
 }
 
@@ -498,8 +551,26 @@ export interface RecordReleaseInput extends WorkloadKey {
 
 export interface StorePort {
   getDesired(key: WorkloadKey): Promise<DesiredRow | undefined>;
-  /** Record a game-day intent on an existing desired row. False when the workload has no desired row. */
+  /**
+   * Record a game-day intent on a RUNNING desired row. False when the workload has no desired row or
+   * is stopped (a stopped workload has no lease to kill, and the intent would survive a restart).
+   */
   requestGameDay(key: WorkloadKey): Promise<boolean>;
+  /**
+   * The ONE writer of desired state `stopped` (task.5491, CD4). One transaction with a row lock:
+   * compare `releaseId` (else `release_changed`), set `stopped`, clear a pending game-day intent, stamp
+   * `updatedAt` and merge the stop record. The first stopper fills `requestedBy`/`at` (also for a row
+   * stopped by hand with no record); a `destroyDseq` sets or refreshes `destroy`; a repeat never clears
+   * a stored destroy.
+   */
+  requestStop(
+    key: WorkloadKey,
+    input: {
+      readonly by: string;
+      readonly releaseId: string;
+      readonly destroyDseq?: string | undefined;
+    }
+  ): Promise<RequestStopResult>;
   /** Clear a consumed game-day intent. */
   clearGameDay(key: WorkloadKey): Promise<void>;
   /** Desired rows for ONE deployment environment. A sequencer only ever lists its own env (CD4). */

@@ -101,11 +101,45 @@ describe("the vendored Score v1b1 schema", () => {
   });
 });
 
+describe("the SDL service name is the Score container key (task.5490)", () => {
+  it("names the routed service after its container key when the workload name differs", () => {
+    const [, canary] = lowerWorkloadManifest(parseWorkloadManifest(CANARY));
+    expect(canary).toMatchObject({ name: "canary", serviceName: "app" });
+  });
+
+  it("omits serviceName when the workload name equals the container key: that spec is byte-identical to before", () => {
+    const d = canaryDoc();
+    d.metadata.name = "app";
+    d.resources.db.id = "app-db";
+    const [, lowered] = lowerWorkloadManifest(
+      parseWorkloadManifest(stringify(d))
+    );
+    expect(lowered).toMatchObject({ name: "app" });
+    expect("serviceName" in (lowered as object)).toBe(false);
+  });
+
+  it("keeps the workload name as the release key and names a sandbox container after itself", () => {
+    const d = canaryDoc();
+    d.metadata.name = "red";
+    d.resources.db.id = "red-db";
+    d.containers.sandbox = d.containers.app;
+    delete d.containers.app;
+    const lowered = lowerWorkloadManifest(parseWorkloadManifest(stringify(d)));
+    expect(lowered.map((w) => [w.kind, w.name, w.serviceName])).toEqual([
+      ["state", "red-db", undefined],
+      ["app", "red", "sandbox"],
+    ]);
+  });
+});
+
 describe("the operator canary manifest", () => {
-  it("lowers to a NodeWorkloadSpec pair byte-identical to the pre-manifest deployment.workloads pair", () => {
-    const lowered = lowerWorkloadManifests([
+  it("lowers to a NodeWorkloadSpec pair byte-identical to the pre-manifest deployment.workloads pair, except the SDL service name (task.5490)", () => {
+    const loweredNamed = lowerWorkloadManifests([
       { path: CANARY_PATH, text: CANARY },
     ]);
+    // The canary's workload is `canary` and its container key is `app`: the only change is `serviceName`.
+    const lowered = loweredNamed.map(({ serviceName: _name, ...rest }) => rest);
+    expect(loweredNamed.map((w) => w.serviceName)).toEqual([undefined, "app"]);
     expect(sha256(JSON.stringify(JSON.parse(GOLDEN_TEXT)))).toBe(GOLDEN_SHA256);
     expect(sha256(JSON.stringify(lowered))).toBe(GOLDEN_SHA256);
     expect(JSON.stringify(lowered)).toBe(
@@ -515,6 +549,13 @@ describe("pass 2: Cogni policy refuses before any paid create", () => {
       "data_resource_id_is_workload_name",
     ],
     [
+      "a data-bearing id equal to a container key",
+      (d) => {
+        d.resources.db.id = "app";
+      },
+      "data_resource_id_is_container_key",
+    ],
+    [
       "a resource placeholder inside a larger variables value",
       (d) => {
         app(d).variables.DATABASE_URL = "${resources.db.url}?x=1";
@@ -659,6 +700,46 @@ describe("lowering rules", () => {
       nodeWorkloadSpecSchema.safeParse({ ...app0, image: "ghcr.io/x/y:latest" })
         .success
     ).toBe(false);
+  });
+
+  it("a stored release spec recorded with legacy secret_refs still parses, and the field is dropped (bug.5254)", () => {
+    const d = canaryDoc();
+    app(d).image = ".";
+    const m = parseWorkloadManifest(stringify(d));
+    const tag = `ghcr.io/cogni-dao/canary:sha-${"a".repeat(40)}`;
+    const app0 = lowerWorkloadManifest(m, { pendingImage: tag })[1];
+    const service = (name: string, extra: Record<string, unknown>) => ({
+      name,
+      artifact: { name },
+      port: 3200,
+      visibility: name === "app" ? "public" : "private",
+      bindings: {},
+      bind_host: "0.0.0.0",
+      resources: { cpu_units: 1, memory_mi: 512, storage_mi: 1024 },
+      ...extra,
+    });
+    const stored = {
+      ...app0,
+      artifactPlan: {
+        repository: "cogni-dao/canary",
+        imageRepository: "ghcr.io/cogni-dao/canary",
+        services: [
+          // `[]` is what the old `.default([])` froze into every row; real keys are poly's and red's rows
+          service("app", { secret_refs: [] }),
+          service("helper", { secret_refs: [{ key: "X" }] }),
+          service("plain", {}),
+        ],
+      },
+    };
+    const parsed = nodeWorkloadSpecSchema.safeParse(stored);
+    expect(parsed.success).toBe(true);
+    for (const frozen of parsed.success
+      ? (parsed.data.artifactPlan?.services ?? [])
+      : [])
+      expect(frozen).not.toHaveProperty("secret_refs");
+    expect(
+      parsed.success && parsed.data.artifactPlan?.services.map((s) => s.name)
+    ).toEqual(["app", "helper", "plain"]);
   });
 
   it("parses Kubernetes quantities", () => {
@@ -826,6 +907,30 @@ describe("cross-manifest rules (one node's whole .cogni/workloads/ at one sha)",
         }),
       ])
     ).toContain("data_resource_id_is_workload_name");
+  });
+
+  it("refuses a data-bearing id that equals ANOTHER manifest's container key (cross-file branch)", () => {
+    // The second manifest's own container is `web`, so the single-manifest check cannot fire: its db
+    // id `app` equals only the canary's container key.
+    const second = other("second", (d) => {
+      d.containers.web = d.containers.app;
+      delete d.containers.app;
+      d.resources.db.id = "app";
+    });
+    expect(() => parseWorkloadManifest(second.text)).not.toThrow();
+    let issues: { code: string; file?: string }[] = [];
+    try {
+      lowerWorkloadManifests([canary, second]);
+      expect.unreachable("must refuse");
+    } catch (error) {
+      issues = (error as WorkloadManifestError).issues;
+    }
+    expect(issues).toEqual([
+      expect.objectContaining({
+        code: "data_resource_id_is_container_key",
+        file: second.path,
+      }),
+    ]);
   });
 
   it("refuses a file whose name is not <metadata.name>.yaml", () => {

@@ -21,7 +21,7 @@
  *     reviewed app-source substrate runner only when workflow and app are the
  *     same commit; all remote or mismatched source flights stay on ci-src.
  * Side-effects: IO (reads workflow inputs; creates and removes owned temporary render/Git fixtures)
- * Links: docs/spec/ci-cd.md axioms 17-20, docs/spec/node-ci-cd-contract.md artifact contract
+ * Links: https://cognidao.org/knowledge/operator-pipeline-contract axioms 17-20, https://node-template.cognidao.org/knowledge/node-ci-sovereignty artifact contract
  * @public
  */
 
@@ -172,7 +172,7 @@ describe("candidate-a manifest source", () => {
                       {
                         name: "migrate-doltgres",
                         image,
-                        command: ["migrateOperatorAfterNativeDrain"],
+                        command: ["new-dolt-command"],
                         args: ["new-dolt-arg"],
                       },
                     ]
@@ -229,7 +229,7 @@ describe("candidate-a manifest source", () => {
       promote(oldDigest);
       // Historical preparation reproduces the mismatched old image/new export.
       expect(render().spec.template.spec.initContainers[1].command).toEqual([
-        "migrateOperatorAfterNativeDrain",
+        "new-dolt-command",
       ]);
       contract("restore");
       const prepared = render();
@@ -253,7 +253,7 @@ describe("candidate-a manifest source", () => {
       promote(newDigest);
       const final = render();
       expect(final.spec.template.spec.initContainers[1].command).toEqual([
-        "migrateOperatorAfterNativeDrain",
+        "new-dolt-command",
       ]);
       expect(
         final.spec.template.spec.initContainers.every(

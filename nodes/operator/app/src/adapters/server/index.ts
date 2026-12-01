@@ -33,7 +33,11 @@ export type {
   ExecutionScope,
 } from "./ai/execution-scope";
 // Execution scope (ALS) — per-run billing + actor context for tools
-export { getExecutionScope, runInScope } from "./ai/execution-scope";
+export {
+  findExecutionScope,
+  getExecutionScope,
+  runInScope,
+} from "./ai/execution-scope";
 export {
   type CompletionStreamFn,
   type CompletionStreamParams,
@@ -60,9 +64,19 @@ export {
   type LangGraphDevProviderConfig,
   LangGraphInProcAgentCatalogProvider,
   LangGraphInProcProvider,
+  type SubjectGrounding,
+  type SubjectGroundingLoader,
+  selectArchitectEntryId,
 } from "./ai/langgraph";
 export { LiteLlmAdapter } from "./ai/litellm.adapter";
 export { RedisRunStreamAdapter } from "./ai/redis-run-stream.adapter";
+export {
+  createRemoteKnowledgeCapability,
+  REMOTE_INDEX_LIMIT,
+  readIndexRows,
+  remoteFailureToExecutionCode,
+  toRemoteExecutionError,
+} from "./ai/remote-knowledge-capability";
 export {
   TavilyWebSearchAdapter,
   type TavilyWebSearchConfig,
@@ -152,6 +166,13 @@ export {
   type OperatorIdentityAttestationRepositoryConfig,
 } from "./identity/identity-attestation.adapter";
 export {
+  drizzleUsersForWallets,
+  extractRepoSpecApprovers,
+  NodeApproverReadError,
+  RepoSpecNodeApproverReader,
+  type RepoSpecNodeApproverReaderDeps,
+} from "./identity/repo-spec-node-approver-reader.adapter";
+export {
   ALCHEMY_ADAPTER_VERSION,
   AlchemyWebhookNormalizer,
 } from "./ingestion/alchemy-webhook";
@@ -159,7 +180,11 @@ export {
   GITHUB_ADAPTER_VERSION,
   GitHubWebhookNormalizer,
 } from "./ingestion/github-webhook";
-export { createGrafanaMimirAdapter } from "./metrics/grafana-mimir.adapter";
+export {
+  createGrafanaMimirAdapter,
+  discoverGrafanaMimirSource,
+  type GrafanaMimirSource,
+} from "./metrics/grafana-mimir.adapter";
 export {
   buildReliabilityReadinessQuery,
   type MimirAdapterConfig,
@@ -175,6 +200,7 @@ export {
   resolveCloudflareZoneId,
 } from "./node-deploy/cloudflare-dns.adapter";
 export { DeliveryKpiSource } from "./node-deploy/delivery-kpi-source.adapter";
+export { FleetObservationReader } from "./node-deploy/fleet-observation-reader.adapter";
 export { HttpProbe } from "./node-deploy/http-probe.adapter";
 export { ImageCatalogNodes } from "./node-deploy/image-catalog.adapter";
 export { ImageCatalogNodeSource } from "./node-deploy/image-catalog-source.adapter";
@@ -204,6 +230,7 @@ export {
   resolveNodeLiveness,
 } from "./node-registry/prod-liveness";
 export { DrizzleNodeMigrationReportStore } from "./observability/drizzle-node-migration-report.adapter";
+export { HttpLangfuseGatewayReceiptVerifier } from "./observability/langfuse-gateway-receipt.adapter";
 export { HttpLangfuseOwnershipVerifier } from "./observability/langfuse-ownership.adapter";
 export { HttpLangfuseReader } from "./observability/langfuse-reader.adapter";
 export { HttpLangfuseRootOwnershipVerifier } from "./observability/langfuse-root-ownership.adapter";
@@ -223,6 +250,7 @@ export {
   RipgrepAdapter,
   type RipgrepAdapterConfig,
 } from "./repo";
+export { GitHubCandidateBacklogSource } from "./review/candidate-backlog-source.adapter";
 // Review GitHub plane (worker-delegated PR review — bug.5000)
 export {
   CHECK_RUN_NAME as REVIEW_CHECK_RUN_NAME,

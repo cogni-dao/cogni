@@ -8,7 +8,7 @@ description: >
   a dead one, debugging a provision that "succeeded" but isn't serving, or when someone says
   "provision prod / candidate-b", "the new VM isn't up", "ImagePullBackOff after provision",
   "apex cut over to an empty VM", "525 after provision", "operator pod won't start".
-  Sibling to `docs/runbooks/fork-quickstart.md` (the forker's zero-to-green) — this is the
+  Sibling to `https://cognidao.org/knowledge/fork-quickstart-guide` (the forker's zero-to-green) — this is the
   operator's reference for ANY env on the hub.
 ---
 
@@ -59,7 +59,7 @@ A full provision is the default. The narrow, idempotent **day-2 heal** mode reco
 > 1. **Alloy `nodeId`→`node` Loki-label config.** Re-pushed + checksum-restarted by the substrate-readiness lane (`scripts/ci/reconcile-node-substrate.sh` → `reconcile-alloy-config.remote.sh`), which runs on **every** candidate-flight + promote — so even an app-only promote (`skip_infra: true`) lands it current. Idempotent; an unchanged config is a no-op.
 > 2. **Operator Grafana read creds** at `cogni/<env>/operator/{GRAFANA_URL,GRAFANA_SERVICE_ACCOUNT_TOKEN}`. The catalog row (`infra/secrets-catalog.yaml`, `service: operator`) + the operator ExternalSecret + provision **Phase 5e** (mints the `glsa_` read token from the one-time `GH_GRAFANA_CLOUD_ADMIN_TOKEN` and seeds **both** `_shared` AND `operator`) own this. A fresh provision wires it at birth.
 >
-> **If an OLD env (provisioned before Phase 5e seeded the operator path) lacks the creds:** re-run the standard provision, or seed `cogni/<env>/operator/GRAFANA_*` through the normal secret path (`secret-materialize.sh` / the substrate lane) — one Grafana stack serves every env (env is just a Loki label), so the same `glsa_` read token + URL is correct everywhere. Spec: `docs/spec/grafana-observability-access.md` §"Born observable".
+> **If an OLD env (provisioned before Phase 5e seeded the operator path) lacks the creds:** re-run the standard provision, or seed `cogni/<env>/operator/GRAFANA_*` through the normal secret path (`secret-materialize.sh` / the substrate lane) — one Grafana stack serves every env (env is just a Loki label), so the same `glsa_` read token + URL is correct everywhere. Spec: `https://cognidao.org/knowledge/node-log-proxy-contract` §"Born observable".
 
 ## Phase map (where things die)
 
@@ -131,8 +131,8 @@ curl -s https://<public-host>/readyz   # 200 — and curl /version, confirm buil
 
 ## Linked guides
 
-- [`docs/runbooks/fork-quickstart.md`](../../../docs/runbooks/fork-quickstart.md) — forker's zero-to-green (the human seam: bot PAT + minting secrets)
-- [`docs/guides/create-env.md`](../../../docs/guides/create-env.md) — env stand-up + the known e2e gaps
+- [`https://cognidao.org/knowledge/fork-quickstart-guide`](https://cognidao.org/knowledge/fork-quickstart-guide) — forker's zero-to-green (the human seam: bot PAT + minting secrets)
+- [`https://cognidao.org/knowledge/provision-an-environment`](https://cognidao.org/knowledge/provision-an-environment) — env stand-up + the known e2e gaps
 - [`/promote`](../promote/SKILL.md) — fill real per-node digests (the app layer; production is human-gated)
 - [`/cicd-secrets-expert`](../cicd-secrets-expert/SKILL.md) — minting vs runtime secrets, OpenBao/ESO, the quote/extraction traps
 - [`/devops-expert`](../devops-expert/SKILL.md) — pipeline + VM SSH policy (candidate-a write-OK, never prod)

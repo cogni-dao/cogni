@@ -16,7 +16,7 @@
  *   - MCP_NOT_SINGLETON: MCP connections use McpConnectionCache with reconnect-on-error + TTL backstop
  *   - MCP_RECONNECT_ON_ERROR: ErrorDetectingMcpToolSource invalidates cache on transport-level connection errors
  * Side-effects: global (module-scoped McpConnectionCache, cached sandbox provider promise)
- * Links: container.ts, NamespaceGraphRouter, GRAPH_EXECUTION.md, OBSERVABILITY.md, mcp-control-plane.md
+ * Links: container.ts, NamespaceGraphRouter, GRAPH_EXECUTION.md, OBSERVABILITY.md, https://node-template.cognidao.org/knowledge/mcp-tool-sources
  * @public
  */
 
@@ -56,6 +56,8 @@ import {
   runInScope,
 } from "@/adapters/server/ai/execution-scope";
 import { OPERATOR_CORE_TOOL_BUNDLE } from "@/bootstrap/ai/evaluation-baseline";
+import { createCommitFileReader } from "@/bootstrap/capabilities/node-code";
+import { createSubjectGroundingLoader } from "@/bootstrap/review/subject-grounding";
 import type {
   AiExecutionErrorCode,
   BillingContext,
@@ -341,7 +343,7 @@ const mcpLog = makeLogger({ component: "mcp-bootstrap" });
  *
  * This is the MVP seam — not the final control plane. Phase 1 replaces
  * `parseMcpConfigFromEnv()` with DB registry reads. The `getSource()` interface
- * stays the same. See docs/spec/mcp-control-plane.md.
+ * stays the same. See https://node-template.cognidao.org/knowledge/mcp-tool-sources.
  *
  * Invariants:
  *   - MCP_NOT_SINGLETON: Connections have bounded lifetime, not forever cache
@@ -577,7 +579,18 @@ function createInProcProvider(
             (await container.knowledgeStorePort?.getKnowledge(id))?.content ??
             null,
         }
-      : undefined
+      : undefined,
+    // task.5448: a review of ANOTHER node is grounded only from that node (its index, architect, origin and
+    // mission), read before any model call. The operator's own hub is never a fallback.
+    createSubjectGroundingLoader({
+      readCommitFile: createCommitFileReader({
+        appId: serverEnv().GH_REVIEW_APP_ID,
+        privateKeyBase64: serverEnv().GH_REVIEW_APP_PRIVATE_KEY_BASE64,
+        log: container.log,
+      }),
+      operatorBuildSha: serverEnv().APP_BUILD_SHA ?? null,
+      log: container.log,
+    })
   );
 }
 

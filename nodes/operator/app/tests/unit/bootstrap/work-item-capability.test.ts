@@ -13,6 +13,8 @@
  *     `WorkItemRevisionConflictError` into the ai-tools `WorkItemPatchConflictError`
  *   - NO_PRIORITY_GUARD (task.5306): a priority-0/1 patch writes through like any other priority;
  *     there is no bespoke node-admin gate on it
+ *   - MOVES_READ_AT_READ_TIME (story.0033): a read that returns exactly one item judges each move from the service's batched read; a page returns the stored moves and looks up nothing
+ *   - ONE_ITEM_ENVELOPE (task.0118): `read` also resolves each move's metric, KPI and goal and, on request, the first page of citation links; `query` never does
  * Side-effects: none
  * Links: src/bootstrap/capabilities/work-item.ts
  * @internal
@@ -39,6 +41,7 @@ import { WorkItemRevisionConflictError } from "@cogni/work-items/adapters/doltgr
 import { describe, expect, it, vi } from "vitest";
 
 import { createWorkItemCapability } from "@/bootstrap/capabilities/work-item";
+import { createMoveMetricPorts } from "@/bootstrap/capabilities/work-item-moves";
 
 function item(overrides: Partial<WorkItem> = {}): WorkItem {
   return {
@@ -357,11 +360,17 @@ describe("createWorkItemCapability", () => {
     const result = await cap.patch({
       id: "task.5282",
       expectedRevision: 4,
+      reason: "Raise the rank",
       set: { priority: 2, rank: 2 },
     });
 
     expect(store.patch).toHaveBeenCalledWith(
-      { id: "task.5282", expectedRevision: 4, set: { priority: 2, rank: 2 } },
+      {
+        id: "task.5282",
+        expectedRevision: 4,
+        reason: "Raise the rank",
+        set: { priority: 2, rank: 2 },
+      },
       "actor:system"
     );
     expect(result).toMatchObject({ priority: 2, rank: 2, revision: 5 });
@@ -378,12 +387,34 @@ describe("createWorkItemCapability", () => {
       backlogWriter: { store, principalId: "actor:system" },
     });
 
-    await cap.patch({ id: "task.5282", set: { labels: ["x"] } });
+    await cap.patch({
+      id: "task.5282",
+      reason: "Label it",
+      set: { labels: ["x"] },
+    });
 
     expect(store.patch).toHaveBeenCalledWith(
-      { id: "task.5282", set: { labels: ["x"] } },
+      { id: "task.5282", reason: "Label it", set: { labels: ["x"] } },
       "actor:system"
     );
+  });
+
+  it("passes a missing reason to the store, the one enforcer, which refuses it (task.0086)", async () => {
+    const md = markdownPorts();
+    const refused = Object.assign(new Error("reason is required"), {
+      name: "ChangeReasonInvalidError",
+    });
+    const store = { patch: vi.fn().mockRejectedValue(refused) };
+    const cap = createWorkItemCapability({
+      workItemQuery: md.query,
+      workItemCommand: md.command,
+      backlogWriter: { store, principalId: "actor:system" },
+    });
+
+    await expect(
+      cap.patch({ id: "task.5282", set: { labels: ["x"] } })
+    ).rejects.toBe(refused);
+    expect(store.patch).toHaveBeenCalledTimes(1);
   });
 
   it("maps the store's revision conflict to WorkItemPatchConflictError", async () => {
@@ -402,7 +433,12 @@ describe("createWorkItemCapability", () => {
     });
 
     const err = await cap
-      .patch({ id: "task.5282", expectedRevision: 4, set: { priority: 2 } })
+      .patch({
+        id: "task.5282",
+        expectedRevision: 4,
+        reason: "Raise priority",
+        set: { priority: 2 },
+      })
       .catch((e: unknown) => e);
 
     expect(err).toBeInstanceOf(WorkItemPatchConflictError);
@@ -426,7 +462,11 @@ describe("createWorkItemCapability", () => {
     });
 
     await expect(
-      cap.patch({ id: "task.5282", set: { summary: "x" } })
+      cap.patch({
+        id: "task.5282",
+        reason: "Edit summary",
+        set: { summary: "x" },
+      })
     ).rejects.toBe(denied);
   });
 
@@ -438,7 +478,12 @@ describe("createWorkItemCapability", () => {
     });
 
     await expect(
-      cap.patch({ id: "task.5282", expectedRevision: 4, set: { priority: 2 } })
+      cap.patch({
+        id: "task.5282",
+        expectedRevision: 4,
+        reason: "Raise priority",
+        set: { priority: 2 },
+      })
     ).rejects.toThrow("requires the Doltgres backlog writer");
     expect(md.command.patch).not.toHaveBeenCalled();
   });
@@ -454,10 +499,14 @@ describe("createWorkItemCapability", () => {
       backlogWriter: { store, principalId: "actor:system" },
     });
 
-    const result = await cap.patch({ id: "task.5282", set: { priority } });
+    const result = await cap.patch({
+      id: "task.5282",
+      reason: "Set priority",
+      set: { priority },
+    });
 
     expect(store.patch).toHaveBeenCalledWith(
-      { id: "task.5282", set: { priority } },
+      { id: "task.5282", reason: "Set priority", set: { priority } },
       "actor:system"
     );
     expect(result.id).toBe("task.5282");
@@ -485,10 +534,16 @@ describe("shared evaluation capability adoption", () => {
     const result = await capability.patch({
       id: scored.id,
       expectedRevision: 4,
+      reason: "Score it",
       set: { scores },
     });
     expect(store.patch).toHaveBeenCalledWith(
-      { id: scored.id, expectedRevision: 4, set: { scores } },
+      {
+        id: scored.id,
+        expectedRevision: 4,
+        reason: "Score it",
+        set: { scores },
+      },
       "actor:test"
     );
     expect(result).toMatchObject({
@@ -497,6 +552,226 @@ describe("shared evaluation capability adoption", () => {
       priority: 2,
       estimate: 7,
       revision: 5,
+    });
+  });
+});
+
+// story.0033: a one-item read (core__work_item_read) judges each move; a page does not.
+describe("work-item moves at read time", () => {
+  const OBS = "11111111-1111-4111-8111-111111111111";
+  const withMoves = item({
+    moves: [{ metricId: "m-1", direction: "up", baselineObservationId: OBS }],
+  });
+  const ok = (value: number) => ({
+    id: OBS,
+    metricId: "m-1",
+    status: "ok",
+    value,
+    observedAt: "2026-11-10T00:00:00.000Z",
+    definitionHash: "h",
+    calculatorVersion: "work.count@1",
+    paramsHash: "p",
+    node: "operator",
+    environment: "test",
+    dataScope: "node-members",
+    unit: "items",
+    window: {
+      start: "2026-11-09T23:00:00.000Z",
+      end: "2026-11-10T00:00:00.000Z",
+    },
+    sourceWatermarks: [{ source: "test", asOf: "2026-11-10T00:00:00.000Z" }],
+    viewState: "ok",
+    maxAgeSeconds: 7200,
+  });
+  const metrics = (baseline: number, current: number) => ({
+    workReadBatch: vi
+      .fn()
+      .mockResolvedValue([{ baseline: ok(baseline), current: ok(current) }]),
+  });
+  const capability = (
+    items: WorkItem[],
+    service: unknown,
+    extra: Partial<Parameters<typeof createWorkItemCapability>[0]> = {},
+    goals?: unknown
+  ) =>
+    createWorkItemCapability({
+      workItemQuery: markdownPorts().query,
+      workItemCommand: markdownPorts().command,
+      backlogReader: {
+        list: vi.fn().mockResolvedValue({
+          items,
+          pageInfo: { endCursor: null, hasMore: false },
+        }),
+      } as unknown as Pick<WorkItemQueryPort, "list">,
+      moveReadings: createMoveMetricPorts(
+        () => service as never,
+        goals ? () => goals as never : undefined
+      ).readings,
+      ...extra,
+    });
+
+  it("a read that returns one item adds the baseline, current reading and verdict", async () => {
+    const service = metrics(1, 3);
+    const [read] = await capability([withMoves], service).query({
+      ids: ["task.5282"],
+      limit: 1,
+    });
+    expect(read?.moves).toMatchObject([
+      {
+        metricId: "m-1",
+        direction: "up",
+        baselineObservationId: OBS,
+        baseline: { value: 1, observedAt: "2026-11-10T00:00:00.000Z" },
+        current: { value: 3, observedAt: "2026-11-10T00:00:00.000Z" },
+        moved: "as_declared",
+      },
+    ]);
+    expect(service.workReadBatch).toHaveBeenCalledOnce();
+    expect(service.workReadBatch).toHaveBeenCalledWith(
+      [{ metricId: "m-1", baselineObservationId: OBS }],
+      expect.any(AbortSignal)
+    );
+  });
+
+  it("a page of items returns the stored moves and looks up nothing", async () => {
+    const service = metrics(1, 3);
+    const items = await capability(
+      [withMoves, { ...withMoves, id: "task.5283" as WorkItemId }],
+      service
+    ).query({});
+    expect(items.map((entry) => entry.moves)).toEqual([
+      [{ metricId: "m-1", direction: "up", baselineObservationId: OBS }],
+      [{ metricId: "m-1", direction: "up", baselineObservationId: OBS }],
+    ]);
+    expect(service.workReadBatch).not.toHaveBeenCalled();
+  });
+
+  it("a deprecated metric reads unknown with metric_deprecated", async () => {
+    const service = {
+      workReadBatch: vi.fn().mockResolvedValue([
+        {
+          baseline: null,
+          current: null,
+          unknownReason: "metric_deprecated",
+        },
+      ]),
+    };
+    const [read] = await capability([withMoves], service).query({
+      ids: ["task.5282"],
+    });
+    expect(read?.moves?.[0]).toMatchObject({
+      moved: "unknown",
+      unknownReason: "metric_deprecated",
+    });
+    expect(service.workReadBatch).toHaveBeenCalledOnce();
+  });
+
+  it("with no metrics service the move reads unknown", async () => {
+    const [read] = await capability([withMoves], undefined).query({
+      ids: ["task.5282"],
+    });
+    expect(read?.moves?.[0]).toMatchObject({ moved: "unknown" });
+  });
+
+  it("the complete-read tool returns the judged moves", async () => {
+    const service = metrics(5, 2);
+    const down = item({
+      moves: [
+        { metricId: "m-1", direction: "down", baselineObservationId: OBS },
+      ],
+    });
+    const tool = createWorkItemReadImplementation({
+      workItemCapability: capability([down], service),
+    });
+    const result = await tool.execute({ id: "task.5282" }, {} as never);
+    expect(result.item.moves?.[0]).toMatchObject({
+      baseline: { value: 5 },
+      current: { value: 2 },
+      moved: "as_declared",
+    });
+  });
+
+  // task.0118: `read` is the single-item envelope; query and queryPage never resolve the chain.
+  describe("read (single-item envelope)", () => {
+    const goalsPort = {
+      listActiveGoals: vi.fn().mockResolvedValue([
+        {
+          id: "goal-1",
+          title: "Goal one",
+          evaluateAt: null,
+          kpiBindings: [
+            {
+              metricId: "m-1",
+              comparator: "gte",
+              target: { value: 5, unit: "items" },
+            },
+          ],
+        },
+      ]),
+    };
+    const chainService = (service: ReturnType<typeof metrics>) => ({
+      ...service,
+      describe: vi
+        .fn()
+        .mockResolvedValue([
+          { id: "m-1", title: "Metric one", unit: "items", display: "volume" },
+        ]),
+      kpi: vi.fn().mockResolvedValue({
+        viewState: "ok",
+        assessment: { status: "on_track" },
+      }),
+    });
+    const build = (
+      service: unknown,
+      readLinks?: (id: string) => Promise<never>
+    ) =>
+      capability(
+        [withMoves],
+        service,
+        readLinks ? { links: { firstPage: readLinks } } : {},
+        goalsPort
+      );
+
+    it("adds readings, the chain and (on request) links; query does not", async () => {
+      const service = chainService(metrics(1, 3));
+      const readLinks = vi
+        .fn()
+        .mockResolvedValue({ items: [], nextCursor: "n1" });
+      const cap = build(service, readLinks);
+      const read = await cap.read?.("task.5282", { includeLinks: true });
+      expect(read?.moves?.[0]).toMatchObject({
+        moved: "as_declared",
+        metric: { id: "m-1", title: "Metric one", unit: "items" },
+        kpi: { metricId: "m-1", comparator: "gte", status: "on_track" },
+        goal: { id: "goal-1", title: "Goal one" },
+      });
+      expect(read?.links).toEqual({ items: [], nextCursor: "n1" });
+      const [queried] = await cap.query({ ids: ["task.5282"], limit: 1 });
+      expect(queried?.moves?.[0]).not.toHaveProperty("kpi");
+      expect(queried).not.toHaveProperty("links");
+      expect(service.describe).toHaveBeenCalledOnce();
+    });
+
+    it("reads links as unavailable when no links reader is wired, and omits them unless asked", async () => {
+      const cap = build(chainService(metrics(1, 3)));
+      expect(
+        (await cap.read?.("task.5282", { includeLinks: true }))?.links
+      ).toEqual({ items: [], nextCursor: null, unavailable: true });
+      expect(await cap.read?.("task.5282")).not.toHaveProperty("links");
+      expect(await cap.read?.("task.9999")).toBeNull();
+    });
+
+    it("marks the chain unavailable, never absent-as-empty, when the metrics service cannot describe", async () => {
+      const service = {
+        ...metrics(1, 3),
+        describe: vi.fn().mockRejectedValue(new Error("definitions down")),
+      };
+      const read = await build(service).read?.("task.5282");
+      expect(read?.moves?.[0]).toMatchObject({
+        moved: "as_declared",
+        context: "unavailable",
+      });
+      expect(read?.moves?.[0]).not.toHaveProperty("kpi");
     });
   });
 });

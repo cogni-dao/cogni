@@ -38,7 +38,7 @@
  *   - BRANCH_HEAD_IS_LEASE: divergent reviewed trees are serialized by a synthetic commit parented
  *     on the observed deploy-ref head and a non-force ref update; stale writers fail closed.
  * Side-effects: IO (GitHub REST API)
- * Links: docs/spec/node-formation.md, task.0370, task.5083
+ * Links: https://cognidao.org/knowledge/node-formation-contract, task.0370, task.5083
  * @internal
  */
 
@@ -83,6 +83,7 @@ import {
   insertCaddyBlock,
   insertNetworkNode,
   insertSchedulerEndpoint,
+  NODE_APP_WORKLOAD_MANIFEST_DIR,
   NODE_APP_WORKLOAD_MANIFEST_PATH,
   NODE_DEPLOY_ENVS,
   NODE_FORMATION_ENVS,
@@ -90,9 +91,11 @@ import {
   nextFreeNodePort,
   type PlacementProvider,
   parseCatalogPlacement,
+  readSpecOperatorWalletAddress,
   renderCatalog,
   renderDistributionActivationSpec,
   renderNodeAppWorkloadManifest,
+  renderNodeWalletSpec,
   renderPaymentsActivationSpec,
   renderRepoSpec,
   schedulerEndpointPatchPath,
@@ -104,6 +107,7 @@ import {
   NODE_DEPLOYMENT_PROVIDERS,
   nodeAppBaseUrl,
 } from "@/shared/node-registry/placement";
+import { deriveCatalogRepoSpecPath } from "@/shared/node-registry/repo-spec-path";
 import {
   NODE_REPO_POLICY_PATH,
   type NodeRepoPolicy,
@@ -399,6 +403,8 @@ export interface ForkFromTemplateInput {
   readonly knowledgeRemote?: NodeKnowledgeRemote;
   /** One-line node mission (`intent.mission`); a starter seed is emitted when omitted. */
   readonly mission?: string;
+  /** Wallets written as `activity_ledger.approvers`: the node's admins (task.5494). The spawner's wallet. */
+  readonly approvers: readonly string[];
   /**
    * Repo whose optional `merge_queue` ruleset is copied onto the new node repo
    * (the deployment monorepo — `NODE_SUBMODULE_PARENT_*`). The required PR/check
@@ -1228,6 +1234,7 @@ export async function listCatalogNodesVia(
       repoUrl: `https://github.com/${source.owner}/${source.repo}`,
       repoOwner: source.owner,
       repoName: source.repo,
+      repoSpecPath: deriveCatalogRepoSpecPath(row.data),
       deployEnvs: row.data.envs,
       activityEnv: row.data.activity_env,
       ownerWallet: row.data.owner_wallet,
@@ -2652,7 +2659,7 @@ export class GitHubRepoWriter implements DeployPlanePort {
 
   /**
    * Grant a GitHub identity branch-push (Write) on a node repo — the operator App as the
-   * privilege bridge for the contributor golden path (rbac.md §6a, TRUST_BOUNDARY_IS_MERGE_NOT_PUSH).
+   * privilege bridge for the contributor golden path (https://cognidao.org/knowledge/authz-port-contract §6a, TRUST_BOUNDARY_IS_MERGE_NOT_PUSH).
    * The App installation supplies the privilege (`administration: write`); the agent never holds
    * standing GitHub admin. Idempotent: re-granting an existing collaborator is a GitHub no-op.
    * Returns the invitation id when GitHub creates a pending invite (an outside collaborator the agent
@@ -2684,7 +2691,7 @@ export class GitHubRepoWriter implements DeployPlanePort {
   }
 
   /**
-   * Revoke a node-repo collaborator (rbac.md §6a de-provision, on reject/revoke). Idempotent: a 404
+   * Revoke a node-repo collaborator (https://cognidao.org/knowledge/authz-port-contract §6a de-provision, on reject/revoke). Idempotent: a 404
    * (already not a collaborator) is treated as success so revocation is safe to retry.
    */
   async removeNodeCollaborator(input: {
@@ -2985,6 +2992,7 @@ export class GitHubRepoWriter implements DeployPlanePort {
         tokenContract: input.tokenContract,
         knowledgeRemote: input.knowledgeRemote,
         mission: input.mission,
+        approvers: input.approvers,
       })
     );
     // story.5137 / task.5411 — the node's app workload manifest, read by the node-deploy verb at
@@ -3001,6 +3009,35 @@ export class GitHubRepoWriter implements DeployPlanePort {
         domainRoot: this.config.forkDomainRoot,
       })
     );
+    // task.5480 — node-template may declare sibling workloads (its `canary` lane) on its own host.
+    // A born node declares only its app: every release validates the whole manifest set, so an
+    // inherited `canary.yaml` (host node-template-canary) would refuse the node's own releases.
+    const { data: templateTree } = await octokit.request(
+      "GET /repos/{owner}/{repo}/git/trees/{tree_sha}",
+      { owner, repo: slug, tree_sha: baseTreeSha, recursive: "1" }
+    );
+    if (templateTree.truncated)
+      throw deployPlaneError(
+        "template_tree_truncated",
+        `${owner}/${slug}@${baseCommitSha} tree is too large to read; refusing to mint`,
+        409
+      );
+    const inheritedManifests = templateTree.tree
+      .filter(
+        (e) =>
+          e.type === "blob" &&
+          e.path !== undefined &&
+          e.path.startsWith(`${NODE_APP_WORKLOAD_MANIFEST_DIR}/`) &&
+          e.path !== NODE_APP_WORKLOAD_MANIFEST_PATH
+      )
+      .map(
+        (e): GitTreeEntry => ({
+          path: e.path as string,
+          mode: "100644",
+          type: "blob",
+          sha: null,
+        })
+      );
     const { data: tree } = await octokit.request(
       "POST /repos/{owner}/{repo}/git/trees",
       {
@@ -3020,6 +3057,7 @@ export class GitHubRepoWriter implements DeployPlanePort {
             type: "blob",
             sha: workloadManifestSha,
           },
+          ...inheritedManifests,
         ],
       }
     );
@@ -3056,7 +3094,7 @@ export class GitHubRepoWriter implements DeployPlanePort {
       // inherits its template flag) + the `merge_queue` ruleset copied verbatim
       // from the monorepo. The queue is admin-opt-in on the monorepo, so when it
       // is not yet enabled there this is a clean skip (the node mirrors the
-      // monorepo: born queue-less). See docs/spec/merge-authority.md.
+      // monorepo: born queue-less). See https://cognidao.org/knowledge/vcs-merge-gate.
       await this.replicateMergeQueue(
         sourceOctokit,
         input.mergeQueueSourceOwner,
@@ -3549,7 +3587,7 @@ export class GitHubRepoWriter implements DeployPlanePort {
    * as `<slug>` scoped to `env` here.
    *
    * vNext: enable DNS_REVERSE_RECONCILE + reconcile-node-dns.sh prune — story.5020 W3b, see
-   * docs/design/operator-fleet-safety.md. When ON, this path constructs a CloudflareAdapter and calls
+   * https://cognidao.org/knowledge/fleet-capacity-design. When ON, this path constructs a CloudflareAdapter and calls
    * `@cogni/dns-ops` `removeDnsRecord` / `upsertDnsRecord`; we do NOT wire live Cloudflare creds in this PR.
    */
   private async dnsSeam(
@@ -3576,7 +3614,7 @@ export class GitHubRepoWriter implements DeployPlanePort {
       return;
     }
     // vNext: enable DNS_REVERSE_RECONCILE + reconcile-node-dns.sh prune — story.5020 W3b, see
-    // docs/design/operator-fleet-safety.md. The flag-on path constructs a CloudflareAdapter and calls
+    // https://cognidao.org/knowledge/fleet-capacity-design. The flag-on path constructs a CloudflareAdapter and calls
     // `@cogni/dns-ops` removeDnsRecord/upsertDnsRecord; live creds are deliberately NOT wired in this PR.
     throw deployPlaneError(
       "dns_reconcile_not_wired",
@@ -3604,8 +3642,9 @@ export class GitHubRepoWriter implements DeployPlanePort {
 
   /**
    * Payment-activation write-back into the NODE'S OWN repo (not the operator monorepo): read the
-   * node repo's `.cogni/repo-spec.yaml` on `main`, splice in `node_wallet.address` +
-   * `payments_in.credits_topup.*` (95/5 at-cost) + `payments.status: active`, and open (or reuse)
+   * node repo's `.cogni/repo-spec.yaml` on `main`, splice in `payments_in.credits_topup.*`
+   * (95/5 at-cost) + `payments.status: active` (no wallet block: the node declares
+   * `operator_wallet.address` itself, bug.5656), and open (or reuse)
    * a PR carrying that one-file change. The {owner, repo} here is the node's OWN repo identity
    * (`NODE_MINT_OWNER`/slug), built by the route exactly like `publish` builds it.
    *
@@ -3627,9 +3666,9 @@ export class GitHubRepoWriter implements DeployPlanePort {
     const branch = `cogni-operator/activate-payments-${slug}`;
     const title = `feat(payments): activate ${slug} payment rails`;
     const body =
-      `Activates \`${slug}\`'s payment loop. Writes the node's own wallet + Split into ` +
-      "`.cogni/repo-spec.yaml`:\n\n" +
-      `- \`node_wallet.address\` = \`${input.nodeWalletAddress}\`\n` +
+      `Activates \`${slug}\`'s payment loop. Writes the Split into ` +
+      "`.cogni/repo-spec.yaml`. The node's wallet is the `operator_wallet.address` this repo-spec " +
+      `already declares (\`${input.nodeWalletAddress}\`); this PR does not write a wallet.\n\n` +
       `- \`payments_in.credits_topup.receiving_address\` (Split) = \`${input.splitAddress}\`\n` +
       `- \`payments.status: active\` (95/5 at-cost economics)\n\n` +
       "Inbound USDC routes to this node's own Split, then funds its AI credits. " +
@@ -3651,7 +3690,6 @@ export class GitHubRepoWriter implements DeployPlanePort {
     }
 
     const nextSpec = renderPaymentsActivationSpec(currentSpec, {
-      nodeWalletAddress: input.nodeWalletAddress,
       splitAddress: input.splitAddress,
     });
     if (
@@ -3714,6 +3752,124 @@ export class GitHubRepoWriter implements DeployPlanePort {
         },
       ],
       message: `feat(payments): activate ${slug} payment rails`,
+      branch,
+      pr: { title, body },
+    });
+    await this.updatePrBody(octokit, owner, repo, result.prNumber, title, body);
+    return { status: "pr_opened", ...result };
+  }
+
+  /**
+   * Record the wallet the wizard created for the node in the NODE'S OWN repo (story.0083): read
+   * `.cogni/repo-spec.yaml` on `main`, splice in `operator_wallet.address` and nothing else, and open
+   * (or reuse) a PR carrying that one-file change.
+   *
+   * ADDRESS_ONLY: writes ONLY `operator_wallet.address`. The payment-prereqs route reads it back from
+   * `main` after the merge; this PR is the only path from the wizard's wallet into git.
+   * NEVER_OVERWRITE: a spec on `main` that already names a DIFFERENT wallet is a typed 409
+   * `wallet_already_declared`; the same wallet is `no_changes`.
+   * IDEMPOTENT: an open PR on the same branch that already carries this address is reused; a stale
+   * one is force-updated through the same upsert path.
+   */
+  async openNodeWalletPr(input: {
+    owner: string;
+    repo: string;
+    slug: string;
+    walletAddress: string;
+  }): Promise<
+    | { status: "pr_opened"; prNumber: number; prUrl: string }
+    | { status: "no_changes" }
+  > {
+    const { owner, repo, slug, walletAddress } = input;
+    const octokit = await this.getOctokit(owner, repo);
+    const branch = `cogni-operator/node-wallet-${slug}`;
+    const title = `feat(payments): declare ${slug} operator wallet`;
+    const body =
+      `Declares \`${slug}\`'s operator wallet. Writes one fact into \`.cogni/repo-spec.yaml\`: ` +
+      `\`operator_wallet.address\` = \`${walletAddress}\`.\n\n` +
+      "The wallet was created by the node owner from the operator wizard and is owned by a key that " +
+      "lives only in the node owner's browser recovery file. The operator never holds that key. " +
+      "After this merges, the wizard's payment prerequisites step reads the address from `main`.\n\n" +
+      "_Authored automatically by cogni-operator when the node owner created the node wallet._";
+
+    const currentSpec = await this.fetchFileText({
+      owner,
+      repo,
+      path: ".cogni/repo-spec.yaml",
+      ref: "main",
+    });
+    if (currentSpec === null) {
+      throw deployPlaneError(
+        "repo_spec_missing",
+        `node repo-spec not found at ${owner}/${repo}:.cogni/repo-spec.yaml`,
+        422
+      );
+    }
+
+    const declared = readSpecOperatorWalletAddress(currentSpec);
+    if (declared !== null) {
+      if (declared.toLowerCase() === walletAddress.toLowerCase()) {
+        return { status: "no_changes" };
+      }
+      throw deployPlaneError(
+        "wallet_already_declared",
+        `${owner}/${repo} repo-spec already declares a different operator_wallet.address`,
+        409
+      );
+    }
+
+    const nextSpec = renderNodeWalletSpec(currentSpec, walletAddress);
+
+    const existingPr = await this.findOpenPrForBranch(octokit, owner, repo, {
+      branch,
+      title,
+    });
+    if (existingPr) {
+      const pendingSpec = await this.fetchFileText({
+        owner,
+        repo,
+        path: ".cogni/repo-spec.yaml",
+        ref: branch,
+      });
+      const pendingAddress =
+        pendingSpec === null
+          ? null
+          : readSpecOperatorWalletAddress(pendingSpec);
+      if (
+        pendingAddress !== null &&
+        pendingAddress.toLowerCase() === walletAddress.toLowerCase()
+      ) {
+        await this.updatePrBody(
+          octokit,
+          owner,
+          repo,
+          existingPr.prNumber,
+          title,
+          body
+        );
+        return { status: "pr_opened", ...existingPr };
+      }
+    }
+
+    const { baseCommitSha, baseTreeSha } = await this.resolveMainBase(
+      octokit,
+      owner,
+      repo
+    );
+    const blobSha = await this.createBlob(octokit, owner, repo, nextSpec);
+
+    const result = await this.commitTreeAndOpenPr(octokit, owner, repo, slug, {
+      baseCommitSha,
+      baseTreeSha,
+      entries: [
+        {
+          path: ".cogni/repo-spec.yaml",
+          mode: "100644",
+          type: "blob",
+          sha: blobSha,
+        },
+      ],
+      message: title,
       branch,
       pr: { title, body },
     });
@@ -5068,7 +5224,7 @@ export class GitHubRepoWriter implements DeployPlanePort {
    * ruleset this is a clean SKIP (logged, not an error): the node mirrors the monorepo
    * and is born queue-less. Once an admin enables the queue ruleset on the monorepo,
    * every subsequently-formed node inherits it automatically. Idempotent on the target
-   * (find-by-name → PUT, else POST). See docs/spec/merge-authority.md.
+   * (find-by-name → PUT, else POST). See https://cognidao.org/knowledge/vcs-merge-gate.
    */
   private async replicateMergeQueue(
     sourceOctokit: Octokit,

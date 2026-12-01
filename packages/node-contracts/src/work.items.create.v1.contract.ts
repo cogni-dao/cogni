@@ -9,13 +9,15 @@
  *   - Contract remains stable; breaking changes require new version
  *   - All consumers use z.infer types
  *   - ID is server-allocated by default; client-supplied `id` is allowed for ID-preserving bulk imports (legacy markdown corpus → Doltgres). Server validates the format and rejects collisions with existing rows.
- *   - status defaults to "needs_triage" if not provided
+ *   - status is "needs_triage" or absent (CREATE_IS_TRIAGE_ONLY, task.0122): triage routes new work
  *   - node defaults to "shared"
+ *   - MOVES_SERVER_PINS_BASELINE (story.0033): `moves` is `[{ metricId, direction }]`, at most 3; the store pins each new entry's baseline, so a create never carries one.
  * Side-effects: none
- * Links: /api/v1/work/items route, docs/spec/work-items-port.md, work/items/task.0423.doltgres-work-items-source-of-truth.md
+ * Links: /api/v1/work/items route, https://node-template.cognidao.org/knowledge/work-items-port-contract
  * @internal
  */
 
+import { WorkItemMovesInputSchema } from "@cogni/work-items";
 import { z } from "zod";
 
 import {
@@ -31,18 +33,8 @@ const SubjectRefSchema = z.discriminatedUnion("kind", [
 
 const WorkItemTypeSchema = z.enum(["task", "bug", "story", "spike", "subtask"]);
 
-const WorkItemStatusSchema = z.enum([
-  "needs_triage",
-  "needs_research",
-  "needs_design",
-  "needs_implement",
-  "needs_closeout",
-  "needs_merge",
-  "done",
-  "blocked",
-  "cancelled",
-]);
-
+/** CREATE_IS_TRIAGE_ONLY (task.0122): a new item enters at needs_triage; triage routes it. Any other status is a 400 here and a refusal in the store. */
+const CreateStatusSchema = z.literal("needs_triage");
 export const workItemsCreateOperation = {
   id: "work.items.create.v1",
   summary: "Create a new work item",
@@ -57,7 +49,7 @@ export const workItemsCreateOperation = {
     title: z.string().min(1).max(500),
     summary: z.string().optional(),
     outcome: z.string().optional(),
-    status: WorkItemStatusSchema.optional(),
+    status: CreateStatusSchema.optional(),
     node: z.string().optional(),
     projectId: z.string().optional(),
     parentId: z.string().optional(),
@@ -65,6 +57,8 @@ export const workItemsCreateOperation = {
     rank: z.number().int().optional(),
     estimate: z.number().int().optional(),
     scores: WorkItemScoresInputSchema.optional(),
+    // story.0033: a new item names the metrics it moves when it is filed. The server pins each baseline.
+    moves: WorkItemMovesInputSchema.optional(),
     labels: z.array(z.string()).optional(),
     specRefs: z.array(z.string()).optional(),
     assignees: z.array(SubjectRefSchema).optional(),

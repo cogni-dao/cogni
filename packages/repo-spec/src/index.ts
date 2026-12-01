@@ -7,10 +7,33 @@
  * Scope: Zod schemas, parseRepoSpec() function, typed accessor functions. Does not perform I/O, caching, or side effects.
  * Invariants: REPO_SPEC_AUTHORITY — single canonical parser for Node and Operator code. NO_CROSS_IMPORTS — no src/ or services/ imports.
  * Side-effects: none
- * Links: .cogni/repo-spec.yaml, docs/spec/node-operator-contract.md
+ * Links: .cogni/repo-spec.yaml, https://node-template.cognidao.org/knowledge/node-sovereignty-contract
  * @public
  */
 
+export {
+  catalogSecretKeysFor,
+  NODE_SECRETS_CATALOG_PATH,
+  type NodeSecretsCatalogEntry,
+  parseNodeSecretsCatalog,
+  type SecretCapability,
+  SecretCapabilitySchema,
+  SecretEnvironmentSchema,
+  type SecretGenerate,
+  SecretGenerateSchema,
+  type SecretSyncTarget,
+  SecretSyncTargetSchema,
+  type SecretsCatalogEntry,
+  SecretsCatalogEntrySchema,
+  SecretsCatalogError,
+  SecretsCatalogFileSchema,
+  type SecretsCatalogIssue,
+  type SecretsCatalogIssueCode,
+  type SecretTier,
+  SecretTierSchema,
+  type SecretTransform,
+  SecretTransformSchema,
+} from "@cogni/node-declarations";
 export {
   type DaoConfig,
   type DaoTokenDistributionConfig,
@@ -24,7 +47,6 @@ export {
   extractKnowledgeConfig,
   extractLedgerApprovers,
   extractLedgerConfig,
-  extractNodeAppSecretRefs,
   extractNodeBrandColor,
   extractNodeBrandIcon,
   extractNodeHook,
@@ -86,7 +108,6 @@ export {
   COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
   COGNI_WORKFLOW_WORKER_V1_REQUIRED_SECRET_KEYS,
   LEGACY_DEFAULT_NODE_DEPLOYMENT,
-  missingRuntimeProfileSecretKeys,
   renderNodeDeploymentYaml,
   resolveRuntimeProfileSecretRefs,
 } from "./node-app-deployment.js";
@@ -126,7 +147,6 @@ export {
   type NodeServiceArtifactSpec,
   type NodeServiceResourcesSpec,
   type NodeServiceRuntimeProfileSpec,
-  type NodeServiceSecretRefSpec,
   type NodeServiceSpec,
   type NodeWorkloadSpec,
   nodeDeploymentSchema,
@@ -136,7 +156,6 @@ export {
   nodeServiceArtifactSchema,
   nodeServiceResourcesSchema,
   nodeServiceRuntimeProfileSchema,
-  nodeServiceSecretRefSchema,
   nodeServiceSpecSchema,
   nodeWorkloadExposeSchema,
   nodeWorkloadSpecSchema,
@@ -144,6 +163,7 @@ export {
   operatorWalletSpecSchema,
   type PoolConfigSpec,
   poolConfigSpecSchema,
+  RETIRED_SECRET_REFS_MESSAGE,
   type RepoSpec,
   type ReviewConfig as ReviewConfigSpec,
   type Rule,

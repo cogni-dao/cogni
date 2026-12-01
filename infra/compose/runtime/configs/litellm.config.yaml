@@ -91,16 +91,6 @@ model_list:
         cogni:
           default_thinking: true
 
-  # Qwen 3 Next 80B Thinking — OSS reasoning, high value.  ($0.15 → $1.20, 262K)
-  - model_name: qwen3-next-thinking
-    litellm_params:
-      model: openrouter/qwen/qwen3-next-80b-a3b-thinking
-      api_key: "os.environ/OPENROUTER_API_KEY"
-    model_info:
-      display_name: "Qwen 3 Next 80B Thinking"
-      is_free: false
-      provider_key: "qwen"
-
   # MiniMax M3 — OSS, 1M context, reasoning.  ($0.30 → $1.20, 1M)
   - model_name: minimax-m3
     litellm_params:
@@ -111,20 +101,54 @@ model_list:
       is_free: false
       provider_key: "minimax"
 
-  # Kimi K2 Thinking — Moonshot OSS reasoner, fallback_thinking.  ($0.60 → $2.50, 262K)
-  - model_name: kimi-k2-thinking
-    litellm_params:
-      model: openrouter/moonshotai/kimi-k2-thinking
-      api_key: "os.environ/OPENROUTER_API_KEY"
-    model_info:
-      display_name: "Kimi K2 Thinking"
-      is_free: false
-      provider_key: "kimi"
-      metadata:
-        cogni:
-          fallback_thinking: true
+  # ===== CLOSED FLASH (cheap frontier tier, one per lab) =====
+  # Refreshed 2026-11-30 from OpenRouter /models + /endpoints: every endpoint of each model
+  # advertises tools + tool_choice + response_format. All paid (users pay the 2x markup).
+  # Removed 2026-11-30: qwen3-next-thinking and kimi-k2-thinking, both delisted (0 endpoints).
+  # Explicit *_cost_per_token: the pinned LiteLLM image has no price for these models, so
+  # response_cost was $0 and billing deferred every receipt (candidate-a 2026-11-30, task.5506).
+  # Values = OpenRouter list price; refresh them when the price moves.
 
-  # ===== CLOSED FLASH (one, kept intentionally cheap) =====
+  # OpenAI GPT-6 Luna — fast/cost-efficient tier of GPT-6, 1.05M context. Half the price of
+  # gpt-5.6-luna. Terra/Sol omitted (6.1 Terra $1 → $5 — premium).  ($0.10 → $0.50, 1.05M)
+  - model_name: gpt-6-luna
+    litellm_params:
+      model: openrouter/openai/gpt-6-luna
+      api_key: "os.environ/OPENROUTER_API_KEY"
+      input_cost_per_token: 0.0000001
+      output_cost_per_token: 0.0000005
+      cache_read_input_token_cost: 0.00000001
+    model_info:
+      display_name: "GPT-6 Luna"
+      is_free: false
+      provider_key: "openai"
+
+  # Anthropic Claude Haiku 5.5 — Anthropic's fast/cheap tier, 1M context.  ($0.10 → $0.50, 1M)
+  - model_name: claude-haiku-5.5
+    litellm_params:
+      model: openrouter/anthropic/claude-haiku-5.5
+      api_key: "os.environ/OPENROUTER_API_KEY"
+      input_cost_per_token: 0.0000001
+      output_cost_per_token: 0.0000005
+      cache_read_input_token_cost: 0.00000001
+    model_info:
+      display_name: "Claude Haiku 5.5"
+      is_free: false
+      provider_key: "anthropic"
+
+  # Google Gemini 3.5 Flash Lite — Google's current cheap tier, 1M context. Gemini 4 Hydrogen
+  # omitted ($1.50 → $7.50 — premium).  ($0.30 → $2.50, 1M)
+  - model_name: gemini-3.5-flash-lite
+    litellm_params:
+      model: openrouter/google/gemini-3.5-flash-lite
+      api_key: "os.environ/OPENROUTER_API_KEY"
+      input_cost_per_token: 0.0000003
+      output_cost_per_token: 0.0000025
+      cache_read_input_token_cost: 0.00000003
+    model_info:
+      display_name: "Gemini 3.5 Flash Lite"
+      is_free: false
+      provider_key: "google"
 
   # OpenAI GPT-5.6 Luna — fast/cost-efficient tier of the GPT-5.6 series, 1.05M context.
   # Cheaper + far larger context than gpt-5-mini; capable closed reasoner for when OSS isn't
@@ -155,10 +179,13 @@ litellm_settings:
   drop_params: true
   include_cost_in_streaming_usage: true
   # Per-node billing routing via custom callback (replaces generic_api).
-  # See: infra/images/litellm/cogni_callbacks.py, docs/spec/multi-node-tenancy.md
-  callbacks: cogni_callbacks.cogni_node_router
-  success_callback: ["langfuse"]
-  failure_callback: ["langfuse"]
+  # See: infra/images/litellm/cogni_callbacks.py, https://node-template.cognidao.org/knowledge/node-tenancy-isolation
+  # Langfuse traces over OTLP (bug.5643): Langfuse Cloud shut down the v3 ingestion API the
+  # legacy `langfuse` callback used. cogni_callbacks.cogni_langfuse_otel keeps the metadata shape the operator
+  # trace reader authorizes on; see the Langfuse OTLP section of infra/images/litellm/cogni_callbacks.py.
+  callbacks:
+    - cogni_callbacks.cogni_node_router
+    - cogni_callbacks.cogni_langfuse_otel
 
 general_settings:
   master_key: "os.environ/LITELLM_MASTER_KEY"

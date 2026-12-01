@@ -21,6 +21,12 @@
 export interface DeliveryScope {
   readonly nodeId?: string | undefined;
   readonly env?: string | undefined;
+  /**
+   * Only releases whose `sourceSha` is one of these (full lowercase shas). A `releases()` read only; a lane read
+   * ignores it. Unbounded in time when the caller gives `recordedFrom` at the epoch: served-ness of a given head
+   * must not depend on a lookback window (task.5498).
+   */
+  readonly sourceShas?: readonly string[] | undefined;
 }
 
 /** One release, aggregated over its attempts. All instants come from durable rows. */
@@ -29,6 +35,12 @@ export interface DeliveryReleaseFacts {
   readonly nodeId: string;
   readonly env: string;
   readonly workload: string;
+  /** The full git sha the release deploys (task.5479 lane view). */
+  readonly sourceSha: string;
+  /** The principal that recorded the release (`user:<id>`; task.5479 lane view). */
+  readonly createdBy: string;
+  /** The write-once terminal admission refusal's reason, when the release was refused. */
+  readonly admissionRefusalReason: string | undefined;
   /** When the release was recorded (POST): the start of lead time. */
   readonly createdAt: Date;
   /** Earliest write-once `attempts.activated_at`; undefined for attempts before the column. */
@@ -46,6 +58,17 @@ export interface DeliveryReleaseFacts {
   readonly parkStepSeen: boolean;
   /** The workload's desired row still points at this release. */
   readonly current: boolean;
+  /**
+   * Attempt number (per-release ordinal, from 1) of the earliest attempt that activated: its
+   * `activated_at` is set or its steps hold `activated/ok`. Undefined = no attempt ever activated.
+   */
+  readonly firstActivatedAttempt: number | undefined;
+  /**
+   * An attempt that came BEFORE the first activation (or any attempt, when none activated) failed: an
+   * `attempt_failed` step (`failed|closing`), phase `failed|closing|lost`, or a set `parked_at`. A failure
+   * after the release first served (a lost lease, a retired blue) does not count.
+   */
+  readonly failedBeforeActivation: boolean;
 }
 
 /** One public lane: a running desired row whose release exposes an http host. */
@@ -70,6 +93,8 @@ export type DeliveryProbeResult =
       readonly kind: "response";
       readonly status: number;
       readonly body: string;
+      /** Response headers, names lowercased. Absent when the source does not report them. */
+      readonly headers?: Readonly<Record<string, string>>;
     }
   | { readonly kind: "unreachable"; readonly code: string };
 
@@ -93,6 +118,8 @@ export interface DeliveryKpiSourcePort {
     readonly scope: DeliveryScope;
     readonly maxRows: number;
     readonly signal: AbortSignal;
+    /** Only node-app lanes: a `worker` release (no node-app env, no `/api/metrics`) is left out (bug.5641). */
+    readonly nodeAppsOnly?: boolean | undefined;
   }): Promise<{
     readonly lanes: readonly DeliveryLaneFacts[];
     readonly truncated: boolean;
@@ -105,5 +132,7 @@ export interface DeliveryKpiSourcePort {
     readonly timeoutMs: number;
     readonly maxBytes: number;
     readonly signal: AbortSignal;
+    /** Extra request headers (the lease metrics scrape sends its bearer). Never logged. */
+    readonly headers?: Readonly<Record<string, string>> | undefined;
   }): Promise<DeliveryProbeResult>;
 }

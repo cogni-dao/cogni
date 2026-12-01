@@ -14,13 +14,14 @@
  *   - COMPOSITION_PARITY: the key set, the values and the precedence match the composition, in this
  *     order (later wins): HOST/HOSTNAME/PORT, APP_ENV, DEPLOY_ENVIRONMENT, COGNI_REPO_SHA, substrate
  *     topology (only with a substrate host), secrets, COGNI_NODE_ID, database pool maxes, Loki push
- *     (opt-in), then the identity block (NODE_NAME, COGNI_REPO_PATH, AUTH_TRUST_HOST, NEXTAUTH_URL,
+ *     (opt-in), the derived METRICS_TOKEN (bug.5641, opt-in) with the node's own-series metrics read credentials
+ *     PROMETHEUS_QUERY_URL/READ_USERNAME/READ_PASSWORD (story.5169, opt-in), then the identity block (NODE_NAME, COGNI_REPO_PATH, AUTH_TRUST_HOST, NEXTAUTH_URL,
  *     APP_BASE_URL) which wins over everything above. `node-app-env.test.ts` pins this key by key.
  *   - MIGRATION_DSN (task.5408): DATABASE_MIGRATION_URL is read from the bucket for every node app, unless
  *     its DATABASE_URL is bound to its own state lease; then the binding supplies it (bindings.ts
  *     OWN_STATE_MIGRATES_ITSELF). The start wrapper migrates with it and unsets it.
  *   - DECLARED_KEYS_ONLY: the secrets injected are EXACTLY the release's declared key list
- *     (`NodeWorkloadSpec.secretKeys` = the profile keys + the node's declared `secret_refs`, computed at
+ *     (`NodeWorkloadSpec.secretKeys` = the profile keys + the node's catalog entries naming the app, computed at
  *     lowering from its repo-spec at the source sha). A key that is merely present in the node's bucket
  *     (fleet-inherited `GH_WEBHOOK_SECRET`, `POSTHOG_API_KEY`, `TAVILY_API_KEY`, ...) is never delivered.
  *     Operator/fleet credentials on `OFF_CLUSTER_WORKLOAD_DENIED_KEYS` are refused even if declared.
@@ -51,13 +52,23 @@
  *     query sets `host`, `hostaddr` or `port`, is refused. The bucket names the VM by address today, so a
  *     mesh attempt needs `substrateAddresses`: with none, Doltgres is refused and nothing is paid.
  *   - EGRESS_UNCHANGED: an absent transport is `egress`, byte for byte the composition env above.
+ *   - CANDIDATE_DATA_FOLLOWS_BUILD (story.5036, design hub `candidate-data-follows-build` v12, points 4 and 9):
+ *     EXPLICIT_ONLY. No binding sets `MIGRATION_DIVERGENCE`, so every lane keeps the migrator's `refuse` default
+ *     and a divergent build refuses while the previous build keeps serving. Only a release that carries an
+ *     explicit reset request (`resetRequestId`, the release's own id) on candidate-a carries
+ *     `MIGRATION_RESET_REQUEST_ID`. Both keys are runtime-owned (`runtimeOwnedEnvKeys`, so a node can neither
+ *     declare nor bucket-override them). The request id is never set for a story.5159 test env (it shares the
+ *     slot's database) or for preview or production, whatever the input says (CD6).
  * Side-effects: none
  * Links: infra/crossplane/xcomputeworkload/composition.yaml@37fbd413f1^ (deleted), packages/repo-spec/src/node-app-deployment.ts,
  *   shared/secrets/node-secrets-reserved.data.ts, task.5405
  * @internal
  */
 
-import { resolveRuntimeProfileSecretRefs } from "@cogni/repo-spec";
+import {
+  COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+  resolveRuntimeProfileSecretRefs,
+} from "@cogni/repo-spec";
 
 import { isOffClusterWorkloadSecretKey } from "@/shared/secrets/node-secrets-reserved.data";
 
@@ -70,6 +81,7 @@ import {
   type SubstrateBinding,
   type SubstrateTransport,
 } from "./bindings";
+import { NODE_METRICS_READ_PREFIX } from "./lease-metrics-read";
 import { SUBSTRATE_PORTS, type SubstrateType } from "./substrate-ports";
 
 /** Database pool maxes from the node's catalog `database.<env>.runtimePoolLimits` (public policy). */
@@ -117,6 +129,19 @@ export interface NodeAppEnvInput {
   readonly databasePoolLimits?: NodeAppPoolLimits | undefined;
   readonly lokiPush?: NodeAppLokiPush | undefined;
   /**
+   * The per-lane scrape token the operator derives (`deriveLeaseMetricsToken`, bug.5641), delivered as
+   * `METRICS_TOKEN`. Absent = the lease gets no token (the app answers `/api/metrics` with 500 until a release
+   * made with one). It wins over every bucket value.
+   */
+  readonly metricsToken?: string | undefined;
+  /**
+   * The public host of the operator that RELEASED this lane and holds the root `metricsToken` derives from
+   * (story.5169). With `metricsToken` it projects the node's metrics READ credentials, so the node queries its own
+   * series through that operator. It is the sequencer's own issuer, NOT `operatorDomain`: a candidate-a lane the
+   * production sequencer releases carries the test operator's `DOMAIN`, an operator with a different root.
+   */
+  readonly metricsReadDomain?: string | undefined;
+  /**
    * The release's declared secret KEY names (`NodeWorkloadSpec.secretKeys`); absent = the profile keys
    * only. Only these keys are ever injected.
    */
@@ -125,6 +150,18 @@ export interface NodeAppEnvInput {
   readonly secrets: Readonly<Record<string, string>>;
   /** Env names a declared state binding supplies (CD2); not required from the bucket. */
   readonly boundEnvNames?: readonly string[] | undefined;
+  /**
+   * The id of the release that carries an explicit database reset request (`spec.resetRequested`); the
+   * migrator resets once per distinct id. Delivered as `MIGRATION_RESET_REQUEST_ID` on candidate-a ONLY;
+   * ignored for any other env.
+   */
+  readonly resetRequestId?: string | undefined;
+  /**
+   * This binding is a story.5159 TEST ENV (`te<6 letters>`). It shares the node's candidate database with the
+   * `app` lane, so it never carries a reset binding (neither key): it keeps the migrator default, and a test env
+   * at a PR sha can never wipe the slot's database.
+   */
+  readonly testEnv?: boolean | undefined;
 }
 
 const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
@@ -138,6 +175,27 @@ const LITELLM_MASTER_KEY = "LITELLM_MASTER_KEY";
  * starts, then unsets it (`database-ca-command.ts` GREEN_MIGRATES_ITSELF).
  */
 export const NODE_APP_MIGRATION_KEY = "DATABASE_MIGRATION_URL";
+
+const APP_PROFILE_KEYS: ReadonlySet<string> = new Set(
+  COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS
+);
+
+/**
+ * WORKER_SECRET_KEY (bug.5670): the ONE predicate for which catalog keys a worker or a private companion
+ * may hold. A key is refused when it is on `OFF_CLUSTER_WORKLOAD_DENIED_KEYS`, is a `cogni-node-app-v1`
+ * profile key, or is the migration DSN: the operator mints or binds each of those for the app. The rule
+ * is provenance, not a name pattern, so a node-owned custody or wallet key its own catalog names still
+ * passes. Declaration calls it for a separate worker and for each companion; `workerEnv` calls it again at
+ * send time, because a release row frozen before the rule carries the old key list. It is what makes the
+ * sequencer's `databaseBinding: "none"` true by construction.
+ */
+export function isWorkerSecretKey(key: string): boolean {
+  return (
+    isOffClusterWorkloadSecretKey(key) &&
+    !APP_PROFILE_KEYS.has(key) &&
+    key !== NODE_APP_MIGRATION_KEY
+  );
+}
 
 /**
  * The secret keys an app must receive: the declared set (profile keys when none is declared), plus the
@@ -154,7 +212,6 @@ export function nodeAppSecretKeys(
     ? declared
     : resolveRuntimeProfileSecretRefs({
         runtimeProfile: "cogni-node-app-v1",
-        secretRefs: [],
       }).map((r) => r.key);
   const migration = bound.has("DATABASE_URL") ? [] : [NODE_APP_MIGRATION_KEY];
   return [...new Set([...keys, ...migration])].filter((k) => !bound.has(k));
@@ -219,6 +276,25 @@ const LOKI_FIELDS = {
   LOKI_PUSH_PASSWORD: (i: NodeAppLokiPush) => i.password,
   LOKI_PUSH_SOURCE: () => "lease",
 };
+/** The operator-derived scrape credential (bug.5641). The key stays reserved: no node declares or sets it. */
+const METRICS_FIELDS = {
+  METRICS_TOKEN: (token: string) => token,
+};
+interface NodeAppMetricsRead {
+  readonly domain: string;
+  readonly nodeId: string;
+  readonly token: string;
+}
+/**
+ * The node's own-series metrics READ credentials (story.5169): the `MimirMetricsAdapter` env, pointed at the releasing
+ * operator's node-scoped proxy with the same per-lane token (basic auth: node UUID and token). Reserved like the token.
+ */
+const METRICS_READ_FIELDS = {
+  PROMETHEUS_QUERY_URL: (i: NodeAppMetricsRead) =>
+    `https://${i.domain}${NODE_METRICS_READ_PREFIX}`,
+  PROMETHEUS_READ_USERNAME: (i: NodeAppMetricsRead) => i.nodeId,
+  PROMETHEUS_READ_PASSWORD: (i: NodeAppMetricsRead) => i.token,
+};
 const APP_IDENTITY_FIELDS = {
   DOMAIN: (i: NodeAppEnvInput) => i.operatorDomain,
   COGNI_NODE_ID: (i: NodeAppEnvInput) => i.nodeId,
@@ -229,6 +305,24 @@ const APP_IDENTITY_FIELDS = {
   APP_BASE_URL: (i: NodeAppEnvInput) => `https://${i.publicHost}`,
 };
 const RELEASE_FIELDS = { RELEASE_SHA: (sourceSha: string) => sourceSha };
+/** The one lane that resets (story.5036): the single-slot, disposable candidate database. */
+const MIGRATION_RESET_ENV = "candidate-a";
+/**
+ * Migrator keys no node may declare or bucket-override, though no binding sets them (EXPLICIT_ONLY): a node
+ * that could set `MIGRATION_DIVERGENCE` could turn automatic reset back on for itself.
+ */
+const MIGRATION_RESERVED_KEYS = [
+  "MIGRATION_DIVERGENCE",
+  "MIGRATION_RESET_ABANDON_ALLOCATIONS",
+] as const;
+const MIGRATION_REQUEST_FIELDS = {
+  MIGRATION_RESET_REQUEST_ID: (requestId: string) => requestId,
+};
+/** Every migrator key the operator owns; a state binding may not name one either (sequencer). */
+export const MIGRATION_OWNED_KEYS: ReadonlySet<string> = new Set([
+  ...MIGRATION_RESERVED_KEYS,
+  ...Object.keys(MIGRATION_REQUEST_FIELDS),
+]);
 
 function fieldValues<T>(
   fields: Readonly<Record<string, (input: T) => string>>,
@@ -260,12 +354,16 @@ export function runtimeOwnedEnvKeys(
           SUBSTRATE_FIELDS,
           POOL_FIELDS,
           LOKI_FIELDS,
+          METRICS_FIELDS,
+          METRICS_READ_FIELDS,
           APP_IDENTITY_FIELDS,
           RELEASE_FIELDS,
+          MIGRATION_REQUEST_FIELDS,
         ]
       : [COMMON_FIELDS];
   return new Set([
     ...fields.flatMap(Object.keys),
+    ...(profile === "app" ? MIGRATION_RESERVED_KEYS : []),
     ...(profile === "app"
       ? nodeAppSecretKeys(secretKeys).map(appSecretDestination)
       : secretKeys),
@@ -428,6 +526,30 @@ export function nodeAppEnv(input: NodeAppEnvInput): Record<string, string> {
     Object.assign(e, fieldValues(POOL_FIELDS, input.databasePoolLimits));
   if (input.lokiPush)
     Object.assign(e, fieldValues(LOKI_FIELDS, input.lokiPush));
+  if (input.metricsToken)
+    Object.assign(e, fieldValues(METRICS_FIELDS, input.metricsToken));
+  if (input.metricsToken && input.metricsReadDomain)
+    Object.assign(
+      e,
+      fieldValues(METRICS_READ_FIELDS, {
+        domain: input.metricsReadDomain,
+        nodeId: input.nodeId,
+        token: input.metricsToken,
+      })
+    );
+  // CANDIDATE_DATA_FOLLOWS_BUILD (explicit-only): after the bucket, drop every migrator key a bucket may carry
+  // (a declared secret named MIGRATION_DIVERGENCE would turn automatic reset back on; a forged request id would
+  // wipe without a request). Then only a reset release on candidate-a carries its own request id.
+  for (const key of MIGRATION_OWNED_KEYS) delete e[key];
+  if (
+    input.env === MIGRATION_RESET_ENV &&
+    !input.testEnv &&
+    input.resetRequestId
+  )
+    Object.assign(
+      e,
+      fieldValues(MIGRATION_REQUEST_FIELDS, input.resetRequestId)
+    );
   // The operator issuer (sign-in origin binding, #3029) is platform identity: it wins over every key above.
   if (!input.operatorDomain)
     throw new Error("operator issuer domain is required");
@@ -452,11 +574,12 @@ export interface WorkerEnvInput {
  * The runtime env of a node WORKER workload (task.5272): a sibling service of the node app, such as a
  * code-execution sandbox. WORKER_GETS_ITS_OWN_SECRETS_ONLY: exactly the keys its own repo-spec service
  * declares, never the `cogni-node-app-v1` profile, so no database, auth, LLM or substrate credential and
- * no substrate topology ever reaches it. Fails closed on a missing or denylisted key, like `nodeAppEnv`.
+ * no substrate topology ever reaches it. Fails closed on a missing or refused key (`isWorkerSecretKey`), like
+ * `nodeAppEnv`; the sequencer reads that refusal as `DependencyNotReady`: the release waits, no create is sent.
  */
 export function workerEnv(input: WorkerEnvInput): Record<string, string> {
   const keys = [...new Set(input.secretKeys)];
-  const refused = keys.filter((k) => !isOffClusterWorkloadSecretKey(k));
+  const refused = keys.filter((k) => !isWorkerSecretKey(k));
   if (refused.length > 0)
     throw new Error(
       `worker env refused: operator/fleet credentials may not be injected: ${refused.join(", ")}`

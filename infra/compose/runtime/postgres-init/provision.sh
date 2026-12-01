@@ -199,6 +199,15 @@ until PGPASSWORD="$PG_PASS" psql -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USER" -d "p
 done
 echo "✅ Postgres is up."
 
+# DEAD_PEER_REAPED (bug.5669, bug.5645): a remote client that dies without a FIN (an Akash lease torn
+# down mid-session) keeps its backend, and its role slot, until the OS keepalive fires after 2 hours.
+# Under a small role cap one such slot refuses every new pod ("too many connections for role"). Probe
+# idle peers after 60 s and drop them after 6 missed probes (about 2 minutes). Reload only, no restart.
+run_sql_as_root postgres "ALTER SYSTEM SET tcp_keepalives_idle = '60'"
+run_sql_as_root postgres "ALTER SYSTEM SET tcp_keepalives_interval = '10'"
+run_sql_as_root postgres "ALTER SYSTEM SET tcp_keepalives_count = '6'"
+run_sql_as_root postgres "SELECT pg_reload_conf()"
+
 echo "🔧 Starting Provisioning (Roles and Databases)..."
 
 # ── Roles ──────────────────────────────────────────────────────────────────
@@ -426,7 +435,7 @@ fi
 #   existing tables stay owned by app_user → future ALTER-table migrations fail and
 #   DROP ROLE app_user can never complete. The declarative endgame (CloudNativePG /
 #   Terraform postgresql provider, task.5016) retires this bash. See
-#   docs/guides/vm-secrets-repair.md.
+#   https://cognidao.org/knowledge/converge-database-credentials.
 migrate_owned() {
   local db="$1" from="$2" to="$3" exists
   exists=$(run_sql_as_root "postgres" "SELECT 1 FROM pg_roles WHERE rolname = '$from'" | grep -c 1 || true)

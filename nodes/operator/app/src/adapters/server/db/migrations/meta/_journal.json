@@ -442,6 +442,76 @@
       "when": 1794061465148,
       "tag": "0062_execution_request_structured_output",
       "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1794416513978,
+      "tag": "0063_wet_midnight",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1794707046986,
+      "tag": "0064_node_workload_stop",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1795035002013,
+      "tag": "0065_node_repo_spec_path",
+      "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1795047502412,
+      "tag": "0066_agent_principals_orgs",
+      "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1795050599168,
+      "tag": "0067_backfill_agent_principals",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1795060291393,
+      "tag": "0068_pusher_role",
+      "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1795133439610,
+      "tag": "0069_role_check_no_pusher",
+      "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1795197343435,
+      "tag": "0070_easy_revanche",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1795219535144,
+      "tag": "0071_node_wallet_pending",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1796068906679,
+      "tag": "0072_candidate_reset_requests",
+      "breakpoints": true
     }
   ]
 }

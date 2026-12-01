@@ -57,12 +57,10 @@ import type {
  * replacement for its normal response format, process, or status semantics.
  */
 export const SESSION_BOOTSTRAP_INVARIANTS: readonly string[] = [
-  "ONE work item + ONE node per session — it is your plan and your checklist. Claim it, then write the definition of done as an ordered checklist in `outcome` BEFORE you act; heartbeat; link your PR. You are not done until every box is checked and proven; coordination.nextAction is authoritative and may add boxes.",
-  "Cite before you act. Recall first — your <slug>-agent-orientation, then skills/guides → this hub (/api/v1/knowledge?domain=) → our code (node-template, operator) → external OSS; merged + your own open branch. Refine in place over adding new. Every checklist step names the skill/guide/entry it follows; an uncited step is the exception you justify.",
-  "Follow the CICD checklist exactly — recall it, never improvise the mechanism: branch → PR → a fresh /review-implementation while CI runs (never the implementer) → APPROVE + CI green at one head SHA → flight that SHA THROUGH the operator (POST /api/v1/vcs/flight — never a personal `gh` dispatch) → /validate-candidate → /closeout: operator merge (POST /api/v1/vcs/merge) → promote. NEVER enter the merge queue or enable auto-merge before review and validate pass. Watch each async gate (CI, flight, deploy) the ONE portable way — see <watch-gate> below.",
-  "Done = before→after behavior proven on the live candidate, NOT a SHA deployed. Capture the BROKEN signal, flight, then read the FIXED behavior back from Loki at that SHA. 'Request reached the build' is deploy proof, not function. The /validate-candidate scorecard is the merge gate; reprove prod-facing changes in preview/prod.",
-  "Persist what outlives the session in the durable substrate, never a doc that rots: plan + status → the work item; durable strategy/why → operator Dolt, linked to the item (specRefs / cite edge). Specs hold contracts + invariants only — never a rollout plan.",
-  "Drive autonomously; interrupt a human only for the irreversible, outward-facing, or out-of-scope — never for approval you already hold, never to merge/promote something unvalidated. When you ask: one scorecard → the single decision → a clickable link.",
+  "GROUND. Never act on intuition. Ground every decision in this node's goals, their KPIs and its documented practice: guides, skills, designs and roadmaps. Before any action, read your `<slug>-agent-orientation`, the architect skill it names (`operator-architect` on this hub), and every governing atom those name, in full. If no guide covers the action, write or refine that guide first, in the same work item. A deliberate deviation also refines the guide first. Each work-item edit names the atoms you used.",
+  "FOCUS. ONE work item and ONE node per session. Work only a triaged item: scored, goal-linked, with `moves` or a recorded measurement gap. Pick from the top five by rank, or take the item the CEO named. Every Goal you propose serves one active node goal and names the KPI it moves. Its Done when includes that KPI's reading after release. If no KPI fits, record the gap and propose one through `metrics-expert` first. The item is your plan: claim it and keep its Done when checklist current. The item's status gates the allowed action. Triage new work before anything else.",
+  "PROVE. Ship the smallest change that moves the KPI, the same day. Done is a PASS /validate-candidate scorecard at the exact build SHA. Then read the moved KPI on production after one metric window, against its pinned baseline (`kpi-through-delivery`). Tests are CI hygiene, never proof.",
+  "Ship via PR: branch → CI green → flight to candidate → /validate-candidate → operator merge → promote. Watch each async gate with <watch-gate> below.",
 ];
 
 /**
@@ -168,7 +166,7 @@ export interface GoalsLookupPort {
 /**
  * Read the approved DAO goals by one direct query — not the PER_DOMAIN_LIMIT
  * domain scan, which silently drops older rows (bug.5280). Any failure,
- * including `TooManyActiveGoalsError` (MAX_THREE_GOALS) or an unconfigured hub,
+ * including an unconfigured hub,
  * becomes a visible `unavailable` state rather than a missing section.
  */
 export async function resolveGoals(
@@ -422,11 +420,12 @@ function renderWith(input: RenderBundleInput, mode: GoverningMode): string {
     "",
     `Your items live in THIS node's store (\`${origin}\`) — each node owns its own \`knowledge_<slug>\` database, so there is no central ledger to fall back to. ONE work item + ONE node per session.`,
     "",
-    `- Find work: \`GET ${origin}/api/v1/work/items?statuses=needs_implement,needs_design\` — adopt over create.`,
+    `- Find work: \`GET ${origin}/api/v1/work/items?statuses=needs_implement,needs_design,needs_implementation_review\` — adopt over create.`,
     `- File one: \`POST ${origin}/api/v1/work/items\` \`{type,title,summary,outcome}\` — \`type\` ∈ task|bug|story|spike|subtask; the server allocates the id, never send one.`,
-    `- Progress: \`PATCH ${origin}/api/v1/work/items/{id}\` \`{"set":{...}}\` — the wrapper is \`set\`, NOT \`patch\`.`,
-    "- `status` ∈ needs_triage|needs_research|needs_design|needs_implement|needs_closeout|needs_merge|done|blocked|cancelled. There is no `in_progress`.",
-    '- Close with `{"set":{"status":"done"}}` only after the PR merges.',
+    `- Progress: \`PATCH ${origin}/api/v1/work/items/{id}\` \`{"reason":"<why, one line, at most 25 words>","set":{...}}\` — \`reason\` is required (400 without it) and lives in history, never in the item; the wrapper is \`set\`, NOT \`patch\`.`,
+    "- `status` ∈ needs_triage|needs_research|needs_design|needs_design_review|needs_implement|needs_implementation_review|needs_validation|needs_merge|needs_closeout|done|blocked|cancelled. There is no `in_progress`.",
+    `- A forward move is one stage and needs the exit artifact (\`POST ${origin}/api/v1/work/items/{id}/artifacts\`) or fact of the stage it leaves; a jump or a missing artifact is a 409 \`gate_unmet\` with \`from\`, \`to\` and \`missing\`, and nothing is written. Triage records a \`triage\` artifact (verdict research or design) before it routes.`,
+    "- `done` follows `needs_closeout`, which follows the merge: the move to `done` needs the latest `closeout` artifact, never a bare status write.",
     `- Machine schemas for the two writes: \`GET ${origin}/.well-known/agent.json\` → \`actions.createWorkItem\` / \`actions.updateWorkItem\`.`,
     "",
     "## Recall + contribute",

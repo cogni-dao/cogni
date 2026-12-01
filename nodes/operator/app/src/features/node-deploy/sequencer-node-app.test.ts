@@ -37,9 +37,13 @@ import {
   type WorkloadZoneBinding,
 } from "@/shared/node-registry/fleet-ownership";
 import { selectReleaseBundle } from "./artifact-selection";
-import { DeclarationError, resolveWorkloadDeclaration } from "./declarations";
-
+import {
+  DeclarationError,
+  hostForEnv,
+  resolveWorkloadDeclaration,
+} from "./declarations";
 import { EdgeRouter, edgeHostRegexFor } from "./edge";
+import { deriveLeaseMetricsToken } from "./lease-metrics";
 import { nodeAppEnv, workerEnv } from "./node-app-env";
 import { releasePlacementRefusal } from "./node-catalog-policy";
 import {
@@ -84,7 +88,7 @@ const PROFILE_BUCKET: Record<string, string> = Object.fromEntries(
   COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS.map((k) => [k, `value-of-${k}`])
 );
 
-/** Fleet-inherited keys that sit in a node's bucket but are not in its declared secret_refs. */
+/** Fleet-inherited keys that sit in a node's bucket but are not in its declared catalog keys. */
 const INHERITED = {
   GH_WEBHOOK_SECRET: "inherited-wh",
   POSTHOG_API_KEY: "inherited-ph",
@@ -889,6 +893,31 @@ describe("node app runtime env (task.5405)", () => {
     expect(JSON.stringify(h.log.lines)).toContain("DOMAIN is reserved");
   });
 
+  it("refuses a state binding targeting a migrator key (story.5036) before paying", async () => {
+    const h = harness();
+    await h.store.recordRelease({
+      nodeId: POLY_ID,
+      env: ENV,
+      workload: "canary",
+      sourceSha: SHA_1,
+      spec: canaryApp({
+        secretKeys: DECLARED,
+        bindings: [
+          { env: "MIGRATION_RESET_REQUEST_ID", workload: "canary-db" },
+        ],
+        expose: { http: { host: POLY_HOST } },
+      }),
+      createdBy: "test",
+    });
+    expect(await h.seq.step(h.key(POLY_ID, "canary"))).toBe(
+      "waiting_dependency"
+    );
+    expect(appCreates(h)).toHaveLength(0);
+    expect(JSON.stringify(h.log.lines)).toContain(
+      "MIGRATION_RESET_REQUEST_ID is reserved"
+    );
+  });
+
   it("a fleet-inherited key present in the bucket but not declared is NOT injected; a declared secret_ref is", async () => {
     const h = harness();
     await stateUp(h, POLY_ID);
@@ -901,6 +930,112 @@ describe("node app runtime env (task.5405)", () => {
       DECLARED.filter((k) => k !== "DATABASE_URL")
     );
     expect(JSON.stringify(h.log.lines)).not.toContain("inherited-");
+  });
+
+  it("a reset release delivers MIGRATION_RESET_REQUEST_ID=<its own id> on candidate-a; an ordinary release and any other env do not (story.5036)", async () => {
+    const run = async (
+      env: string,
+      resetRequested: boolean,
+      workload = "canary"
+    ): Promise<{ env: Record<string, string>; releaseId: string }> => {
+      const h = harness({ environment: env });
+      const k = (workload: string): WorkloadKey => ({
+        nodeId: POLY_ID,
+        env,
+        workload,
+      });
+      await h.store.recordRelease({
+        ...k("canary-db"),
+        sourceSha: SHA_1,
+        spec: canaryDb(),
+        createdBy: "test",
+      });
+      expect(await h.seq.step(k("canary-db"))).toBe("driven");
+      const { release } = await h.store.recordRelease({
+        ...k(workload),
+        sourceSha: SHA_1,
+        spec: canaryApp({
+          name: workload,
+          secretKeys: DECLARED,
+          expose: { http: { host: hostForEnv(POLY_HOST, env) } },
+          ...(resetRequested ? { resetRequested: true as const } : {}),
+        }),
+        createdBy: "test",
+      });
+      expect(await h.seq.step(k(workload))).toBe("driven");
+      return {
+        env:
+          h.payer.createRequests.find((r) => r.spec.name === workload)?.spec
+            .services[0]?.env ?? {},
+        releaseId: release.id,
+      };
+    };
+    const reset = await run("candidate-a", true);
+    expect(reset.env).not.toHaveProperty("MIGRATION_DIVERGENCE");
+    expect(reset.env.MIGRATION_RESET_REQUEST_ID).toBe(reset.releaseId);
+    // explicit-only (design v12): an ordinary candidate release refuses on divergence, it never resets
+    const plain = await run("candidate-a", false);
+    expect(plain.env).not.toHaveProperty("MIGRATION_DIVERGENCE");
+    expect(plain.env).not.toHaveProperty("MIGRATION_RESET_REQUEST_ID");
+    // a test env shares the node's candidate database: it keeps the migrator default
+    const testEnv = await run("candidate-a", true, "teqwkzmx");
+    expect(testEnv.env.COGNI_REPO_SHA).toBe(SHA_1);
+    expect(testEnv.env).not.toHaveProperty("MIGRATION_DIVERGENCE");
+    expect(testEnv.env).not.toHaveProperty("MIGRATION_RESET_REQUEST_ID");
+    for (const other of ["preview", "production"]) {
+      const { env } = await run(other, true);
+      expect(env).not.toHaveProperty("MIGRATION_DIVERGENCE");
+      expect(env).not.toHaveProperty("MIGRATION_RESET_REQUEST_ID");
+    }
+  });
+
+  it("delivers the derived per-lane scrape token as METRICS_TOKEN only when the operator holds a root (bug.5641)", async () => {
+    const without = harness();
+    await stateUp(without, POLY_ID);
+    await releaseApp(without, POLY_ID);
+    expect(appCreates(without)[0]?.spec.services[0]?.env).not.toHaveProperty(
+      "METRICS_TOKEN"
+    );
+
+    const h = harness();
+    const root = "r".repeat(40);
+    (h.runtime as { metricsTokenRoot?: string }).metricsTokenRoot = root;
+    await stateUp(h, POLY_ID);
+    await releaseApp(h, POLY_ID);
+    const env = appCreates(h)[0]?.spec.services[0]?.env ?? {};
+    // the one derivation the operator route recomputes at scrape time (CD2)
+    expect(env.METRICS_TOKEN).toBe(deriveLeaseMetricsToken(root, POLY_ID, ENV));
+    // the root itself never reaches the lease, nor the bucket read
+    expect(JSON.stringify(env)).not.toContain(root);
+    expect(h.runtimeSecrets.reads.at(-1)?.keys).not.toContain("METRICS_TOKEN");
+  });
+
+  it("points the lane's metrics read at the RELEASING operator, not at the lane's own issuer (story.5169)", async () => {
+    const h = harness();
+    (h.runtime as { metricsTokenRoot?: string }).metricsTokenRoot = "r".repeat(
+      40
+    );
+    (h.runtime as { metricsReadDomain?: string }).metricsReadDomain =
+      "releasing.example";
+    await stateUp(h, POLY_ID);
+    await releaseApp(h, POLY_ID);
+    const env = appCreates(h)[0]?.spec.services[0]?.env ?? {};
+    // the lane's DOMAIN is this env's issuer; the read host is the operator that holds the root
+    expect(env.DOMAIN).toBe("operator.example");
+    expect(env.PROMETHEUS_QUERY_URL).toBe(
+      "https://releasing.example/api/metrics/read"
+    );
+    expect(env.PROMETHEUS_READ_USERNAME).toBe(POLY_ID);
+    expect(env.PROMETHEUS_READ_PASSWORD).toBe(env.METRICS_TOKEN);
+
+    const noRoot = harness();
+    (noRoot.runtime as { metricsReadDomain?: string }).metricsReadDomain =
+      "releasing.example";
+    await stateUp(noRoot, POLY_ID);
+    await releaseApp(noRoot, POLY_ID);
+    expect(appCreates(noRoot)[0]?.spec.services[0]?.env).not.toHaveProperty(
+      "PROMETHEUS_QUERY_URL"
+    );
   });
 
   it("starts a database-consuming node app through the DB CA trust wrapper, keeping its argv", async () => {
@@ -1359,7 +1494,6 @@ const SERVICE_DECLARATIONS = [
     port: 8181,
     visibility: "private",
     envs: ["candidate-a", "preview"],
-    secret_refs: [{ key: "HELPER_ACCESS" }],
     resources: { cpu_units: 0.25, memory_mi: 256, storage_mi: 256 },
   }),
 ];
@@ -1936,7 +2070,30 @@ describe("private release companions", () => {
   });
 });
 
+/** A node secrets catalog of `source: human` entries; `workloads` names the repo-spec services that receive each key. */
+function catalogText(
+  entries: readonly { name: string; workloads: string[] }[]
+) {
+  return `secrets:\n${entries
+    .map(
+      (e) => `  - name: ${e.name}
+    tier: A2
+    source: human
+    workloads: [${e.workloads.join(", ")}]
+    required: true
+    category: Node
+    description: Node-owned key.
+    steps: []
+`
+    )
+    .join("")}`;
+}
+
 function declarationInput() {
+  /** The node catalog: the helper receives HELPER_ACCESS. A test may replace it (bug.5254). */
+  let catalog: { name: string; workloads: string[] }[] = [
+    { name: "HELPER_ACCESS", workloads: ["helper"] },
+  ];
   const spec = buildTestRepoSpec({
     node_id: POLY_ID,
     deployment: { services: SERVICE_DECLARATIONS },
@@ -1971,11 +2128,18 @@ function declarationInput() {
   return {
     spec,
     manifest,
+    get catalog() {
+      return catalog;
+    },
+    set catalog(entries) {
+      catalog = entries;
+    },
     resolve: (environment = "preview") =>
       resolveWorkloadDeclaration({
         workloadZone: WORKLOAD_ZONE,
         nodeSlug: "poly",
         repoSpecText: stringify(spec),
+        secretsCatalogText: catalogText(catalog),
         manifests: [
           { path: ".cogni/workloads/canary.yaml", text: stringify(manifest) },
         ],
@@ -2043,26 +2207,31 @@ describe("same-source Score/declaration bridge", () => {
     if (failure === "undeclared") helper.name = "other-helper";
     if (failure === "profile") helper.runtime_profile = "cogni-node-app-v1";
     if (failure === "auth-secret")
-      helper.secret_refs = [{ key: "AUTH_SECRET" }];
-    if (failure === "db-secret") helper.secret_refs = [{ key: "DOLTGRES_URL" }];
+      d.catalog = [{ name: "AUTH_SECRET", workloads: ["helper"] }];
+    if (failure === "db-secret")
+      d.catalog = [{ name: "DOLTGRES_URL", workloads: ["helper"] }];
     if (failure === "app-profile")
-      helper.secret_refs = [{ key: "BILLING_INGEST_TOKEN" }];
+      d.catalog = [{ name: "BILLING_INGEST_TOKEN", workloads: ["helper"] }];
     expect(() => d.resolve("production")).toThrow(DeclarationError);
   });
   it.each([
-    ["preview", "top-level"],
-    ["production", "top-level"],
-    ["preview", "service"],
-    ["production", "service"],
+    ["preview", "catalog"],
+    ["production", "catalog"],
     ["preview", "profile"],
     ["production", "profile"],
   ])("refuses public binding/secret conflicts in %s from %s", (env, authority) => {
     const d = declarationInput();
     const app = requiredFixture(requiredFixture(d.spec.deployment).services[0]);
-    if (authority === "top-level") d.spec.secret_refs = [{ key: "HELPER_URL" }];
-    else if (authority === "service") app.secret_refs = [{ key: "HELPER_URL" }];
+    if (authority === "catalog")
+      d.catalog = [{ name: "HELPER_URL", workloads: ["canary"] }];
     else app.bindings = { AUTH_SECRET: "helper" };
-    expect(() => d.resolve(env)).toThrow(DeclarationError);
+    expect(() => d.resolve(env)).toThrow(
+      expect.objectContaining({
+        code: "workload_manifest_refused",
+        message:
+          "sibling binding must target a different private service without conflicting env",
+      })
+    );
   });
   it.each([
     "preview",
@@ -2976,9 +3145,7 @@ describe("review repair digest and companion gates", () => {
     });
     expect(() => d.resolve(env)).toThrow(DeclarationError);
     Object.assign(d.manifest.containers.helper, { variables: {} });
-    requiredFixture(
-      requiredFixture(d.spec.deployment).services[1]
-    ).secret_refs = [{ key: "BACKEND_URL" }];
+    d.catalog = [{ name: "BACKEND_URL", workloads: ["helper"] }];
     expect(() => d.resolve(env)).toThrow(DeclarationError);
   });
 });
@@ -3020,6 +3187,110 @@ describe("accepted bundle image identity", () => {
       selectReleaseBundle(pinned, publication).artifactPlan?.selectedImages
         ?.helper
     ).toBe(foreign);
+  });
+});
+
+describe("bundle selection prunes to this release's own services (bug.5666)", () => {
+  const SANDBOX_IMAGE = `ghcr.io/example/node-sandbox@sha256:${"f".repeat(64)}`;
+  const sandboxService = nodeServiceSpecSchema.parse({
+    name: "sandbox",
+    artifact: { name: "sandbox" },
+    port: 8080,
+    visibility: "private",
+    resources: { cpu_units: 0.25, memory_mi: 256, storage_mi: 256 },
+  });
+  /** The release spec of the app workload when the repo-spec also lists a separate `sandbox` worker. */
+  const withSandbox = () => {
+    const base = companionSpec();
+    return {
+      ...base,
+      artifactPlan: {
+        ...requiredFixture(base.artifactPlan),
+        services: [...SERVICE_DECLARATIONS, sandboxService],
+      },
+    };
+  };
+  const publication = async (h: H, withSandboxArtifact = true) => {
+    installBundle(h);
+    const published = await requiredFixture(h.images.resolveArtifactBundle)({
+      imageRepository: "ghcr.io/example/node",
+      sourceSha: SHA_1,
+    });
+    if (!published) throw new Error("fixture");
+    const bundle = published.bundle as {
+      artifacts: object[];
+      services: object[];
+    };
+    return withSandboxArtifact
+      ? {
+          ...published,
+          bundle: {
+            ...bundle,
+            artifacts: [
+              ...bundle.artifacts,
+              { name: "sandbox", image: SANDBOX_IMAGE },
+            ],
+            services: [
+              ...bundle.services,
+              { name: "sandbox", artifact: "sandbox" },
+            ],
+          },
+        }
+      : published;
+  };
+
+  it("selects only the app workload's services when the bundle also carries a separate worker", async () => {
+    const h = harness({ environment: "preview" });
+    const { release } = await companionRelease(h, withSandbox());
+    const selected = selectReleaseBundle(release, await publication(h));
+    expect(selected.artifactPlan?.selectedImages).toEqual({
+      canary: PUBLIC_IMAGE,
+      helper: HELPER_IMAGE,
+    });
+    // The whole frozen service list stays on the release; the worker is not part of this lease.
+    expect(selected.artifactPlan?.services.map((s) => s.name)).toEqual([
+      "canary",
+      "helper",
+      "sandbox",
+    ]);
+    expect(selected.companions?.map((c) => c.name)).toEqual(["helper"]);
+    expect(selected.artifactPlan?.bundleDigest).toBe(BUNDLE_REF);
+  });
+
+  it("selects the public app alone in production, where the helper is gated out", async () => {
+    const h = harness({ environment: "production" });
+    const { companions: _gated, ...prod } = withSandbox();
+    const { release } = await companionRelease(h, prod);
+    const selected = selectReleaseBundle(
+      { ...release, env: "production" },
+      await publication(h)
+    );
+    expect(selected.artifactPlan?.selectedImages).toEqual({
+      canary: PUBLIC_IMAGE,
+    });
+  });
+
+  it("still validates the whole bundle: a missing worker artifact refuses the app release", async () => {
+    const h = harness({ environment: "preview" });
+    const { release } = await companionRelease(h, withSandbox());
+    const bare = await publication(h, false);
+    expect(() => selectReleaseBundle(release, bare)).toThrow(
+      "Service coverage mismatch"
+    );
+  });
+
+  it("refuses a release that names a companion the bundle does not carry", async () => {
+    const h = harness({ environment: "preview" });
+    const spec = withSandbox();
+    const helper = requiredFixture(spec.companions?.[0]);
+    const { release } = await companionRelease(h, {
+      ...spec,
+      companions: [helper, { ...helper, name: "ghost" }],
+    });
+    const published = await publication(h);
+    expect(() => selectReleaseBundle(release, published)).toThrow(
+      "selected service coverage mismatch"
+    );
   });
 });
 
@@ -3065,6 +3336,7 @@ describe("green migrates itself before it serves (task.5408)", () => {
       workloadZone: WORKLOAD_ZONE,
       nodeSlug: "poly",
       repoSpecText: stringify(d.spec),
+      secretsCatalogText: catalogText(d.catalog),
       manifests: [
         { path: ".cogni/workloads/canary.yaml", text: stringify(manifest) },
       ],

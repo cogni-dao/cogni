@@ -127,5 +127,137 @@ describe("GET /.well-known/agent.json", () => {
 
     // Creating is a first-class step of the loop, not an undocumented aside.
     expect(body.process.requiredLoop).toContain("adopt_or_create_work_item");
+
+    // story.0023 + task.0086: a PATCH must say why (the reason is readable back from
+    // history), and may cite the hub atoms it used.
+    expect(body.actions.updateWorkItem.inputSchema.properties).toHaveProperty(
+      "reason"
+    );
+    expect(body.actions.updateWorkItem.inputSchema.required).toContain(
+      "reason"
+    );
+    expect(body.actions.updateWorkItem.inputSchema.properties).toHaveProperty(
+      "cites"
+    );
+  });
+
+  it("publishes the change-history read actions from the package operations (story.0023)", async () => {
+    const { GET } = await import("./route");
+    const response = await GET(
+      new Request("http://0.0.0.0:3000/.well-known/agent.json", {
+        headers: {
+          "x-forwarded-host": "operator.example",
+          "x-forwarded-proto": "https",
+        },
+      })
+    );
+    const body = await response.json();
+
+    expect(body.actions.getWorkItemHistory).toMatchObject({
+      method: "GET",
+      endpoint:
+        "https://operator.example/api/v1/work/items/{id}/history?view={view}&cursor={cursor}",
+      auth: { type: "bearer" },
+    });
+    expect(body.actions.getKnowledgeHistory).toMatchObject({
+      method: "GET",
+      endpoint: "https://operator.example/api/v1/knowledge/{id}/history",
+      auth: { type: "bearer" },
+    });
+    // The full page and the refs page (story.0058) are one union; each variant is an object schema.
+    const history = body.actions.getWorkItemHistory.outputSchema as {
+      anyOf?: object[];
+    };
+    expect(
+      (history.anyOf ?? [history]).every((variant) => "properties" in variant)
+    ).toBe(true);
+  });
+
+  // task.0149: the artifact routes are discoverable, so an agent can clear a status gate without guessing.
+  it("publishes the artifact record, list and read actions from the package operations (task.0028)", async () => {
+    const { GET } = await import("./route");
+    const response = await GET(
+      new Request("http://0.0.0.0:3000/.well-known/agent.json", {
+        headers: {
+          "x-forwarded-host": "operator.example",
+          "x-forwarded-proto": "https",
+        },
+      })
+    );
+    const body = await response.json();
+
+    expect(body.actions.recordWorkItemArtifact).toMatchObject({
+      method: "POST",
+      endpoint: "https://operator.example/api/v1/work/items/{id}/artifacts",
+      auth: { type: "bearer" },
+    });
+    expect(body.actions.listWorkItemArtifacts).toMatchObject({
+      method: "GET",
+      auth: { type: "bearer" },
+    });
+    expect(body.actions.getWorkItemArtifact).toMatchObject({
+      method: "GET",
+      endpoint:
+        "https://operator.example/api/v1/work/items/{id}/artifacts/{artifactId}",
+    });
+    expect(body.actions.updateWorkItem.description).toContain("gate_unmet");
+    expect(body.endpoints.workItemArtifacts).toBe(
+      "https://operator.example/api/v1/work/items/{id}/artifacts"
+    );
+  });
+
+  // story.0033: an agent can set `moves` on a work item and sees the baseline on the read.
+  it("offers moves on the create and PATCH actions, without a baseline, and shows it on the read (story.0033)", async () => {
+    const { GET } = await import("./route");
+    const response = await GET(
+      new Request("http://0.0.0.0:3000/.well-known/agent.json", {
+        headers: {
+          "x-forwarded-host": "operator.example",
+          "x-forwarded-proto": "https",
+        },
+      })
+    );
+    const body = await response.json();
+
+    const moves =
+      body.actions.updateWorkItem.inputSchema.properties.set.properties.moves;
+    expect(moves).toMatchObject({ type: "array", maxItems: 3 });
+    expect(moves.description).toContain("never send one");
+    expect(moves.items.required).toEqual(["metricId", "direction"]);
+    expect(moves.items.properties.metricId).toMatchObject({
+      minLength: 1,
+      maxLength: 40,
+    });
+    expect(
+      moves.items.properties.direction.anyOf.find(
+        (variant: { enum?: unknown }) => variant.enum
+      )?.enum
+    ).toEqual(["up", "down"]);
+    expect(moves.items.properties.direction.anyOf).toContainEqual({
+      type: "null",
+    });
+    expect(moves.items.properties).not.toHaveProperty("baselineObservationId");
+
+    // A create names its metrics at filing time with the same schema.
+    const onCreate = body.actions.createWorkItem.inputSchema.properties.moves;
+    expect(onCreate).toMatchObject({ type: "array", maxItems: 3 });
+    expect(onCreate.description).toContain("never send one");
+    expect(onCreate.items.properties).not.toHaveProperty(
+      "baselineObservationId"
+    );
+
+    expect(body.actions.getWorkItem).toMatchObject({
+      method: "GET",
+      endpoint:
+        "https://operator.example/api/v1/work/items/{id}?include={include}&artifact={artifact}",
+    });
+    const read =
+      body.actions.getWorkItem.outputSchema.properties.moves.items.properties;
+    expect(read).toHaveProperty("baselineObservationId");
+    expect(
+      read.moved.anyOf.find((variant: { enum?: unknown }) => variant.enum)?.enum
+    ).toEqual(["as_declared", "against", "flat", "unknown"]);
+    expect(read.moved.anyOf).toContainEqual({ type: "null" });
+    expect(read.unknownReason.enum).toContain("metric_deprecated");
   });
 });

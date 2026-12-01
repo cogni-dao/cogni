@@ -9,7 +9,7 @@
  * Invariants:
  *   - THE_MIGRATOR_IS_THE_ONLY_AUTHOR: the receipt is emitted by `scripts/db/migrate.mjs`, which runs
  *     inside the node's own workload holding the node's OWN DSN. Nothing else may synthesize one, and
- *     the operator never reads a node database to derive it (docs/spec/multi-node-tenancy.md).
+ *     the operator never reads a node database to derive it (https://node-template.cognidao.org/knowledge/node-tenancy-isolation).
  *   - DECLARED_AND_APPLIED_TRAVEL_TOGETHER: a receipt carries the journal's declared tags AND the
  *     drizzle ledger's applied rows, so "declared but never arrived" is answerable from the receipt
  *     alone — the operator needs neither the node's git tree nor its database to run that gate.
@@ -17,8 +17,8 @@
  *     `scripts/db/migrate.mjs` (a standalone image-copied script that may not import this). The spec
  *     pins both sides so a change to either is a deliberate, reviewed diff.
  * Side-effects: none
- * Links: scripts/db/migrate.mjs, docs/spec/databases.md § 2 Migration Strategy,
- *   docs/spec/multi-node-tenancy.md (NO_CROSS_NODE_QUERIES)
+ * Links: scripts/db/migrate.mjs, https://node-template.cognidao.org/knowledge/database-migration-contract § 2 Migration Strategy,
+ *   https://node-template.cognidao.org/knowledge/node-tenancy-isolation (NO_CROSS_NODE_QUERIES)
  * @public
  */
 
@@ -28,6 +28,13 @@
  * migrator image and a new operator never half-understand each other.
  */
 export const MIGRATION_RECEIPT_MARKER = "COGNI_MIGRATION_RECEIPT_V1";
+
+/**
+ * Line prefix the migrator prints once when a candidate-a database was reset because its ledger was
+ * not a prefix of the flighted build's journal (story.5036). TWIN of `RESET_MARKER` in
+ * `scripts/db/migrate.mjs`. Never carries a secret.
+ */
+export const MIGRATION_RESET_MARKER = "COGNI_MIGRATION_RESET_V1";
 
 import type { AppliedMigration } from "@/types/migration-receipt";
 
@@ -133,4 +140,78 @@ export function hasMissingMigrations(
   drift: MigrationDrift | null | undefined
 ): boolean {
   return (drift?.missing.length ?? 0) > 0;
+}
+
+/** Why a migrator reset the database: its ledger diverged from the build's journal, or a verb asked (story.5036). */
+export type MigrationResetReason = "divergent" | "requested";
+
+/**
+ * What a reset line says: which node, why, which request (a `requested` reset names the
+ * `MIGRATION_RESET_REQUEST_ID` it honored), where the ledger diverged (`null` when it did not, as for a
+ * requested reset of a ledger that was a prefix), and which paid allocations were abandoned.
+ * TWIN of the line `@cogni-dao/node-migrator` prints; `requestId` is absent on lines that carry none.
+ */
+export interface MigrationReset {
+  readonly node: string;
+  readonly reason: MigrationResetReason;
+  readonly requestId?: string;
+  readonly firstDivergentIndex: number | null;
+  readonly abandonedAllocations: readonly {
+    readonly walletScope: string;
+    readonly cogniKey: string;
+    readonly externalName: string | null;
+  }[];
+}
+
+/** Extract the LAST reset line from a migrator's stdout, or null. A malformed line is ABSENT. */
+export function parseMigrationReset(stdout: string): MigrationReset | null {
+  let found: MigrationReset | null = null;
+  for (const line of stdout.split("\n")) {
+    const at = line.indexOf(MIGRATION_RESET_MARKER);
+    if (at < 0) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(
+        line.slice(at + MIGRATION_RESET_MARKER.length).trim()
+      );
+    } catch {
+      continue;
+    }
+    if (typeof parsed !== "object" || parsed === null) continue;
+    const body = parsed as Record<string, unknown>;
+    if (
+      (body.reason !== "divergent" && body.reason !== "requested") ||
+      (body.firstDivergentIndex !== null &&
+        typeof body.firstDivergentIndex !== "number") ||
+      (body.requestId !== undefined && typeof body.requestId !== "string") ||
+      !Array.isArray(body.abandonedAllocations)
+    )
+      continue;
+    const abandoned = body.abandonedAllocations.filter(
+      (
+        a
+      ): a is {
+        walletScope: string;
+        cogniKey: string;
+        externalName: string | null;
+      } =>
+        typeof a === "object" &&
+        a !== null &&
+        typeof (a as { walletScope?: unknown }).walletScope === "string" &&
+        typeof (a as { cogniKey?: unknown }).cogniKey === "string" &&
+        ((a as { externalName?: unknown }).externalName === null ||
+          typeof (a as { externalName?: unknown }).externalName === "string")
+    );
+    if (abandoned.length !== body.abandonedAllocations.length) continue;
+    found = {
+      node: typeof body.node === "string" ? body.node : "unknown",
+      reason: body.reason,
+      ...(typeof body.requestId === "string"
+        ? { requestId: body.requestId }
+        : {}),
+      firstDivergentIndex: body.firstDivergentIndex as number | null,
+      abandonedAllocations: abandoned,
+    };
+  }
+  return found;
 }

@@ -31,7 +31,7 @@
  *     however many environments this writer mints for. The account's sole writer is this
  *     actuator; its legacy controller is absent and Console/manual writes are forbidden.
  *     candidate-a holds the managed test account and production a dedicated one; preview hosts
- *     no writer (ci-cd.md Axiom 26).
+ *     no writer (https://cognidao.org/knowledge/operator-pipeline-contract Axiom 26).
  *   - FAIL_CLOSED_BUT_RECOVERABLE: an allocation that cannot be resolved to exactly one LIVE
  *     lease raises allocation_ambiguous and is NEVER healed by a fresh create. An allocation
  *     PROVEN not to be billing — no live deployment beyond its baseline, or a create that
@@ -1208,15 +1208,24 @@ export class AkashTxActuator implements AkashTxActuatorPort {
   async delete(input: {
     cogniKey: string;
     externalName: string;
+    destroyRetainedData?: true | undefined;
   }): Promise<void> {
     const record = await this.requireStoredHandle(
       input.cogniKey,
       input.externalName,
       "delete"
     );
+    // task.5491: `destroyRetainedData` relaxes ONLY the node-deploy `retain` policy, for the one handle the
+    // caller named (`requireStoredHandle` matched key and dseq). A database cell with an applied binding
+    // is never destroyed through this op, flag or not: its lifecycle has its own audited owner.
+    const destroying =
+      input.destroyRetainedData === true &&
+      record.retentionPolicy === "retain" &&
+      !record.appliedDatabaseCellBinding?.length;
     if (
-      record.retentionPolicy === "retain" ||
-      record.appliedDatabaseCellBinding?.length
+      !destroying &&
+      (record.retentionPolicy === "retain" ||
+        record.appliedDatabaseCellBinding?.length)
     ) {
       this.log.warn(
         { cogniKey: input.cogniKey, receiptId: record.receiptId },
@@ -1227,6 +1236,7 @@ export class AkashTxActuator implements AkashTxActuatorPort {
         "retained storage requires audited retirement; ordinary delete is refused"
       );
     }
+
     await this.observeCost(record, input.externalName).catch(
       (error: unknown) => {
         this.log.warn(
@@ -1256,6 +1266,15 @@ export class AkashTxActuator implements AkashTxActuatorPort {
       }
     }
     await this.ledger.markReleased({ cogniKey: input.cogniKey });
+    if (destroying)
+      this.log.warn(
+        {
+          cogniKey: input.cogniKey,
+          externalName: input.externalName,
+          receiptId: record.receiptId,
+        },
+        "akash_tx_retained_storage_destroyed"
+      );
     await this.observeCost(record, input.externalName).catch(
       (error: unknown) => {
         this.log.warn(
@@ -1316,6 +1335,62 @@ export class AkashTxActuator implements AkashTxActuatorPort {
       )
     );
     if (cells.length === 0) return;
+    // bug.5670: the guard judges the release that BINDS the cell. The node-deploy sequencer states a
+    // worker with `spec.databaseBinding: "none"`; absent means judged as the binder (fail closed). This
+    // runs only after a cell is found, so a node with no cell logs nothing. A release that retains
+    // storage or a binder database key is never skipped, and a release carrying the binder's own
+    // name is always judged.
+    if (input.spec) {
+      const named = cells.some(
+        (receipt) => receipt.binding.nodeSlug === input.workload
+      );
+      if (retainsStorage(input.spec) && !named) {
+        this.log.warn(
+          {
+            cogniKey: input.cogniKey,
+            workload: input.workload,
+            reason: "retained_non_binder",
+          },
+          "akash_tx_identity_conflict"
+        );
+        throw new AkashTxError(
+          "identity_conflict",
+          "retained storage release is not the admitted cell binder"
+        );
+      }
+      if (input.spec.databaseBinding === "none" && !named) {
+        // The claim must be true at the last gate before a paid effect: a release that carries a
+        // binder database key is not a worker, whatever its sender says.
+        const carried = input.spec.services.some((service) =>
+          CELL_BINDER_DATABASE_KEYS.some(
+            (key) => service.env?.[key] !== undefined
+          )
+        );
+        if (carried) {
+          this.log.warn(
+            {
+              cogniKey: input.cogniKey,
+              workload: input.workload,
+              reason: "worker_carries_binder_key",
+            },
+            "akash_tx_identity_conflict"
+          );
+          throw new AkashTxError(
+            "identity_conflict",
+            "worker release carries a cell binder database key"
+          );
+        }
+        this.log.info(
+          {
+            cogniKey: input.cogniKey,
+            workload: input.workload,
+            environment: input.environment,
+          },
+          "akash_tx_cell_guard_skipped"
+        );
+        return;
+      }
+    }
     const cell = cells[0];
     if (
       cells.length !== 1 ||
@@ -2247,6 +2322,16 @@ export class AkashTxActuator implements AkashTxActuatorPort {
     return new AkashTxError(code, "allocation ledger unavailable");
   }
 }
+
+/**
+ * The cell's Postgres keys the operator binds only into the binder (bug.5670). Keep equal to
+ * SHARED_POSTGRES_DSN_KEYS in features/node-deploy/node-app-env.ts, which mints them.
+ */
+const CELL_BINDER_DATABASE_KEYS = [
+  "DATABASE_URL",
+  "DATABASE_SERVICE_URL",
+  "DATABASE_MIGRATION_URL",
+] as const;
 
 /** Persistent volumes cannot opt out of retention by omitting a caller flag. */
 function retainsStorage(spec: ProvisionSpec): boolean {

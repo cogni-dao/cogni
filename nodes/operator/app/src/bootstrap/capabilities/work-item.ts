@@ -20,12 +20,19 @@
  *     non-creator may set only triage fields priority/rank/labels/scores). Without it, `patch`
  *     stays on the markdown ports, which have no compare-and-set for callers.
  *     Priority (including 0/1) carries no extra node-admin gate (task.5306).
+ *   - PATCH_REASON_AND_CITES (task.0086): the required `reason` and the optional `cites` are forwarded to the Doltgres store, the one enforcer;
+ *     the markdown fallback (development only) has no history and ignores both.
  *   - PATCH_CAS_PASSTHROUGH: a caller `expectedRevision` is forwarded as the store's
  *     compare-and-set; the store's `WorkItemRevisionConflictError` becomes the ai-tools
  *     `WorkItemPatchConflictError` (nothing written). Absent ⇒ unconditioned patch.
+ *   - MOVES_READ_AT_READ_TIME (story.0033): a `query` that returns exactly one item adds each move's baseline, current reading and verdict
+ *     from `moveReadings`; a list or page read returns the stored moves only, so a page costs no metric lookup.
+ *   - ONE_ITEM_ENVELOPE (task.0118): `read` (the `core__work_item_read` path) is the single-item envelope: it also adds each move's metric, KPI
+ *     and goal (`moveReadings.context`) and, on request, the first page of citation links (`links`), both through the package's
+ *     `composeItemEnvelope`, the same call the HTTP facade makes. `query` and `queryPage` never do.
  * Evaluation: returns package rankScore and forwards whole-score CAS patches without changing priority.
  * Side-effects: none (factory only)
- * Links: docs/spec/development-lifecycle.md
+ * Links: https://node-template.cognidao.org/knowledge/work-item-status-machine
  * @internal
  */
 
@@ -38,13 +45,22 @@ import {
 } from "@cogni/shared-ai-tools";
 import type {
   ActorKind,
+  EnvelopeDegradedEvent,
+  ItemLinksPort,
+  MoveReadingPort,
   WorkItem,
   WorkItemCommandPort,
   WorkItemQueryPort,
   WorkItemStatus,
   WorkItemType,
 } from "@cogni/work-items";
-import { toWorkItemDto, toWorkItemId } from "@cogni/work-items";
+import {
+  composeItemEnvelope,
+  judgeMoveSummaries,
+  toWorkItemDto,
+  toWorkItemId,
+  toWorkItemsPatchInput,
+} from "@cogni/work-items";
 import {
   WorkItemRevisionConflictError,
   type WorkItemsDoltgresPort,
@@ -63,6 +79,12 @@ export interface WorkItemCapabilityDeps {
    * Doltgres `pageInfo`) is accepted and ignored.
    */
   readonly backlogReader?: Pick<WorkItemQueryPort, "list">;
+  /** Reads the metrics a single item moves; absent means no metrics service (every move reads `unknown`). */
+  readonly moveReadings?: MoveReadingPort | undefined;
+  /** First page of an item's citation links (`read` with `includeLinks`); absent reads `unavailable`. */
+  readonly links?: ItemLinksPort | undefined;
+  /** One event per degraded envelope part (chain or links). */
+  readonly log?: ((event: EnvelopeDegradedEvent) => void) | undefined;
   /**
    * Doltgres write path for `patch` (the store behind `PATCH /api/v1/work/items/{id}`).
    * When set, `patch` writes there as `principalId` instead of the markdown ports.
@@ -122,7 +144,37 @@ export function createWorkItemCapability(
     });
   }
 
+  /** A one-item read gets each move judged from its observations (bounded: at most 3 moves). */
+  async function withMoveReadings(
+    items: readonly WorkItemInfo[]
+  ): Promise<readonly WorkItemInfo[]> {
+    const only = items.length === 1 ? items[0] : undefined;
+    if (!only?.moves?.length) return items;
+    return judgeMoveSummaries([only], deps.moveReadings);
+  }
+
+  /** The patch `set` without explicit-undefined keys (the route facade drops them the same way). */
+  const definedOnly = (set: object): object =>
+    Object.fromEntries(Object.entries(set).filter(([, v]) => v !== undefined));
+
   return {
+    /**
+     * THE single-item envelope (task.0118), the shape `GET /api/v1/work/items/{id}` serves: the item with each
+     * move's readings, verdict and metric, KPI and goal, and with `includeLinks` the first page of citation links.
+     */
+    async read(id, options): Promise<WorkItemInfo | null> {
+      const result = await listPage({ ids: [id], limit: 1 });
+      const item = result.items
+        .map(toWorkItemInfo)
+        .find((entry) => entry.id === id);
+      if (!item) return null;
+      return composeItemEnvelope(
+        item,
+        { readings: deps.moveReadings, links: deps.links, log: deps.log },
+        { includeLinks: options?.includeLinks === true }
+      );
+    },
+
     async queryPage(params) {
       const result = await listPage(params);
       return {
@@ -135,7 +187,7 @@ export function createWorkItemCapability(
 
     async query(params): Promise<readonly WorkItemInfo[]> {
       const result = await listPage(params);
-      return result.items.map(toWorkItemInfo);
+      return withMoveReadings(result.items.map(toWorkItemInfo));
     },
 
     async transitionStatus(input): Promise<WorkItemTransitionResult> {
@@ -164,13 +216,13 @@ export function createWorkItemCapability(
       if (writer) {
         try {
           const updated = await writer.store.patch(
-            {
-              id: toWorkItemId(input.id),
-              ...(input.expectedRevision !== undefined && {
-                expectedRevision: input.expectedRevision,
-              }),
+            toWorkItemsPatchInput({
+              id: input.id,
+              expectedRevision: input.expectedRevision,
+              reason: input.reason,
+              cites: input.cites,
               set: input.set,
-            },
+            }),
             writer.principalId
           );
           return toWorkItemInfo(updated);
@@ -199,7 +251,9 @@ export function createWorkItemCapability(
       const updated = await workItemCommand.patch({
         id: toWorkItemId(input.id),
         expectedRevision: String(current.revision),
-        set: input.set,
+        set: definedOnly(input.set) as NonNullable<
+          Parameters<typeof workItemCommand.patch>[0]["set"]
+        >,
       });
 
       return toWorkItemInfo(updated);

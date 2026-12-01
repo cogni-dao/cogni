@@ -91,6 +91,7 @@ import {
   type EnvLane,
   EnvLaneConfigError,
   EnvLaneSequencers,
+  operatorDomainFor,
   resolveEnvLanes,
 } from "@/features/node-deploy/env-lanes";
 import {
@@ -133,12 +134,15 @@ const readCredential = (name: string): Promise<string> =>
     .then((value) => value.trim())
     .catch(() => "");
 
-const [actuatorToken, databaseUrl, cfToken, cfZone] = await Promise.all([
-  readCredential("AKASH_TX_ACTUATOR_TOKEN"),
-  readCredential("DATABASE_URL"),
-  readCredential("CLOUDFLARE_API_TOKEN"),
-  readCredential("CLOUDFLARE_ZONE_ID"),
-]);
+const [actuatorToken, databaseUrl, cfToken, cfZone, metricsTokenRoot] =
+  await Promise.all([
+    readCredential("AKASH_TX_ACTUATOR_TOKEN"),
+    readCredential("DATABASE_URL"),
+    readCredential("CLOUDFLARE_API_TOKEN"),
+    readCredential("CLOUDFLARE_ZONE_ID"),
+    // OPTIONAL (bug.5641): the operator's METRICS_TOKEN, the root of every lane's derived scrape token.
+    readCredential("METRICS_TOKEN"),
+  ]);
 
 if (!actuatorToken) {
   log.fatal(
@@ -194,6 +198,11 @@ try {
   );
   throw error;
 }
+// The operator this process is (story.5169): lanes of every env it releases read metrics here, with the token it derives.
+const selfOperatorDomain = operatorDomainFor(
+  environment,
+  runtimeEnv.NODE_DEPLOY_OPERATOR_DOMAIN_ROOT
+);
 const appProviders = (runtimeEnv.NODE_DEPLOY_APP_PROVIDERS ?? "")
   .split(",")
   .map((p) => p.trim())
@@ -325,6 +334,11 @@ const composed = await composeNodeDeployLanes({
         catalog,
         substrateHost: lane.substrateHost,
         operatorDomain: lane.operatorDomain,
+        ...(metricsTokenRoot ? { metricsTokenRoot } : {}),
+        // Every lane this process releases reads metrics at THIS operator (it holds the root), whatever its env.
+        ...(selfOperatorDomain
+          ? { metricsReadDomain: selfOperatorDomain }
+          : {}),
       },
       ...(chain ? { chain } : {}),
       clock: {

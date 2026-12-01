@@ -32,6 +32,7 @@ import type {
   PrSummary,
   VcsCapability,
 } from "@cogni/ai-tools";
+import { PUSH_TOKEN_PERMISSIONS } from "@cogni/node-contracts";
 import { createAppAuth } from "@octokit/auth-app";
 import { Octokit } from "@octokit/core";
 import {
@@ -159,6 +160,29 @@ export class GitHubVcsAdapter implements VcsCapability {
         updatedAt: pr.updated_at,
       })
     );
+  }
+
+  /**
+   * A pull request's current head and merge state, for the work-item status gates (task.0122).
+   * One read: no checks, no reviews. Not part of `VcsCapability`; the work-item PR-facts port takes it structurally.
+   */
+  async getPrFacts(params: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    signal?: AbortSignal;
+  }): Promise<{ headSha: string; merged: boolean }> {
+    const octokit = await this.getOctokit(params.owner, params.repo);
+    const { data: pr } = await octokit.request(
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}",
+      {
+        owner: params.owner,
+        repo: params.repo,
+        pull_number: params.prNumber,
+        ...(params.signal ? { request: { signal: params.signal } } : {}),
+      }
+    );
+    return { headSha: pr.head.sha, merged: pr.merged === true };
   }
 
   async getCiStatus(params: {
@@ -678,6 +702,31 @@ export class GitHubVcsAdapter implements VcsCapability {
       ref: refData.ref,
       sha: refData.object.sha,
     };
+  }
+
+  /**
+   * Mint an installation token limited to ONE repo with exactly PUSH_TOKEN_PERMISSIONS (push a branch,
+   * open a PR). GitHub enforces both limits, so the holder cannot widen them. auth-app caches the
+   * token per (installation, repos, permissions) and refreshes it before expiry.
+   */
+  async mintRepoPushToken(params: {
+    owner: string;
+    repo: string;
+  }): Promise<{ token: string; expiresAt: string }> {
+    const installationId = await this.resolveInstallationId(
+      params.owner,
+      params.repo
+    );
+    const auth = await this.appAuth({
+      type: "installation",
+      installationId,
+      repositoryNames: [params.repo],
+      permissions: { ...PUSH_TOKEN_PERMISSIONS },
+      // auth-app caches installation tokens for 59 min; a node asks only when its own copy is near expiry,
+      // so always hand back a fresh 1-hour token.
+      refresh: true,
+    });
+    return { token: auth.token, expiresAt: auth.expiresAt };
   }
 
   // ---------------------------------------------------------------------------

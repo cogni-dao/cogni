@@ -8,7 +8,7 @@
  * Invariants: NODE_NAME + DATABASE_URL from env; argv[2] = migrations dir; verifier throws SCHEMA_DRIFT on shape drift.
  * Side-effects: IO (Doltgres connect, DDL, tracking-row writes, dolt_commit).
  * Notes: Re-implements drizzle's journal walk via sql.unsafe to dodge Doltgres 0.56 extended-protocol gap on __drizzle_migrations INSERTs.
- * Links: scripts/db/verify-doltgres-schema.mjs (load-bearing post-apply check), docs/spec/databases.md §5.2
+ * Links: scripts/db/verify-doltgres-schema.mjs (load-bearing post-apply check), https://node-template.cognidao.org/knowledge/database-migration-contract §5.2
  */
 
 // biome-ignore-all lint/suspicious/noConsole: standalone Node script invoked as initContainer CMD; stdout is the only log surface
@@ -208,16 +208,6 @@ async function withConnection(fn) {
   } finally {
     if (!retainedPools.has(sql)) await sql.end({ timeout: 5 });
   }
-}
-
-/** One-time operator cutover: native absence precedes any migrator write. */
-export async function auditOperatorProducerDrain(sql) {
-  if (process.env.NODE_NAME !== "operator")
-    throw new Error("operator_drain_identity_mismatch");
-  const declared = decodeURIComponent(new URL(url).pathname.slice(1));
-  if (declared !== "knowledge_operator")
-    throw new Error("operator_drain_database_mismatch");
-  return auditDoltProducerDrain(sql, declared);
 }
 
 /**
@@ -435,27 +425,6 @@ async function migrate(folder, before) {
 /** Runtime init uses the same owner/guard realm as ordinary repaired writers. */
 export async function migrateDoltgres(folder) {
   return migrate(folder);
-}
-
-// Only the three operator overlay declarations call this one-time entry.
-// Generic fork/node CLI migration never opts into owner cutover authority.
-export async function migrateOperatorAfterNativeDrain(folder) {
-  // Covers connection, prime and reserve, not only SQL after acquisition.
-  const deadline = setTimeout(() => {
-    console.error("operator_drain_native_audit_deadline");
-    process.exit(1);
-  }, 90_000);
-  try {
-    await migrate(folder, async (sql) => {
-      await auditOperatorProducerDrain(sql);
-      clearTimeout(deadline);
-    });
-  } catch (error) {
-    // This export is the explicit operator init entry, not a general library API.
-    terminateMigration(error);
-  } finally {
-    clearTimeout(deadline);
-  }
 }
 
 if (

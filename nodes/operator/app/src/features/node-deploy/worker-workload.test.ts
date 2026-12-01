@@ -12,7 +12,10 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS } from "@cogni/repo-spec";
+import {
+  COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+  RETIRED_SECRET_REFS_MESSAGE,
+} from "@cogni/repo-spec";
 import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import type { NodeCatalogPort, NodeRuntimeSecretsPort } from "@/ports";
@@ -74,13 +77,27 @@ function redSpec(
           name: "sandbox",
           port: 8080,
           visibility: "private",
-          secret_refs: [{ key: "SANDBOX_EXECD_TOKEN" }],
           ...sandbox,
         }),
       ],
     },
   });
 }
+
+/** A node catalog with one `source: agent` entry; `workloads` is the flow-style list of repo-spec services. */
+const catalog = (key: string, workloads: string, extra = "") => `secrets:
+  - name: ${key}
+    tier: A2
+    source: agent
+    generate: { kind: hex, bytes: 32 }
+${workloads ? `    workloads: ${workloads}\n` : ""}    required: true
+    category: Sandbox
+    description: Shared execd token.
+    steps: []
+${extra}`;
+
+/** Red's one declaration: the sandbox gets its execd token from the catalog, nothing else. */
+const RED_CATALOG = catalog("SANDBOX_EXECD_TOKEN", "[sandbox]");
 
 const manifest = (name: string, port: number, host: string, image: string) => ({
   path: `.cogni/workloads/${name}.yaml`,
@@ -121,6 +138,7 @@ const resolve = (
     workloadZone: WORKLOAD_ZONE,
     nodeSlug: "red",
     repoSpecText: redSpec(),
+    secretsCatalogText: RED_CATALOG,
     manifests: [APP, SANDBOX],
     nodeId: RED_ID,
     env: "production",
@@ -129,7 +147,7 @@ const resolve = (
   });
 
 describe("declaring a worker workload", () => {
-  it("lowers to a worker: its own secret_refs only, on its own host that follows the environment", () => {
+  it("lowers to a worker: its own catalog keys only, on its own host that follows the environment", () => {
     const w = resolve({ env: "candidate-a" });
     expect(w).toMatchObject({
       kind: "app",
@@ -166,14 +184,97 @@ describe("declaring a worker workload", () => {
     expect(w.expose).toEqual({ http: { host: "red.cognidao.org" } });
   });
 
-  it("refuses a worker that declares an operator or fleet credential", () => {
+  it("refuses a repo-spec that still carries secret_refs, with the fixed catalog message, never stripping it (bug.5254)", () => {
+    const retired = expect.objectContaining({
+      code: "secret_ref_refused",
+      message: RETIRED_SECRET_REFS_MESSAGE,
+    });
+    // on a service, even when the catalog already declares the same key
     expect(() =>
       resolve({
         repoSpecText: redSpec({
-          secret_refs: [{ key: "AKASH_CONSOLE_API_KEY" }],
+          secret_refs: [{ key: "SANDBOX_EXECD_TOKEN" }],
         }),
       })
-    ).toThrow(expect.objectContaining({ code: "secret_ref_refused" }));
+    ).toThrow(retired);
+    // top level, and an empty list
+    for (const refs of [[{ key: "SANDBOX_EXECD_TOKEN" }], []]) {
+      const top = parse(redSpec()) as Record<string, unknown>;
+      expect(() =>
+        resolve({ repoSpecText: stringify({ ...top, secret_refs: refs }) })
+      ).toThrow(retired);
+    }
+    // the message points the author at the catalog and echoes no repo-spec text
+    expect(RETIRED_SECRET_REFS_MESSAGE).toContain(
+      ".cogni/secrets-catalog.yaml"
+    );
+  });
+});
+
+describe("declaring a secret once in the catalog (bug.5254)", () => {
+  it("delivers a catalog key to every named workload", () => {
+    const over = {
+      secretsCatalogText: catalog("SANDBOX_EXECD_TOKEN", "[app, sandbox]"),
+    };
+    expect(resolve(over).secretKeys).toEqual(["SANDBOX_EXECD_TOKEN"]);
+    const app = resolve({ ...over, workload: "app" });
+    expect(app.secretKeys).toEqual([
+      ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+      "SANDBOX_EXECD_TOKEN",
+    ]);
+  });
+
+  it("is opt-in: an entry with no workloads reaches no workload, so today's releases do not change", () => {
+    const over = {
+      secretsCatalogText: catalog("SANDBOX_EXECD_TOKEN", ""),
+    };
+    expect(resolve(over).secretKeys).toEqual([]);
+    expect(resolve({ ...over, workload: "app" }).secretKeys).toEqual([
+      ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+    ]);
+  });
+
+  it("refuses the release on an invalid catalog, before any paid create", () => {
+    for (const text of [
+      // red PR #49's entry: source agent with no generate and no steps
+      "secrets:\n  - name: SANDBOX_EXECD_TOKEN\n    tier: A2\n    source: agent\n    required: false\n    category: c\n    description: d\n",
+      catalog("SANDBOX_EXECD_TOKEN", "[app, worker]"),
+      catalog(
+        "SANDBOX_EXECD_TOKEN",
+        "[sandbox]",
+        "    inheritFrom: operator\n"
+      ),
+    ])
+      expect(() => resolve({ secretsCatalogText: text })).toThrow(
+        expect.objectContaining({ code: "secrets_catalog_refused" })
+      );
+  });
+
+  it("projects a node-owned reserved key the node supplies (source human), like poly's wallet key", () => {
+    const text = `secrets:
+  - name: POLY_WALLET_AEAD_KEY_HEX
+    tier: A2
+    source: human
+    workloads: [sandbox]
+    required: true
+    category: Wallet
+    description: Node-owned wallet key.
+    steps: []
+`;
+    expect(resolve({ secretsCatalogText: text }).secretKeys).toEqual([
+      "POLY_WALLET_AEAD_KEY_HEX",
+    ]);
+  });
+
+  it("refuses a catalog that projects a substrate, fleet-inherited or operator key", () => {
+    for (const key of [
+      "AUTH_SECRET",
+      "SCHEDULER_API_TOKEN",
+      "AKASH_CONSOLE_API_KEY",
+    ])
+      expect(() =>
+        resolve({ secretsCatalogText: catalog(key, "[sandbox]") })
+      ).toThrow(expect.objectContaining({ code: "secrets_catalog_refused" }));
   });
 });
 
@@ -207,6 +308,27 @@ describe("workerEnv", () => {
         secrets: { AKASH_CONSOLE_API_KEY: "x" },
       })
     ).toThrow(/operator\/fleet credentials/);
+  });
+
+  it("refuses an app profile key and the migration DSN at send time, and still delivers a node-owned wallet key (bug.5670)", () => {
+    const base = { env: "production", sourceSha: SHA_1, port: 8080 };
+    for (const key of [
+      ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+      "DATABASE_MIGRATION_URL",
+      "APP_DB_MIGRATION_PASSWORD",
+    ])
+      expect(
+        () =>
+          workerEnv({ ...base, secretKeys: [key], secrets: { [key]: "x" } }),
+        key
+      ).toThrow(new RegExp(`worker env refused:.*${key}`));
+    expect(
+      workerEnv({
+        ...base,
+        secretKeys: ["POLY_WALLET_AEAD_KEY_HEX"],
+        secrets: { POLY_WALLET_AEAD_KEY_HEX: "k" },
+      })
+    ).toMatchObject({ POLY_WALLET_AEAD_KEY_HEX: "k" });
   });
 });
 
@@ -250,6 +372,7 @@ function harness(slug = "red", all: readonly string[] = ["red", "poly"]) {
   const payer = new FakePayer(events);
   const dns = new FakeDns(events);
   const bucket = new Bucket();
+  const log = new MemoryLog();
   const seq = new NodeDeploySequencer({
     store,
     payer,
@@ -268,7 +391,7 @@ function harness(slug = "red", all: readonly string[] = ["red", "poly"]) {
     },
     chain: new FakeChain(payer),
     clock,
-    log: new MemoryLog(),
+    log,
     config: {
       ...DEFAULT_SEQUENCER_CONFIG,
       namespace: "cogni-production",
@@ -277,14 +400,15 @@ function harness(slug = "red", all: readonly string[] = ["red", "poly"]) {
       publicStreak: 1, // bug.5587: one public read per tick; sequencer.test.ts tests the 8-read streak
     } as SequencerConfig,
   });
-  return { store, payer, bucket, seq };
+  return { store, payer, bucket, seq, log };
 }
 
 async function release(
   h: ReturnType<typeof harness>,
   host: string,
   kind: "worker" | "app" = "worker",
-  name = "sandbox"
+  name = "sandbox",
+  secretKeys: readonly string[] = ["SANDBOX_EXECD_TOKEN"]
 ) {
   await h.store.recordRelease({
     nodeId: RED_ID,
@@ -297,7 +421,7 @@ async function release(
       port: 8080,
       command: undefined,
       bindings: [],
-      secretKeys: ["SANDBOX_EXECD_TOKEN"],
+      secretKeys: [...secretKeys],
       ...(kind === "worker" ? { runtimeProfile: "worker" as const } : {}),
       expose: { http: { host } },
     }),
@@ -328,6 +452,45 @@ describe("deploying a worker through the real sequencer", () => {
       expect(svc?.env, leaked).not.toHaveProperty(leaked);
     // no database CA trust wrapper: the image's own entrypoint runs
     expect(svc?.command).toBeUndefined();
+  });
+
+  it("states databaseBinding none on the wire for a worker, and not for a node-app release (bug.5670)", async () => {
+    const h = harness();
+    expect(await release(h, "red-sandbox.cognidao.org")).toBe("driven");
+    expect(h.payer.createRequests[0]?.spec.databaseBinding).toBe("none");
+    const app = harness();
+    expect(await release(app, "red-canary.cognidao.org", "app", "canary")).toBe(
+      "driven"
+    );
+    expect(app.payer.createRequests).toHaveLength(1);
+    expect(app.payer.createRequests[0]?.spec).not.toHaveProperty(
+      "databaseBinding"
+    );
+  });
+
+  it.each([
+    "DATABASE_URL",
+    "DATABASE_SERVICE_URL",
+    "DATABASE_MIGRATION_URL",
+    "AUTH_SECRET",
+  ])("waits with a reason and sends no create for a frozen worker row that names %s (bug.5670)", async (key) => {
+    const h = harness();
+    h.bucket.bucket[key] = "postgres://must-not-leak";
+    expect(
+      await release(h, "red-sandbox.cognidao.org", "worker", "sandbox", [
+        "SANDBOX_EXECD_TOKEN",
+        key,
+      ])
+    ).toBe("waiting_dependency");
+    expect(h.payer.createRequests).toHaveLength(0);
+    expect(
+      h.log.lines.find(
+        (l) =>
+          l.msg === "node_deploy_step" &&
+          l.fields.step === "dependency" &&
+          l.fields.outcome === "waiting"
+      )?.fields.reason
+    ).toMatch(new RegExp(`worker env refused:.*${key}`));
   });
 
   it("refuses a host that is neither the node's own nor <slug>-<workload>, before any paid create", async () => {
@@ -404,12 +567,73 @@ describe("a worker host cannot collide with another host (WORKER_HOST_IS_UNAMBIG
     );
   });
 
-  it("a workload that is not a lowered worker never gets a <slug>-<workload> host", async () => {
+  it("the workload named app never gets a <slug>-app host", async () => {
     await refused(
       harness("red", ["red"]),
+      "app",
+      "red-app.cognidao.org",
+      "app"
+    );
+  });
+
+  it("a second node-app workload keeps the same collision rules as a worker", async () => {
+    await refused(
+      harness("red", ["red", "red-sandbox"]),
       "sandbox",
       "red-sandbox.cognidao.org",
       "app"
     );
+    await refused(
+      harness("red", ["red"]),
+      "canary-b",
+      "red-canary-b.cognidao.org",
+      "app"
+    );
+  });
+});
+
+describe("a second node-app workload of the same node (task.5480, the canary lane)", () => {
+  const CANARY = manifest(
+    "canary",
+    3200,
+    "red-canary.cognidao.org",
+    SANDBOX_IMAGE
+  );
+
+  it("lowers with the node-app profile (not a worker) on <slug>-<workload> that follows the environment", () => {
+    const w = resolve({
+      manifests: [APP, CANARY],
+      workload: "canary",
+      secretsCatalogText: null,
+      env: "candidate-a",
+    });
+    expect(w.runtimeProfile).toBeUndefined();
+    expect(w.secretKeys).toEqual(
+      expect.arrayContaining([...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS])
+    );
+    expect(w.expose).toEqual({
+      http: { host: "red-canary-test.cognidao.org" },
+    });
+  });
+
+  it("still refuses a manifest host that is neither the node's own nor <slug>-<workload>", () => {
+    expect(() =>
+      resolve({
+        manifests: [
+          APP,
+          manifest("canary", 3200, "red-other.cognidao.org", SANDBOX_IMAGE),
+        ],
+        workload: "canary",
+        secretsCatalogText: null,
+      })
+    ).toThrow(expect.objectContaining({ code: "workload_manifest_refused" }));
+  });
+
+  it("deploys on its own host in candidate-a without touching the app host", async () => {
+    const h = harness();
+    expect(await release(h, "red-canary.cognidao.org", "app", "canary")).toBe(
+      "driven"
+    );
+    expect(h.payer.createRequests).toHaveLength(1);
   });
 });

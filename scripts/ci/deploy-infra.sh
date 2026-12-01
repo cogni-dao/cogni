@@ -275,6 +275,11 @@ ENV_FILE="$RUNTIME_DIR/.env"
 LITELLM_CONFIG="$RUNTIME_DIR/configs/litellm.config.yaml"
 RECEIPT="${COGNI_RECOVERY_RECEIPT:-/var/lib/cogni/runtime-recovery-receipt.json}"
 RUNTIME_COMPOSE=(docker compose --project-name cogni-runtime --env-file "$ENV_FILE" -f "$COMPOSE_FILE")
+# story.5159 - the override is active iff the installed .env carries POSTGRES_MAX_CONNECTIONS
+# (written only for a non-default value); preview/production never match.
+if grep -q '^POSTGRES_MAX_CONNECTIONS=' "$ENV_FILE" 2>/dev/null; then
+  RUNTIME_COMPOSE+=(-f "$RUNTIME_DIR/docker-compose.pg-max-connections.yml")
+fi
 
 custody_required() {
   printf 'recovery_state=custody_required\n'
@@ -571,11 +576,17 @@ render_shared_db_provision_config() {
     esac
     profile="$(yq -er ".database.\"${DEPLOY_ENVIRONMENT}\".budget_profile" "$REPO_ROOT/infra/catalog/$node.yaml")" || return 1
     [[ "$profile" =~ ^[a-z0-9-]+$ ]] || return 1
-    budget="$(yq -o=json ".\"${profile}\"" "$REPO_ROOT/infra/database-budget-profiles.yaml" | jq -ce --arg profile "$profile" '{
+    # bug.5637 — catalog database.<env>.copies scales the profile caps (profile copies = base).
+    copies="$(yq -r ".database.\"${DEPLOY_ENVIRONMENT}\".copies // 0" "$REPO_ROOT/infra/catalog/$node.yaml")" || return 1
+    [[ "$copies" =~ ^[0-9]+$ ]] || return 1
+    budget="$(yq -o=json ".\"${profile}\"" "$REPO_ROOT/infra/database-budget-profiles.yaml" | jq -ce --arg profile "$profile" --argjson copies "$copies" '
+      (if $copies > 0 then (if (.copies // 0) > 0 and $copies >= .copies then {n: $copies, d: .copies} else error("database copies invalid for profile") end) else {n: 1, d: 1} end) as $r |
+      def scaled(v): ((v * $r.n + $r.d - 1) / $r.d | floor);
+      {
       DB_BUDGET_PROFILE: $profile,
-      DB_APP_CONNECTION_LIMIT: .roles.app.connection_limit,
+      DB_APP_CONNECTION_LIMIT: scaled(.roles.app.connection_limit),
       DB_APP_STATEMENT_TIMEOUT_MS: .roles.app.statement_timeout_ms,
-      DB_SERVICE_CONNECTION_LIMIT: .roles.service.connection_limit,
+      DB_SERVICE_CONNECTION_LIMIT: scaled(.roles.service.connection_limit),
       DB_SERVICE_STATEMENT_TIMEOUT_MS: .roles.service.statement_timeout_ms,
       DB_LOCK_TIMEOUT_MS: .common.lock_timeout_ms,
       DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: .common.idle_in_transaction_session_timeout_ms,
@@ -588,6 +599,14 @@ render_shared_db_provision_config() {
   printf '%s\n' "$config"
 }
 NODE_DB_PROVISION_CONFIG="$(render_shared_db_provision_config)" || log_fatal "Invalid shared database catalog/budget inputs; refusing infra reconcile"
+# story.5159 - shared Postgres connection ceiling is declared per env in git
+# (infra/compose/runtime/configs/postgres-limits.yaml env_max_connections); tests/ci-invariants/shared-db-budget-sum.spec.ts reads the same value.
+POSTGRES_MAX_CONNECTIONS="$(yq -r ".env_max_connections.\"${DEPLOY_ENVIRONMENT}\" // 100" "$REPO_ROOT/infra/compose/runtime/configs/postgres-limits.yaml")"
+[[ "$POSTGRES_MAX_CONNECTIONS" =~ ^[1-9][0-9]*$ && "$POSTGRES_MAX_CONNECTIONS" -ge 20 && "$POSTGRES_MAX_CONNECTIONS" -le 500 ]] \
+  || log_fatal "env_max_connections.${DEPLOY_ENVIRONMENT} must be an integer 20..500, got '${POSTGRES_MAX_CONNECTIONS}'"
+# Only a value that differs from the image default adds the compose override (and the .env key);
+# an env at 100 keeps its resolved postgres config unchanged.
+if [[ "$POSTGRES_MAX_CONNECTIONS" == 100 ]]; then POSTGRES_MAX_CONNECTIONS=""; fi
 
 # G-tier derived inventory: database names are a pure function of the catalog
 # node list. Do not trust the GitHub env secret here; it can lag a new node and
@@ -642,11 +661,13 @@ log_info "OpenFGA image (catalog content-hash): ${OPENFGA_IMAGE}"
 COGNI_DEFAULT_NODE_ID="$(default_node_id)"
 log_info "LiteLLM default node (repo-spec primary-host): ${COGNI_DEFAULT_NODE_ID}"
 
-# task.5052 — compute-egress allowlist is catalog-rendered (CATALOG_IS_SSOT):
-# harden-docker-public-ports.sh installs the staged render (even when empty, so
-# catalog removal converges) before rebuilding the DOCKER-USER rules.
+# task.5052, task.5428 — the substrate admission file is rendered from the catalog:
+# no provider egress CIDRs (lanes reach the substrate over the mesh), only the
+# migration custodian grant on nonproduction lanes. harden-docker-public-ports.sh
+# installs the staged render (even when empty, so removal converges) before
+# rebuilding the DOCKER-USER rules.
 "$REPO_ROOT/scripts/ci/render-compute-egress-allowlist.sh" "$DEPLOY_ENVIRONMENT" > "$ARTIFACT_DIR/compute-egress-allowlist"
-log_info "Compute-egress allowlist (catalog-driven): $(grep -cv '^#' "$ARTIFACT_DIR/compute-egress-allowlist" || true) CIDR rule(s) for ${DEPLOY_ENVIRONMENT}"
+log_info "Substrate admission file (catalog-driven): $(grep -cv '^#' "$ARTIFACT_DIR/compute-egress-allowlist" || true) CIDR rule(s) for ${DEPLOY_ENVIRONMENT}"
 REMOTE_STAGE_ID="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}-$$"
 REMOTE_COMPUTE_EGRESS_ALLOWLIST="/tmp/cogni-compute-egress-${REMOTE_STAGE_ID}.allowlist"
 REMOTE_HARDEN_SCRIPT="/tmp/cogni-compute-egress-${REMOTE_STAGE_ID}.hardener.sh"
@@ -810,6 +831,12 @@ if [[ "${K8S_SECRETS_ONLY:-false}" != "true" ]]; then
   install_cadvisor_binding
   RUNTIME_OBSERVABILITY_ARGS="-f $CADVISOR_OVERRIDE_FILE"
   RUNTIME_COMPOSE="$RUNTIME_COMPOSE $RUNTIME_OBSERVABILITY_ARGS"
+fi
+# story.5159 - postgres max_connections override, present only when the declared value is not 100.
+PG_OVERRIDE_ARGS=""
+if [[ -n "${POSTGRES_MAX_CONNECTIONS:-}" ]]; then
+  PG_OVERRIDE_ARGS="-f /opt/cogni-template-runtime/docker-compose.pg-max-connections.yml"
+  RUNTIME_COMPOSE="$RUNTIME_COMPOSE $PG_OVERRIDE_ARGS"
 fi
 # doltgres presence must be read from the STATIC compose file, not `compose config
 # --services` (which fully validates env interpolation → flakes empty on any unset var
@@ -1450,6 +1477,7 @@ printf '%s=%s\n' COGNI_NODE_ENDPOINTS "${LITELLM_NODE_ENDPOINTS:?LITELLM_NODE_EN
 printf '%s=%s\n' COGNI_DEFAULT_NODE_ID "${COGNI_DEFAULT_NODE_ID:?COGNI_DEFAULT_NODE_ID required}" >> "$RUNTIME_ENV"
 # Multi-node DB provisioning
 append_env_if_set "$RUNTIME_ENV" COGNI_NODE_DBS "${COGNI_NODE_DBS-}"
+append_env_if_set "$RUNTIME_ENV" POSTGRES_MAX_CONNECTIONS "${POSTGRES_MAX_CONNECTIONS-}"
 # Database backup cadence. A systemd timer runs the Compose db-backup profile as
 # a one-shot container; defaults avoid requiring new GitHub Environment secrets.
 printf '%s=%s\n' DB_BACKUP_INTERVAL_SECONDS "${DB_BACKUP_INTERVAL_SECONDS:-86400}" >> "$RUNTIME_ENV"
@@ -1477,7 +1505,7 @@ printf '%s=%s\n' APP_DB_READONLY_PASSWORD "$APP_DB_READONLY_PASSWORD" >> "$RUNTI
 # Doltgres superuser password — OpenBao-custodied SSOT at the canonical operator
 # path (cogni/<env>/operator/DOLTGRES_PASSWORD). Shared env-wide (one server, every
 # node's knowledge_<node> DB), immutable post-init (Doltgres 0.56.3 can't ALTER it;
-# databases.md §5.2). Source it via the same ${DEPLOY_ENVIRONMENT}-db-reader seam as
+# https://node-template.cognidao.org/knowledge/database-migration-contract §5.2). Source it via the same ${DEPLOY_ENVIRONMENT}-db-reader seam as
 # OPENFGA_DB_PASSWORD above so the rendered VM .env carries the LIVE value, not a
 # re-derived one that drifts after a volume restore / root-cred rotation (the
 # 2026-06-10 prod node-substrate 28P01). A drifted volume is reconciled via
@@ -1503,7 +1531,7 @@ printf '%s=%s\n' DOLTGRES_WRITER_PASSWORD "$DOLTGRES_WRITER_PASSWORD" >> "$RUNTI
 # Publish the complete projection atomically. A failed render leaves the prior
 # installed generation untouched; the last-good receipt therefore continues to
 # describe either the exact installed bytes or a detectable mismatch.
-docker compose --project-name cogni-runtime --env-file "$RUNTIME_ENV" -f "$RUNTIME_COMPOSE_FILE" ${RUNTIME_OBSERVABILITY_ARGS:-} --profile bootstrap config --quiet 2>/dev/null \
+docker compose --project-name cogni-runtime --env-file "$RUNTIME_ENV" -f "$RUNTIME_COMPOSE_FILE" ${RUNTIME_OBSERVABILITY_ARGS:-} ${PG_OVERRIDE_ARGS:-} --profile bootstrap config --quiet 2>/dev/null \
   || log_fatal "Resolved runtime consumer configuration is invalid; installed environment retained"
 chmod 600 "$RUNTIME_ENV"
 mv -f "$RUNTIME_ENV" "$INSTALLED_RUNTIME_ENV"
@@ -2393,7 +2421,7 @@ SECEOF
 
   # ── Scheduler-worker secret ────────────────────────────────────────────────
   # Non-secret routing (COGNI_NODE_ENDPOINTS) belongs in the overlay ConfigMap —
-  # see docs/spec/services-architecture.md → "Configuration source of truth".
+  # see https://cognidao.org/knowledge/service-isolation-contract → "Configuration source of truth".
   # bug.5000/bug.5012: GH_REVIEW_APP_* + GH_WEBHOOK_SECRET are NOT injected —
   # the worker HTTP-delegates GitHub I/O to the operator and holds no GitHub
   # credential. (Parity: SCHEDULER_WORKER_KEYS in scripts/setup/lib/reconcile-secrets.sh.)
@@ -2919,7 +2947,7 @@ REMOTE_ENV_VARS=(
   PRIVY_APP_ID PRIVY_APP_SECRET PRIVY_SIGNING_KEY PRIVY_USER_WALLETS_APP_ID
   PRIVY_USER_WALLETS_APP_SECRET PRIVY_USER_WALLETS_SIGNING_KEY
   POLY_WALLET_AEAD_KEY_HEX POLY_WALLET_AEAD_KEY_ID POLY_CLOB_GEO_BLOCK_TOKEN
-  CONNECTIONS_ENCRYPTION_KEY COGNI_NODE_DBS NODE_APP_TARGETS NODE_DB_PROVISION_CONFIG EDGE_ENV_LINES
+  CONNECTIONS_ENCRYPTION_KEY COGNI_NODE_DBS NODE_APP_TARGETS NODE_DB_PROVISION_CONFIG POSTGRES_MAX_CONNECTIONS EDGE_ENV_LINES
   LITELLM_NODE_ENDPOINTS COGNI_DEFAULT_NODE_ID ACTIONS_AUTOMATION_BOT_PAT
   LITELLM_IMAGE OPENFGA_IMAGE COMMIT_SHA DEPLOY_ACTOR K8S_SECRETS_ONLY
   OPERATOR_DATABASE_SERVICE_URL REMOTE_HARDEN_SCRIPT REMOTE_COMPUTE_EGRESS_ALLOWLIST

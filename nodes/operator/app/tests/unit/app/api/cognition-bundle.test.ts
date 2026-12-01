@@ -245,7 +245,17 @@ describe("renderBundleMarkdown", () => {
         `PATCH ${baseInput.origin}/api/v1/work/items/{id}`
       );
       // The two contract details agents most often get wrong.
-      expect(markdown).toContain('{"set":{...}}');
+      expect(markdown).toContain('"set":{...}');
+      // task.0086: the reason is required, so the example carries one.
+      expect(markdown).toContain(
+        '{"reason":"<why, one line, at most 25 words>","set":{...}}'
+      );
+      // task.0149: a forward move is gated; `done` needs the closeout artifact, never a bare status write.
+      expect(markdown).toContain("gate_unmet");
+      expect(markdown).toContain("`closeout` artifact");
+      expect(markdown).not.toContain(
+        '{"reason":"PR merged","set":{"status":"done"}}'
+      );
       expect(markdown).toContain("There is no `in_progress`");
     }
 
@@ -335,29 +345,13 @@ describe("renderBundleMarkdown", () => {
 
   it("keeps the CICD-sequence invariant free of the watch mechanics it delegates", () => {
     const cicd = SESSION_BOOTSTRAP_INVARIANTS.find((line) =>
-      line.startsWith("Follow the CICD checklist")
+      line.startsWith("Ship via PR")
     );
     // The step order lives in the invariant; the *how to watch* lives in the
     // <watch-gate> block. The invariant points at it, never duplicates the cmd.
     expect(cicd).toBeDefined();
     expect(cicd).not.toContain("--fail-fast");
     expect(cicd).toContain("<watch-gate>");
-  });
-
-  it("orders the CICD loop as fresh review, flight, validate, then operator merge", () => {
-    const cicd =
-      SESSION_BOOTSTRAP_INVARIANTS.find((line) =>
-        line.startsWith("Follow the CICD checklist")
-      ) ?? "";
-    const review = cicd.indexOf("/review-implementation");
-    const flight = cicd.indexOf("/api/v1/vcs/flight");
-    const validate = cicd.indexOf("/validate-candidate");
-    const merge = cicd.indexOf("/api/v1/vcs/merge");
-
-    expect(review).toBeGreaterThanOrEqual(0);
-    expect(review).toBeLessThan(flight);
-    expect(flight).toBeLessThan(validate);
-    expect(validate).toBeLessThan(merge);
   });
 
   it("prompts seeding an orientation entry when none exists", () => {

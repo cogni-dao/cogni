@@ -154,6 +154,13 @@ export const AkashTxSpecSchema = z.strictObject({
   services: z.array(AkashTxServiceSpecSchema).min(1),
   placement: AkashTxPlacementSchema.optional(),
   retentionPolicy: z.literal("retain").optional(),
+  /**
+   * Operator-derived fact (bug.5670): the release was lowered as a worker and binds no node database
+   * cell. The cell guard skips only on `"none"`; absent is judged as the binder. Only the node-deploy
+   * sequencer sends it, and `toSpec` must map it (a field the wire accepts but `toSpec` drops reaches
+   * no guard).
+   */
+  databaseBinding: z.literal("none").optional(),
 });
 
 /** Caller-owned idempotency key. Must embed the caller's resource revision. */
@@ -317,6 +324,12 @@ export const AkashTxUpdateInputSchema = z.strictObject({
 export const AkashTxDeleteInputSchema = z.strictObject({
   cogniKey: CogniKeySchema,
   externalName: ExternalNameSchema,
+  /**
+   * task.5491: the explicit destroy of retained storage. Only the node-deploy sequencer sends it, only for
+   * a stored, dseq-matched, audited destroy. Absent on every other delete. A database cell with an
+   * applied binding is refused even with it.
+   */
+  destroyRetainedData: z.literal(true).optional(),
 });
 
 /**

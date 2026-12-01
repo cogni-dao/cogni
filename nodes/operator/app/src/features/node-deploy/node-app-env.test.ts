@@ -101,6 +101,212 @@ describe("operator issuer", () => {
   });
 });
 
+describe("candidate database reset binding (story.5036)", () => {
+  const REQUEST = "6b564b98-7a28-4a7f-8b17-c65a1b3e2c96";
+  const candidate = {
+    ...base,
+    env: "candidate-a",
+    substrateHost: "cogni-candidate-a.vm.cognidao.org",
+  };
+
+  it("a plain candidate-a binding carries neither key: divergence refuses (explicit-only, design v12)", () => {
+    const env = nodeAppEnv({ ...candidate, secrets: profileBucket() });
+    expect(env.MIGRATION_DIVERGENCE).toBeUndefined();
+    expect(env.MIGRATION_RESET_REQUEST_ID).toBeUndefined();
+  });
+
+  it("only a reset release delivers MIGRATION_RESET_REQUEST_ID, the release id, and still no mode", () => {
+    const env = nodeAppEnv({
+      ...candidate,
+      resetRequestId: REQUEST,
+      secrets: profileBucket(),
+    });
+    expect(env.MIGRATION_DIVERGENCE).toBeUndefined();
+    expect(env.MIGRATION_RESET_REQUEST_ID).toBe(REQUEST);
+  });
+
+  it.each([
+    "preview",
+    "production",
+  ])("%s never gets either key, even when a request id is passed", (envName) => {
+    const env = nodeAppEnv({
+      ...base,
+      env: envName,
+      resetRequestId: REQUEST,
+      secrets: profileBucket(),
+    });
+    expect(env.MIGRATION_DIVERGENCE).toBeUndefined();
+    expect(env.MIGRATION_RESET_REQUEST_ID).toBeUndefined();
+  });
+
+  it("a test env on candidate-a never gets either key, even with a request id (it shares the slot's database)", () => {
+    const env = nodeAppEnv({
+      ...candidate,
+      testEnv: true,
+      resetRequestId: REQUEST,
+      secrets: profileBucket(),
+    });
+    expect(env.MIGRATION_DIVERGENCE).toBeUndefined();
+    expect(env.MIGRATION_RESET_REQUEST_ID).toBeUndefined();
+  });
+
+  it("a bucket value cannot override either key on candidate-a", () => {
+    const env = nodeAppEnv({
+      ...candidate,
+      resetRequestId: REQUEST,
+      secretKeys: [
+        ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+        "MIGRATION_DIVERGENCE",
+        "MIGRATION_RESET_REQUEST_ID",
+      ],
+      secrets: {
+        ...profileBucket(),
+        MIGRATION_DIVERGENCE: "reset",
+        MIGRATION_RESET_REQUEST_ID: "forged",
+      },
+    });
+    expect(env.MIGRATION_DIVERGENCE).toBeUndefined();
+    expect(env.MIGRATION_RESET_REQUEST_ID).toBe(REQUEST);
+  });
+
+  it("a forged bucket request id never reaches a plain release (no reset without a request)", () => {
+    const env = nodeAppEnv({
+      ...candidate,
+      secretKeys: [
+        ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+        "MIGRATION_RESET_REQUEST_ID",
+        "MIGRATION_RESET_ABANDON_ALLOCATIONS",
+      ],
+      secrets: {
+        ...profileBucket(),
+        MIGRATION_RESET_REQUEST_ID: "forged",
+        MIGRATION_RESET_ABANDON_ALLOCATIONS: "test-fleet",
+      },
+    });
+    expect(env.MIGRATION_RESET_REQUEST_ID).toBeUndefined();
+    expect(env.MIGRATION_RESET_ABANDON_ALLOCATIONS).toBeUndefined();
+  });
+
+  it("makes both keys runtime-owned for an app, so a node cannot declare them (and not for a worker)", () => {
+    const owned = runtimeOwnedEnvKeys("app", [
+      ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+    ]);
+    expect(owned.has("MIGRATION_DIVERGENCE")).toBe(true);
+    expect(owned.has("MIGRATION_RESET_REQUEST_ID")).toBe(true);
+    expect(runtimeOwnedEnvKeys("worker", []).has("MIGRATION_DIVERGENCE")).toBe(
+      false
+    );
+  });
+});
+
+describe("derived scrape token (bug.5641)", () => {
+  it("delivers METRICS_TOKEN only when the operator derived one, and it wins over the bucket", () => {
+    const none = nodeAppEnv({ ...base, secrets: profileBucket() });
+    expect(none.METRICS_TOKEN).toBeUndefined();
+    const env = nodeAppEnv({
+      ...base,
+      secretKeys: [...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS, "METRICS_TOKEN"],
+      secrets: { ...profileBucket(), METRICS_TOKEN: "from-the-bucket" },
+      metricsToken: "derived-by-the-operator",
+    });
+    expect(env.METRICS_TOKEN).toBe("derived-by-the-operator");
+  });
+
+  it("makes METRICS_TOKEN a runtime-owned key a node cannot declare", () => {
+    expect(
+      runtimeOwnedEnvKeys("app", [
+        ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+      ]).has("METRICS_TOKEN")
+    ).toBe(true);
+  });
+});
+
+describe("node metrics read credentials (story.5169)", () => {
+  const READ_KEYS = [
+    "PROMETHEUS_QUERY_URL",
+    "PROMETHEUS_READ_USERNAME",
+    "PROMETHEUS_READ_PASSWORD",
+  ] as const;
+
+  it("projects exactly the three adapter keys, pointed at the releasing operator, with the lane token", () => {
+    const env = nodeAppEnv({
+      ...base,
+      secrets: profileBucket(),
+      metricsToken: "lane-token",
+      metricsReadDomain: "cognidao.org",
+    });
+    expect(env.PROMETHEUS_QUERY_URL).toBe(
+      "https://cognidao.org/api/metrics/read"
+    );
+    expect(env.PROMETHEUS_READ_USERNAME).toBe(NODE_ID);
+    expect(env.PROMETHEUS_READ_PASSWORD).toBe("lane-token");
+    expect(env.METRICS_TOKEN).toBe("lane-token");
+    // only the keys the node's MimirMetricsAdapter reads were added to the token's slot
+    const without = nodeAppEnv({
+      ...base,
+      secrets: profileBucket(),
+      metricsToken: "lane-token",
+    });
+    expect(
+      Object.keys(env)
+        .filter((k) => !(k in without))
+        .sort()
+    ).toEqual([...READ_KEYS].sort());
+  });
+
+  it("is the releasing operator's host, not the lane's DOMAIN (a candidate-a lane keeps the test issuer)", () => {
+    const env = nodeAppEnv({
+      ...base,
+      operatorDomain: "test.cognidao.org",
+      secrets: profileBucket(),
+      metricsToken: "lane-token",
+      metricsReadDomain: "cognidao.org",
+    });
+    expect(env.DOMAIN).toBe("test.cognidao.org");
+    expect(env.PROMETHEUS_QUERY_URL).toBe(
+      "https://cognidao.org/api/metrics/read"
+    );
+  });
+
+  it("adds nothing without a token or without the releasing operator's host, and beats a bucket value", () => {
+    for (const input of [
+      { metricsReadDomain: "cognidao.org" },
+      { metricsToken: "lane-token" },
+      {},
+    ])
+      for (const key of READ_KEYS)
+        expect(
+          nodeAppEnv({ ...base, secrets: profileBucket(), ...input })[key]
+        ).toBeUndefined();
+    const env = nodeAppEnv({
+      ...base,
+      secretKeys: [...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS, ...READ_KEYS],
+      secrets: {
+        ...profileBucket(),
+        PROMETHEUS_QUERY_URL: "https://evil.example",
+        PROMETHEUS_READ_USERNAME: "bucket-user",
+        PROMETHEUS_READ_PASSWORD: "bucket-password",
+      },
+      metricsToken: "lane-token",
+      metricsReadDomain: "cognidao.org",
+    });
+    expect(env.PROMETHEUS_QUERY_URL).toBe(
+      "https://cognidao.org/api/metrics/read"
+    );
+    expect(env.PROMETHEUS_READ_PASSWORD).toBe("lane-token");
+  });
+
+  it("makes the keys runtime-owned, so a sibling binding cannot name them", () => {
+    const owned = runtimeOwnedEnvKeys("app", [
+      ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+    ]);
+    for (const key of READ_KEYS) expect(owned.has(key)).toBe(true);
+    expect(runtimeOwnedEnvKeys("worker", []).has("PROMETHEUS_QUERY_URL")).toBe(
+      false
+    );
+  });
+});
+
 describe("operator issuer lane configuration", () => {
   const config = {
     deployEnvironment: "production",

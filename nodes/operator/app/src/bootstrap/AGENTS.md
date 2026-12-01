@@ -6,6 +6,7 @@
 
 - **Owners:** @derekg1729
 - **Status:** stable
+- **Last reviewed:** 2026-11-11
 
 ## Purpose
 
@@ -15,7 +16,7 @@ System setup installers were moved to `scripts/bootstrap/` and are out of scope 
 ## Pointers
 
 - [Root AGENTS.md](../../../../AGENTS.md)
-- [Architecture](../../../../docs/spec/architecture.md)
+- [Architecture](https://node-template.cognidao.org/knowledge/hexagonal-layering-contract)
 - [Platform bootstrap (installers)](../../../../scripts/bootstrap/README.md)
 
 ## Boundaries
@@ -47,11 +48,15 @@ System setup installers were moved to `scripts/bootstrap/` and are out of scope 
 ## Public Surface
 
 - **Exports:**
+  - `runStartupPreflight()` - Run shared local admission at startup, allowing only typed configuration refusals to reach diagnostic HTTP
   - `node-deploy-sequencer.ts` (own process entry, bundled to `node-deploy-sequencer.mjs`, no exports) - Composition root for the blue/green node-deploy sequencer (task.5400): ActuatorPayer + operator Postgres + Cloudflare edge + K8s state secrets, single instance by Postgres advisory lock; env `POD_NAMESPACE`, `DEPLOY_ENVIRONMENT`, `AKASH_TX_ACTUATOR_URL`, `AKASH_CHAIN_OWNER`, `NODE_DEPLOY_EDGE_HOST_REGEX`, `NODE_DEPLOY_RETAIN_MS`; credentials as files under `/var/run/secrets/node-deploy-sequencer/`
   - `verifySystemTenant(serviceAccountService)` - Startup healthcheck: fails fast if cogni_system billing account missing (per SYSTEM_TENANT_STARTUP_CHECK)
   - `runGovernanceSchedulesSyncJob()` - Job: advisory lock + governance schedule sync via container
   - `runCatalogNodeRegistryReconcileJob()` - Job: App-read catalog projection into env-local Postgres + OpenFGA
   - `startCatalogRegistryReconcileOnBoot()`, `triggerCatalogRegistryReconcile()` - Immediate/poll registry trigger lifecycle
+  - `runNodeAdminSyncJob()`, `syncNodeAdmins()` - Node-admin sync (task.5494): repo-spec approvers to OpenFGA `node:<id>#admin`, report-only unless `NODE_ADMIN_SYNC_WRITE`; own advisory lock, App-only read
+  - `startNodeAdminSyncOnBoot()`, `triggerNodeAdminSync()` - Own 2-min tick, never part of the reconcile's first-success barrier, test-inert
+  - `createStreamRedisClient(url)` - Lazy stream Redis client with a native error listener
   - `getContainer()` - Singleton DI container with logger and config
   - `getWorkItemSessionPort()` - Cached existing PostgreSQL session adapter without other providers
   - `getRequestLoggingDependencies()` - Pure logger, clock, and error policy for explicitly opted-in operational routes
@@ -72,6 +77,8 @@ System setup installers were moved to `scripts/bootstrap/` and are out of scope 
   - `makeWrapPublicRoute()` - Pure factory for testing (from `http/wrapPublicRoute`)
   - `RateLimitBypassConfig` - Test bypass config type (from `http/wrapPublicRoute`)
   - `TokenBucketRateLimiter`, `publicApiLimiter`, `extractClientIp` - Rate limiting utilities (from `http/`)
+  - `getAgentCredentialStore`, `operatorHasRoles`, `verifyAgentCredential` - `agent-credentials.ts`
+  - Git-review of a connected node (task.5448), `review/`: `getGitReviewSigner` (one cached Ed25519 signer from `GIT_REVIEW_SIGNING_SEED`), `getRemoteReaderRegistry`/`remoteKnowledgeCapabilityFor` (one signed read transport per listed target, one `review.remote_read` event per request), `createSubjectGroundingLoader` (index, architect, mission of the reviewed node before any model call); `capabilities/scoped-knowledge.ts` (`createScopedKnowledgeCapability`: local hub for no subject or the operator itself, remote-only for a listed node, no operator fallback); `node-code.ts` `createCommitFileReader`
 - **Env/Config keys:** none (uses `@/shared/env`)
 - **Files considered API:** `container.ts`, `graph-executor.factory.ts`, `agent-discovery.ts`, `identity-attestation.ts`, `http/index.ts`, `http/wrapPublicRoute.ts`, `http/rateLimiter.ts`
 

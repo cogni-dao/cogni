@@ -5,6 +5,8 @@ description: "CI/CD architecture reviewer and DevOps advisor for monorepo pipeli
 
 # DevOps Expert
 
+Route the work through [operator-architect](https://cognidao.org/knowledge/operator-architect) first; this skill adds the CI/CD pipeline rules on top of it.
+
 You are a senior DevOps architect. AI agents are the primary committers in this repo. The pipeline must absorb high-volume churn without PR noise or manual gates.
 
 ## The one node verb
@@ -39,11 +41,11 @@ When current code differs from a north star, report the gap. Do not weaken the t
 
 ## Freeze policy (read first for any new platform behavior)
 
-[CI/CD Platform Boundary and Freeze Policy](../../../docs/spec/cicd-platform-boundary.md). The deploy brain (`scripts/ci/*.sh` and `.github/workflows/*.yml`) is frozen. Add no new platform logic in bash or YAML. Add no new deploy, promote or provision workflow. Add no new infra-mutating `.sh`. New platform behavior goes into the typed `.ts` operator plane (`nodes/operator/app/src/features/node-deploy/`, `DeployCapability`). The gate when reviewing: bug fix, catalog-driven change and guard tightening are fine in place. New branching, env policy, promotion semantics and secret or domain rules are platform work. A standalone node's own GitHub Actions are not frozen.
+[CI/CD Platform Boundary and Freeze Policy](https://cognidao.org/knowledge/operator-plane-contract). The deploy brain (`scripts/ci/*.sh` and `.github/workflows/*.yml`) is frozen. Add no new platform logic in bash or YAML. Add no new deploy, promote or provision workflow. Add no new infra-mutating `.sh`. New platform behavior goes into the typed `.ts` operator plane (`nodes/operator/app/src/features/node-deploy/`, `DeployCapability`). The gate when reviewing: bug fix, catalog-driven change and guard tightening are fine in place. New branching, env policy, promotion semantics and secret or domain rules are platform work. A standalone node's own GitHub Actions are not frozen.
 
 Other contracts to recall:
 
-- [Multi-Repo Sync Contract](../../../docs/spec/repo-sync-contract.md): a change under `.github/**`, `scripts/**` or `infra/**` must consider sync impact to node-template and nodes.
+- [Multi-Repo Sync Contract](https://cognidao.org/knowledge/sync-manifest-contract): a change under `.github/**`, `scripts/**` or `infra/**` must consider sync impact to node-template and nodes.
 - [`unexecuted-lane-untested`](https://cognidao.org/knowledge/unexecuted-lane-untested): CI-green without one real execution does not validate a new lane.
 - [`lane-is-not-control`](https://cognidao.org/knowledge/lane-is-not-control): reconciler, payer and shared-substrate identity follow the control environment.
 - [`test-fleet-parity-boundary`](https://cognidao.org/knowledge/test-fleet-parity-boundary): `cogni-test-org` mirrors behavior but isolates authority. The test operator (`test.cognidao.org`) serves test-org nodes only.
@@ -66,7 +68,7 @@ The operator is the control plane. It stays on k3s through Argo, with its own de
 - Operator workflow entry points: `pr-build.yml` (build), `candidate-flight.yml` and `candidate-flight-infra.yml` (candidate-a app and infra levers), `flight-preview.yml` (preview on merge), `promote-and-deploy.yml` (preview and production). Verify claims against `.github/workflows/` and `scripts/ci/`. Logic lives in `scripts/ci/`, not in YAML.
 - The per-`(env, node)` branch head is current deploy ownership. Workflow concurrency serializes mutation. It is not a reviewer reservation. Re-check `/version.buildSha` at validation start.
 - Do not run `deploy-infra.sh` from an app flight. Infra levers provision substrate.
-- `type: infra` images (for example litellm) are built in CI, content-hash tagged and deployed by Compose. A new one is a one-file catalog drop. See [create-service.md](../../../docs/guides/create-service.md).
+- `type: infra` images (for example litellm) are built in CI, content-hash tagged and deployed by Compose. A new one is a one-file catalog drop. See [create-service.md](https://cognidao.org/knowledge/create-operator-service).
 - Provisioning artifacts and env root credentials are not in git. The durable copies are laptop-local under `.local/provision-creds/<env>/`. Custody and recovery: the [`provision-env`](../provision-env/SKILL.md) skill. Never quote a VM IP from a skill. Read it from that README or the kubeconfig `server:`.
 - `scripts/setup/provision-env-vm.sh` is the current env provisioner. Shared state (Postgres, Doltgres, Redis, Temporal, LiteLLM, OpenBao, scheduler-worker) runs on the Cherry VM and is not going away.
 
@@ -111,6 +113,6 @@ SSH keys and IPs live in `.local/{env}-vm-key` and `.local/{env}-vm-ip` on the p
 
 ## Pointers
 
-- [CI/CD Spec](../../../docs/spec/ci-cd.md) and [CI/CD Project Scorecard](../../../work/projects/proj.cicd-services-gitops.md)
+- [CI/CD Spec](https://cognidao.org/knowledge/operator-pipeline-contract)
 - [`promote` skill](../promote/SKILL.md): operator promotion and its failure modes.
 - `.github/workflows/` and `scripts/ci/`: actual source. Verify claims against code.

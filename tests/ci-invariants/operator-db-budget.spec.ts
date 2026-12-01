@@ -204,8 +204,17 @@ describe("operator database connection envelope", () => {
     ).toContain("operator-control-v1");
   });
 
-  function assertBoundedOverlay(document: ReturnType<typeof parse>) {
-    const exactAudit = `exec node --input-type=module -e 'import { migrateOperatorAfterNativeDrain } from "/app/nodes/operator/app/migrate-doltgres.mjs"; await migrateOperatorAfterNativeDrain("/app/nodes/operator/app/doltgres-migrations")'`;
+  /** bug.5018 PREVIEW_NO_SURGE: the one allowed strategy patch, preview operator only. */
+  const PREVIEW_RECREATE = {
+    op: "replace",
+    path: "/spec/strategy",
+    value: { type: "Recreate" },
+  };
+
+  function assertBoundedOverlay(
+    document: ReturnType<typeof parse>,
+    allowRecreate = false
+  ) {
     const copy = structuredClone(document);
     for (const patch of copy.patches ?? []) {
       if (typeof patch.patch !== "string") continue;
@@ -215,38 +224,19 @@ describe("operator database connection envelope", () => {
         String(op.path).startsWith("/spec/strategy")
       );
       if (!strategy.length) continue;
-      expect(patch.target).toEqual({ kind: "Deployment", name: "node-app" });
-      expect(strategy).toEqual([
-        { op: "replace", path: "/spec/strategy", value: { type: "Recreate" } },
-      ]);
-      const audit = operations.filter(
-        (op) =>
-          op.path === "/spec/template/spec/initContainers/-" &&
-          op.value?.name === "migrate-doltgres"
-      );
-      expect(audit).toHaveLength(1);
-      expect(audit[0].value.command).toEqual(["/bin/sh", "-c", exactAudit]);
-      expect(audit[0].value.envFrom).toEqual([
-        { configMapRef: { name: "operator-node-app-config" } },
-      ]);
-      expect(audit[0].value.env).toEqual([
-        {
-          name: "DATABASE_URL",
-          valueFrom: {
-            secretKeyRef: { name: "operator-env-secrets", key: "DOLTGRES_URL" },
-          },
-        },
-      ]);
+      expect(allowRecreate).toBe(true);
+      expect(strategy).toEqual([PREVIEW_RECREATE]);
       patch.patch = yaml.stringify(
         operations.filter((op) => !strategy.includes(op))
       );
     }
+    // no overlay may override replicas or the rollout strategy; base RollingUpdate 0/1 is the budget.
     expect(yaml.stringify(copy)).not.toMatch(
       /\b(?:replicas|maxSurge|maxUnavailable)\s*:|\/spec\/(?:replicas|strategy)/u
     );
   }
 
-  it("permits only the exact audited operator Recreate while refusing scale overrides", () => {
+  it("refuses replica and rollout-strategy overrides; only preview keeps its PREVIEW_NO_SURGE Recreate", () => {
     expect(parse("infra/k8s/base/node-app/deployment.yaml").spec.replicas).toBe(
       1
     );
@@ -254,23 +244,22 @@ describe("operator database connection envelope", () => {
       const overlay = parse(
         `infra/k8s/overlays/${env}/operator/kustomization.yaml`
       );
-      assertBoundedOverlay(overlay);
+      assertBoundedOverlay(overlay, env === "preview");
       const extra = structuredClone(overlay);
       extra.patches.push({
         target: { kind: "Deployment", name: "node-app" },
         patch: "- op: replace\n  path: /spec/replicas\n  value: 2",
       });
-      expect(() => assertBoundedOverlay(extra)).toThrow();
-      const unaudited = structuredClone(overlay);
-      const p = unaudited.patches.find((p: { patch: string }) =>
-        p.patch.includes("/spec/strategy")
-      );
-      p.patch = p.patch.replace(
-        "migrateOperatorAfterNativeDrain",
-        "migrateDoltgres"
-      );
-      expect(() => assertBoundedOverlay(unaudited)).toThrow();
+      expect(() => assertBoundedOverlay(extra, env === "preview")).toThrow();
     }
+    const candidate = parse(
+      "infra/k8s/overlays/candidate-a/operator/kustomization.yaml"
+    );
+    candidate.patches.push({
+      target: { kind: "Deployment", name: "node-app" },
+      patch: "- op: replace\n  path: /spec/strategy\n  value: {type: Recreate}",
+    });
+    expect(() => assertBoundedOverlay(candidate)).toThrow();
   });
 
   it("keeps service capacity beyond both advisory reservations and preserves app-role actuator access", () => {

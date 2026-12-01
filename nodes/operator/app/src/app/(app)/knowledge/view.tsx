@@ -14,7 +14,7 @@
  *   - URL_DRIVEN_STATE (mode + filters persist in URL).
  *   - Cookie-session merges only — no Bearer header is ever sent from this page.
  * Side-effects: IO (GET /knowledge, GET /knowledge/contributions, GET /metrics/goals, POST .../merge, POST .../close).
- * Links: docs/spec/knowledge-syntropy.md, [/work view](../work/view.tsx)
+ * Links: https://node-template.cognidao.org/knowledge/knowledge-recall-path, [/work view](../work/view.tsx)
  * @public
  */
 
@@ -63,7 +63,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useMemo, useState } from "react";
 
 import { Button, Input } from "@/components";
-import { GoalsBoard } from "@/features/goals";
 
 import { closeContribution } from "./_api/closeContribution";
 import { fetchContributions } from "./_api/fetchContributions";
@@ -76,6 +75,7 @@ import { ContributionDetail } from "./_components/ContributionDetail";
 import { knowledgeColumns } from "./_components/columns";
 import { buildContributionColumns } from "./_components/contribution-columns";
 import { domainColumns } from "./_components/domain-columns";
+import { KnowledgeGoalsBoard } from "./_components/GoalsMount";
 import { GraphView } from "./_components/GraphView";
 import { KnowledgeDetail } from "./_components/KnowledgeDetail";
 
@@ -265,7 +265,7 @@ export function KnowledgeDashboardView({
         </div>
       </div>
 
-      {mode === "goals" && <GoalsBoard initialData={initialGoals} />}
+      {mode === "goals" && <KnowledgeGoalsBoard initialData={initialGoals} />}
       {mode === "browse" && (
         <BrowsePanel
           rows={knowledgeQuery.data?.items ?? []}

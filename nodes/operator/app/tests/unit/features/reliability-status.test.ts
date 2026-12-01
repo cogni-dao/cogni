@@ -5,9 +5,11 @@ import {
   RELIABILITY_POLICY_V1,
   reliabilityStatusV1Schema,
 } from "@cogni/node-contracts";
+import { readDeepReadiness } from "@cogni/substrate-health";
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  databaseRecovered,
   evaluateReliabilityPolicy,
   hasHealthyReadmissionWindow,
   hasHealthyScopedRecoveryWindow,
@@ -945,5 +947,99 @@ describe("reliability HTTP boundaries", () => {
     expect(routeMocks.readmit).not.toHaveBeenCalledWith(
       expect.objectContaining({ actorId: "system:spoof" })
     );
+  });
+});
+
+describe("databaseRecovered (story.0029)", () => {
+  const sha = "a".repeat(40);
+  const ok = { status: "ok", durationMs: 4 };
+  const failed = { status: "failed", durationMs: 3000 };
+
+  it("accepts Postgres reached at the target revision while an unrelated dependency fails", () => {
+    const body = {
+      status: "error",
+      unreachable: ["redis"],
+      checks: { postgres: ok, redis: failed },
+      buildSha: sha,
+    };
+    expect(databaseRecovered(readDeepReadiness(503, body), sha)).toBe(true);
+  });
+
+  it("rejects Postgres failed, another revision, or a body with no Postgres evidence", () => {
+    const checks = { postgres: failed };
+    expect(
+      databaseRecovered(
+        readDeepReadiness(503, {
+          status: "error",
+          unreachable: ["postgres"],
+          checks,
+          buildSha: sha,
+        }),
+        sha
+      )
+    ).toBe(false);
+    expect(
+      databaseRecovered(
+        readDeepReadiness(200, {
+          status: "healthy",
+          checks: { postgres: ok },
+          buildSha: "b".repeat(40),
+        }),
+        sha
+      )
+    ).toBe(false);
+    expect(
+      databaseRecovered(
+        readDeepReadiness(503, {
+          status: "error",
+          reason: "ENV_INVALID",
+          buildSha: sha,
+        }),
+        sha
+      )
+    ).toBe(false);
+    expect(
+      databaseRecovered(
+        readDeepReadiness(503, { status: "error", unreachable: ["redis"] }),
+        sha
+      )
+    ).toBe(false);
+    expect(
+      databaseRecovered(
+        readDeepReadiness(200, {
+          status: "healthy",
+          checks: { redis: ok },
+          buildSha: sha,
+        }),
+        sha
+      )
+    ).toBe(false);
+  });
+
+  it.each([
+    ["missing checks", undefined],
+    ["malformed checks", "postgres"],
+    ["malformed postgres", { postgres: { status: "unknown" } }],
+    ["missing postgres", { redis: ok }],
+  ])("rejects a healthy 200 with %s", (_description, checks) => {
+    expect(
+      databaseRecovered(
+        readDeepReadiness(200, { status: "healthy", checks, buildSha: sha }),
+        sha
+      )
+    ).toBe(false);
+  });
+
+  it("accepts explicit healthy Postgres at the target revision", () => {
+    expect(
+      databaseRecovered(
+        readDeepReadiness(200, {
+          status: "healthy",
+          checks: { postgres: ok },
+          buildSha: sha,
+        }),
+        sha
+      )
+    ).toBe(true);
   });
 });

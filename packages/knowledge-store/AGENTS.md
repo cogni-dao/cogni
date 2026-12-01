@@ -13,11 +13,8 @@ Shared ports, contribution workflow, and adapters for versioned domain knowledge
 
 ## Pointers
 
-- [Spec](../../docs/spec/knowledge-data-plane.md) — authoritative design
-- [task.0231](../../work/items/task.0231.knowledge-data-plane.md) — port + adapter
-- [task.0311](../../work/items/task.0311.poly-knowledge-syntropy-seed.md) — candidate-a wiring, clean-slate seeds, Doltgres 0.56 RBAC workaround
-- [Design doc](../../docs/design/knowledge-data-plane-prototype.md) — spike results + agent tooling roadmap
-- [proj.poly-prediction-bot](../../work/projects/proj.poly-prediction-bot.md) — parent project
+- [Spec](https://node-template.cognidao.org/knowledge/knowledge-data-plane) — authoritative design
+- [Design doc](https://node-template.cognidao.org/knowledge/doltgres-sql-quirks) — spike results + agent tooling roadmap
 
 ## Boundaries
 
@@ -46,6 +43,7 @@ Shared ports, contribution workflow, and adapters for versioned domain knowledge
 - Domain registry: `getDomain`, `updateDomain`, `deleteDomain`; shared `DomainPatch` and `DomainNotEmptyError`. Private admitted mutations forward a per-call scope-checked SQL function to the published domain operations. Only shared missing-domain errors convert to the existing private constructor.
 
 - Types: `KnowledgeWriteSession`, `KnowledgeStorePort`, `Knowledge`, `NewKnowledge`, `DoltCommit`, `DoltDiffEntry`, `SourceType`
+- `WorkEdoPage` and the optional `KnowledgeStorePort.readWorkEdo` (story.0016): the hypotheses a work item tracks and their outcomes, a bounded first page for the work item's Expectations read. A literal port of the node-template knowledge-store 0.18.0 read, run on this adapter's read connection (extraction trigger: the published adapter becomes consumable here).
 - Governing index: `GOVERNING_ENTRY_TYPES`, `isGoverningEntryType`, `selectGoverningIndex`, `GoverningIndexRow` — the one definition of governing guidance, read through `KnowledgeStorePort.listGoverningIndex` (guidance-routing-design)
 - Schemas: `KnowledgeSchema`, `NewKnowledgeSchema`, `DoltCommitSchema`, `DoltDiffEntrySchema`, `SourceTypeSchema`
 

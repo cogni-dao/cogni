@@ -24,13 +24,13 @@
  *     nodeId, coverage, counts and latency only (no secrets, keys or host list).
  * Side-effects: IO (registry/ledger reads, authz check, public network probes and LCD GETs)
  * Links: src/adapters/server/deploy/probe-deploy.adapter.ts, src/bootstrap/capabilities/deploy.ts,
- *   flight-status/route.ts (same tuple), docs/design/operator-managed-deployments.md § SEE
+ *   flight-status/route.ts (same tuple), https://github.com/cogni-dao/cogni/blob/2321821e61dd12aa0cf75d235bd668ff65739109/docs/design/operator-managed-deployments.md § SEE
  * @public
  */
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
-
+import { resolveRouteIdentity } from "@/app/_lib/auth/route-identity";
 import { getSessionUser } from "@/app/_lib/auth/session";
 import { resolveNodeAndAuthorize } from "@/app/_lib/node-rbac";
 import type { LeaseReadCapability } from "@/bootstrap/capabilities/compute-leases";
@@ -241,7 +241,16 @@ export async function GET(
     );
   };
 
-  const sessionUser = await getSessionUser();
+  const auth = await resolveRouteIdentity(getSessionUser);
+  if (!auth.ok) {
+    complete({
+      outcome: "error",
+      status: auth.status,
+      errorCode: auth.errorCode,
+    });
+    return auth.response;
+  }
+  const sessionUser = auth.user;
   if (!sessionUser) {
     complete({ outcome: "error", status: 401, errorCode: "unauthorized" });
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });

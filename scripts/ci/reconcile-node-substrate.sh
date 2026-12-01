@@ -14,7 +14,7 @@
 # Caddy/NodePort edge; external placement leaves that edge untouched. It performs
 # zero OpenBao writes (no bao kv put/patch), does not promote images, and does not
 # run the broad deploy-infra compose reconcile.
-# See docs/guides/vm-secrets-repair.md.
+# See https://cognidao.org/knowledge/converge-database-credentials.
 
 set -euo pipefail
 
@@ -278,6 +278,18 @@ db_lock_timeout_ms="$(budget_value common.lock_timeout_ms)"
 db_idle_in_transaction_timeout_ms="$(budget_value common.idle_in_transaction_session_timeout_ms)"
 db_temp_file_limit_mib="$(budget_value common.temp_file_limit_mib)"
 db_work_mem_mib="$(budget_value common.work_mem_mib)"
+# bug.5637 — the profile caps cover `copies` simultaneous copies of the node. A catalog row
+# with more lanes declares database.<env>.copies; both role caps scale by that ratio.
+catalog_copies="$(yq -r ".database.\"${DEPLOY_ENVIRONMENT}\".copies // \"\"" "$node_catalog_file")"
+if [[ -n "$catalog_copies" && "$catalog_copies" != "null" ]]; then
+  profile_copies="$(budget_value copies)"
+  [[ "$catalog_copies" =~ ^[1-9][0-9]*$ && "$profile_copies" =~ ^[1-9][0-9]*$ ]] \
+    || fail "database copies for ${TARGET_NODE}/${DEPLOY_ENVIRONMENT} must be a positive integer"
+  (( catalog_copies >= profile_copies )) \
+    || fail "database copies for ${TARGET_NODE}/${DEPLOY_ENVIRONMENT} is below profile '${budget_profile}' copies"
+  db_app_connection_limit=$(( (db_app_connection_limit * catalog_copies + profile_copies - 1) / profile_copies ))
+  db_service_connection_limit=$(( (db_service_connection_limit * catalog_copies + profile_copies - 1) / profile_copies ))
+fi
 for budget_number in \
   "$db_app_connection_limit" "$db_app_statement_timeout_ms" \
   "$db_service_connection_limit" "$db_service_statement_timeout_ms" \
@@ -535,7 +547,7 @@ fi
 # (one server, every node's knowledge_<node> DB), so operator holds the single
 # authoritative value and all consumers read it there — mirrors the #1613
 # OPENFGA_DB_PASSWORD pattern. It is immutable post-init (Doltgres 0.56.3 cannot
-# ALTER it — databases.md §5.2); a restored/rotated volume is reconciled to the live
+# ALTER it — https://cognidao.org/knowledge/database-state-cell-lifecycle §5.2); a restored/rotated volume is reconciled to the live
 # value via `pnpm secrets:set <env> operator DOLTGRES_PASSWORD` (secrets-rotate.md),
 # never re-derived. Passed to doltgres-provision so it connects as the live superuser.
 # Fail-loud if the SSOT is empty — never silently fall back to a poisoned VM .env.

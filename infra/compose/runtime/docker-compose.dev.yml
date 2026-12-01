@@ -333,7 +333,7 @@ services:
       - cogni-edge
     environment:
       DOLTGRES_PASSWORD: ${DOLTGRES_PASSWORD:-doltgres}
-      # DoltHub mirror creds — see docs/runbooks/dolthub-remote-bootstrap.md.
+      # DoltHub mirror creds — see https://cognidao.org/knowledge/dolthub-mirror-bootstrap.
       # Optional; unset = local-only, dolt_push disabled.
       DOLT_CREDS_JWK: ${DOLT_CREDS_JWK:-}
       DOLT_CREDS_KEYID: ${DOLT_CREDS_KEYID:-}
@@ -502,6 +502,7 @@ services:
         "/app/nodes/${COGNI_MIGRATE_NODE:-operator}/app/migrations",
       ]
     environment:
+      - NODE_NAME=${COGNI_MIGRATE_NODE:-operator}
       - DATABASE_URL=${DATABASE_URL?DATABASE_URL is required}
     depends_on:
       postgres:
@@ -822,7 +823,7 @@ services:
   # Browser automation tools for agents via Model Context Protocol.
   # Per MCP_DOCKER_NOT_STDIO: runs as network service, not stdio subprocess.
   # Opt-in: --profile mcp-playwright
-  # Docs: docs/spec/mcp-control-plane.md
+  # Docs: https://node-template.cognidao.org/knowledge/mcp-tool-sources
   # =============================================================================
 
   playwright-mcp:
@@ -854,7 +855,7 @@ services:
   # Observability tools for agents — dashboards, Prometheus, Loki, alerting.
   # Per MCP_DOCKER_NOT_STDIO: runs as network service, not stdio subprocess.
   # Opt-in: --profile mcp-playwright (shared profile with playwright-mcp)
-  # Docs: docs/spec/mcp-control-plane.md
+  # Docs: https://node-template.cognidao.org/knowledge/mcp-tool-sources
   # =============================================================================
 
   grafana-mcp:

@@ -5,6 +5,8 @@ description: Use when designing, debugging, or operating the Cogni node formatio
 
 # Node Wizard Expert
 
+Route the work through [operator-architect](https://cognidao.org/knowledge/operator-architect) first; this skill adds the node formation wizard rules on top of it.
+
 ## Primary Pointer
 
 For any live throwaway-node launch, start with
@@ -46,10 +48,10 @@ k3s. Treat that as the critical implementation gap, not the intended lifecycle.
 ## Ground Truth
 
 - `.claude/skills/node-wizard-scorecard/SKILL.md`
-- `docs/spec/node-baas-architecture.md` — node-as-a-service architecture + substrate model (read for the substrate-gaps work)
-- `docs/design/node-wizard-secret-setting.md`
-- `docs/guides/node-formation-guide.md`
-- `docs/spec/node-ci-cd-contract.md`
+- https://cognidao.org/knowledge/node-baas-substrate-model — node-as-a-service architecture + substrate model (read for the substrate-gaps work)
+- `https://cognidao.org/knowledge/node-secret-materialize-phases`
+- `https://cognidao.org/knowledge/run-node-formation-wizard`
+- `https://node-template.cognidao.org/knowledge/node-ci-sovereignty`
 - `scripts/ci/reconcile-edge-caddy.remote.sh` · `scripts/ci/reconcile-node-substrate.sh` — the substrate lane (edge + per-node DB/secret reconcile)
 - `nodes/operator/app/src/features/nodes/launch-pack.ts`
 - `nodes/operator/app/src/app/api/v1/nodes/[id]/launch-pack/route.ts`
@@ -71,11 +73,11 @@ not progress by themselves. Progress is a scorecard row moving from blocked to
 pass without privileged manual bridge work. A child commit without a child
 `sha-<child-sha>` GHCR image is a blocker, not a deployable pin.
 
-**DNS is automatic; edge is automatic-but-fragile (known gap).** A wizard-born node's public host (`<node>-<env>`) has its A-record upserted by `reconcile-node-dns.sh` (catalog-driven) and its edge Caddy route written by the flight's `node-substrate` job (`reconcile-edge-caddy.remote.sh`). DNS is reliable; the **edge is NOT yet reliably hands-off** — see the substrate-gaps table below (a freshly-flighted node can be Argo-Healthy and serve in-cluster yet return external 000 because Caddy's running config didn't pick up the new site). Canon: [`docs/spec/ci-cd.md` Axiom 21 `DNS_IS_RECONCILED_PER_ENV`](../../../docs/spec/ci-cd.md); operational detail in the `dns-ops` skill. A fresh-flight `NXDOMAIN` is usually negative-cache (`dig <host> +short @1.1.1.1`); a fresh-flight **external 000 with DNS resolving + pod Healthy is the edge-reload gap (bug.5031), not DNS**.
+**DNS is automatic; edge is automatic-but-fragile (known gap).** A wizard-born node's public host (`<node>-<env>`) has its A-record upserted by `reconcile-node-dns.sh` (catalog-driven) and its edge Caddy route written by the flight's `node-substrate` job (`reconcile-edge-caddy.remote.sh`). DNS is reliable; the **edge is NOT yet reliably hands-off** — see the substrate-gaps table below (a freshly-flighted node can be Argo-Healthy and serve in-cluster yet return external 000 because Caddy's running config didn't pick up the new site). Canon: [`https://cognidao.org/knowledge/operator-pipeline-contract` Axiom 21 `DNS_IS_RECONCILED_PER_ENV`](https://cognidao.org/knowledge/operator-pipeline-contract); operational detail in the `dns-ops` skill. A fresh-flight `NXDOMAIN` is usually negative-cache (`dig <host> +short @1.1.1.1`); a fresh-flight **external 000 with DNS resolving + pod Healthy is the edge-reload gap (bug.5031), not DNS**.
 
 ## Substrate E2E is NOT yet hands-off — gaps + heal recipes
 
-The first real **production** node launch (beacon, 2026-06-16) proved the **control plane** (formation, flight dispatch, RBAC) works, but the **substrate plane** (DB + edge + secrets + preview lease) has gaps that each needed manual intervention — _nothing self-healed_. Treat these as known failure modes until the linked work lands. Architecture spec: [`docs/spec/node-baas-architecture.md`](../../../docs/spec/node-baas-architecture.md) (§ Cognition Substrate + the substrate lane).
+The first real **production** node launch (beacon, 2026-06-16) proved the **control plane** (formation, flight dispatch, RBAC) works, but the **substrate plane** (DB + edge + secrets + preview lease) has gaps that each needed manual intervention — _nothing self-healed_. Treat these as known failure modes until the linked work lands. Architecture spec: [node BaaS substrate model](https://cognidao.org/knowledge/node-baas-substrate-model).
 
 | Gap                               | Symptom                                                                                            | Heal recipe (manual, until fixed)                                                                                                                                                            | Fix                                                                                  |
 | --------------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |

@@ -4,12 +4,15 @@
 /**
  * Module: `@app/_facades/work/items.server`
  * Purpose: Server-side facade for work item read/write operations across the markdown + Doltgres surfaces.
- * Scope: Maps content to DTOs; lists use configured Doltgres or unconfigured markdown alone. Does not own adapters or PostgreSQL coordination.
+ * Scope: Maps content to DTOs; lists and bounded summary pages use configured Doltgres or unconfigured markdown alone. Does not own adapters or PostgreSQL coordination.
  * Invariants: PORT_VIA_CONTAINER (no direct adapter imports), CONTRACTS_ARE_TRUTH, ID_RANGE_RESERVED.
  *   Priority (including 0/1) carries no extra node-admin gate (task.5306); the store's own
  *   author-scoped write authority applies unchanged.
- * Side-effects: IO (filesystem read via port; database read/write via Doltgres port)
- * Links: contracts/work.items.{list,get,create,patch}.v1.contract, work/items/task.0423.doltgres-work-items-source-of-truth.md
+ * Moves (story.0033): create and patch accept `moves` (new ids are resolved and baselined by the store). A single-item read, a create response and a patch response add each move's baseline, current reading and verdict from the goal-metric observations (at most 3 moves); list reads return the stored moves only.
+ * Envelope (task.0118): `getWorkItem` is the one single-item read; each move also carries its metric, KPI and goal (`composeItemEnvelope`, the call the agent tool's capability makes), and `includeLinks` adds the first page of citation links. List and summary reads stay summary-sized. An unknown or deprecated metric id is `EntryUnresolvedError` (field `moves`); a non-empty write with no metric wiring is `MovesUnsupportedError`; a bad list is `MovesInvalidError`; a failed baseline read is `MetricBaselineUnavailableError`.
+ * Artifacts (task.0028): `getWorkItem` also adds `artifacts`, the latest triage, review or validation of each kind (no `body`) from one bounded read; a failed read is `artifacts: { unavailable: true }`, never an empty answer.
+ * Side-effects: IO (filesystem read via port; database read/write via Doltgres port; goal-metric reads for moves)
+ * Links: contracts/work.items.{list, get, create, patch}.v1.contract
  * @internal
  */
 
@@ -17,12 +20,31 @@ import type {
   WorkItemsCreateInput as ContractCreateInput,
   WorkItemsPatchInput as ContractPatchInput,
   WorkItemDto,
+  WorkItemSummariesListInput,
+  WorkItemSummariesListOutput,
+  WorkItemsGetOutput,
   WorkItemsListInput,
   WorkItemsListOutput,
 } from "@cogni/node-contracts";
-import type { WorkItem, WorkItemId } from "@cogni/work-items";
-import { toWorkItemDto, toWorkItemId } from "@cogni/work-items";
+import { EVENT_NAMES } from "@cogni/node-shared";
+import type {
+  WorkBoardColumnPages,
+  WorkItem,
+  WorkItemId,
+  WorkQuery,
+  WorkSummaryReadOptions,
+} from "@cogni/work-items";
+import {
+  composeItemEnvelope,
+  judgeMoveSummaries,
+  toWorkItemDto,
+  toWorkItemId,
+  WorkItemSummarySchema,
+} from "@cogni/work-items";
 
+import { createCitationLinksPort } from "@/bootstrap/capabilities/citation-links";
+import { createMoveMetricPorts } from "@/bootstrap/capabilities/work-item-moves";
+import { createItemRefPorts } from "@/bootstrap/capabilities/work-item-refs";
 import { getContainer } from "@/bootstrap/container";
 
 /**
@@ -159,6 +181,92 @@ export class WorkItemScoresInvalidError extends Error {
   }
 }
 
+/**
+ * Thrown when a patch's `reason` is missing or breaks the shared rule (task.0086).
+ * PERMANENT, CALLER'S ERROR: the adapter is the one enforcer, refused before any
+ * lock, so nothing was written; the route answers 400 with an issue at `reason`.
+ */
+export class ChangeReasonInvalidError extends Error {
+  readonly code = "reason_invalid" as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "ChangeReasonInvalidError";
+  }
+}
+
+/** A patch's `cites` broke the cite rules (the zod schema normally says so first). 400, nothing written. */
+export class CitesInvalidError extends Error {
+  readonly code = "cites_invalid" as const;
+  constructor(readonly issues: readonly string[]) {
+    super("Invalid cites");
+    this.name = "CitesInvalidError";
+  }
+}
+
+/** A patch carries cites but no resolver is wired on this node. 400, nothing written. */
+export class CitesUnsupportedError extends Error {
+  readonly code = "cites_unsupported" as const;
+  constructor(message = "cites are not supported on this node") {
+    super(message);
+    this.name = "CitesUnsupportedError";
+  }
+}
+
+/**
+ * A cited id is unknown, or its inbox is closed or lacks it. 400, nothing written.
+ * With `field: "moves"` the ids are metric ids that are unknown or deprecated (story.0033).
+ */
+export class EntryUnresolvedError extends Error {
+  readonly code = "cite_unresolved" as const;
+  constructor(
+    readonly ids: readonly string[],
+    readonly field: "cites" | "moves" = "cites"
+  ) {
+    super(
+      field === "moves"
+        ? `Metrics not found or deprecated: ${ids.join(", ")}`
+        : `Cited entries not found: ${ids.join(", ")}`
+    );
+    this.name = "EntryUnresolvedError";
+  }
+}
+
+/** A write's `moves` broke the bounds (the zod schema normally says so first). 400, nothing written. */
+export class MovesInvalidError extends Error {
+  readonly code = "moves_invalid" as const;
+  constructor(readonly issues: readonly string[]) {
+    super("Invalid moves");
+    this.name = "MovesInvalidError";
+  }
+}
+
+/** A write carries a non-empty `moves` but no metric wiring is present on this node. 400, nothing written. */
+export class MovesUnsupportedError extends Error {
+  readonly code = "moves_unsupported" as const;
+  constructor(message = "moves are not supported on this node") {
+    super(message);
+    this.name = "MovesUnsupportedError";
+  }
+}
+
+/** The metric baseline reader failed or ran past its deadline. 503, nothing written. */
+export class MetricBaselineUnavailableError extends Error {
+  readonly code = "metric_baseline_unavailable" as const;
+  constructor(message = "Metric baseline is unavailable; retry shortly") {
+    super(message);
+    this.name = "MetricBaselineUnavailableError";
+  }
+}
+
+/** The cite resolver failed or ran past its deadline. 503, nothing written. */
+export class EntryResolverUnavailableError extends Error {
+  readonly code = "cite_resolver_unavailable" as const;
+  constructor(message = "cite resolver unavailable") {
+    super(message);
+    this.name = "EntryResolverUnavailableError";
+  }
+}
+
 function isScoresIssue(value: unknown): value is WorkItemScoresIssue {
   const issue = value as Partial<WorkItemScoresIssue> | null;
   return (
@@ -214,6 +322,43 @@ function mapStoreError(e: unknown): unknown {
       Array.isArray(issues) ? issues.filter(isScoresIssue) : []
     );
   }
+  // task.0086: the adapter is the one enforcer of reason and cites. The facade returns its
+  // own copy of each class so the app layer never imports the adapter subpath.
+  if (name === "ChangeReasonInvalidError") {
+    return new ChangeReasonInvalidError(message);
+  }
+  if (name === "CitesInvalidError") {
+    const issues = (e as { issues?: unknown }).issues;
+    return new CitesInvalidError(
+      Array.isArray(issues) ? issues.map(String) : [message]
+    );
+  }
+  if (name === "CitesUnsupportedError") {
+    return new CitesUnsupportedError(message || undefined);
+  }
+  if (name === "EntryUnresolvedError") {
+    const { ids, field } = e as { ids?: unknown; field?: unknown };
+    return new EntryUnresolvedError(
+      Array.isArray(ids) ? ids.map(String) : [],
+      field === "moves" ? "moves" : "cites"
+    );
+  }
+  // story.0033: the adapter validates `moves`, resolves new metric ids and pins the baseline.
+  if (name === "MovesInvalidError") {
+    const issues = (e as { issues?: unknown }).issues;
+    return new MovesInvalidError(
+      Array.isArray(issues) ? issues.map(String) : [message]
+    );
+  }
+  if (name === "MovesUnsupportedError") {
+    return new MovesUnsupportedError(message || undefined);
+  }
+  if (name === "MetricBaselineUnavailableError") {
+    return new MetricBaselineUnavailableError(message || undefined);
+  }
+  if (name === "EntryResolverUnavailableError") {
+    return new EntryResolverUnavailableError(message || undefined);
+  }
   if (name === "WorkItemsBusyError") {
     return new WorkItemsBusyError(message);
   }
@@ -237,6 +382,78 @@ function mapStoreError(e: unknown): unknown {
 }
 
 const toDto = toWorkItemDto;
+
+/**
+ * MOVES_READ_AT_READ_TIME: add each move's baseline, current reading and verdict to a
+ * single item. Never throws: a lookup that fails reads `unknown`. A list read does not call this.
+ */
+async function withMoveReadings(dto: WorkItemDto): Promise<WorkItemDto> {
+  if (!dto.moves?.length) return dto;
+  const container = getContainer();
+  // No goal-metric service on this node: every move reads `unknown` (metrics_unavailable).
+  const readings = container.goalMetrics
+    ? createMoveMetricPorts(
+        () => container.goalMetrics,
+        () => container.knowledgeStorePort
+      ).readings
+    : undefined;
+  return (await judgeMoveSummaries([dto], readings))[0] ?? dto;
+}
+
+/**
+ * Single-item read options; `includeLinks` adds the first page of citation links (`?include=links`), `includeArtifacts`
+ * and `includeHistory` the first page of artifact and history refs, `artifactId` one artifact in full (story.0058).
+ */
+export interface WorkItemReadOptions {
+  readonly signal?: AbortSignal;
+  readonly includeLinks?: boolean;
+  readonly includeArtifacts?: boolean;
+  readonly includeHistory?: boolean;
+  readonly artifactId?: string;
+  /** Set false for a caller that needs only the stored move ids (the EDO expectations read). Default: resolve the chain. */
+  readonly chain?: boolean;
+  /** Set false for a caller that needs only the item (the EDO expectations read). Default: read the latest artifacts. */
+  readonly artifacts?: boolean;
+}
+
+/**
+ * THE single-item envelope (task.0118): the stored item plus, for each move, its readings, verdict
+ * and the metric, KPI and goal chain, and optionally the first page of citation links. Never throws
+ * for either: an unresolved chain reads `context: "unavailable"` and unreadable links read `unavailable`.
+ */
+async function withItemEnvelope(
+  dto: WorkItemDto,
+  options?: WorkItemReadOptions
+): Promise<WorkItemsGetOutput> {
+  const container = getContainer();
+  const artifactStore = container.workItemArtifacts?.artifacts;
+  const readings = container.goalMetrics
+    ? createMoveMetricPorts(
+        () => container.goalMetrics,
+        () => container.knowledgeStorePort
+      ).readings
+    : undefined;
+  // ONE_COMPOSITION: the same `composeItemEnvelope` the agent tool's capability calls.
+  return composeItemEnvelope(
+    dto,
+    {
+      readings,
+      links: createCitationLinksPort(() => container.knowledgeStorePort),
+      // task.0028: the latest artifact of each kind, without body, one bounded read.
+      artifacts: artifactStore
+        ? { latest: (id) => artifactStore.latest(id) }
+        : undefined,
+      // story.0058: refs first, then one read; the same ports the agent tool's capability wires.
+      ...createItemRefPorts({
+        artifacts: artifactStore,
+        history: container.doltgresWorkItems,
+      }),
+      log: (event) =>
+        container.log.warn(event, EVENT_NAMES.WORK_ITEMS_ENVELOPE_DEGRADED),
+    },
+    options
+  );
+}
 
 function authorTagFromSession(user: {
   id: string;
@@ -314,14 +531,120 @@ export async function listWorkItems(
   }
 }
 
-export async function getWorkItem(id: string): Promise<WorkItemDto | null> {
+/** Map a store read failure; returns only when Doltgres is not configured. */
+function rethrowReadUnlessNotConfigured(error: unknown): void {
+  const name = (error as Error)?.name;
+  if (name === "InvalidCursorError") {
+    throw new InvalidCursorError((error as Error).message);
+  }
+  if (name !== "DoltgresNotConfiguredError") throw error;
+}
+
+/** The store query for one decoded summary request (the published codec already bounded it). */
+function summaryQuery(input: WorkItemSummariesListInput): WorkQuery {
+  return {
+    ...(input.sortBy !== undefined && { sortBy: input.sortBy }),
+    ...(input.sortDirection !== undefined && {
+      sortDirection: input.sortDirection,
+    }),
+    ...(input.types && { types: input.types as WorkItem["type"][] }),
+    ...(input.statuses && { statuses: input.statuses as WorkItem["status"][] }),
+    ...(input.text && { text: input.text }),
+    ...(input.actor && { actor: input.actor as WorkItem["actor"] }),
+    ...(input.projectId && { projectId: toWorkItemId(input.projectId) }),
+    ...(input.projectIds && { projectIds: input.projectIds.map(toWorkItemId) }),
+    ...(input.rankMin !== undefined && { rankMin: input.rankMin }),
+    ...(input.rankMax !== undefined && { rankMax: input.rankMax }),
+    ...(input.node && { node: input.node }),
+    ...(input.labels && { labels: input.labels }),
+    ...(input.labelPrefix !== undefined && { labelPrefix: input.labelPrefix }),
+    ...(input.scored !== undefined && { scored: input.scored }),
+    limit: input.limit ?? 25,
+    ...(input.cursor && { cursor: input.cursor }),
+  };
+}
+
+/**
+ * One bounded summary page (task.0056). `options` (signal, shared deadline,
+ * scan budget) only tightens the read. Doltgres owns the page; markdown serves
+ * it only when Doltgres is not configured (same rule as `listWorkItems`).
+ */
+export async function listWorkSummaries(
+  input: WorkItemSummariesListInput,
+  options?: WorkSummaryReadOptions
+): Promise<WorkItemSummariesListOutput> {
+  const container = getContainer();
+  const query = summaryQuery(input);
+  try {
+    return await container.doltgresWorkItems.listSummaries(query, options);
+  } catch (error) {
+    rethrowReadUnlessNotConfigured(error);
+  }
+  try {
+    const result = await container.workItemQuery.list(query);
+    return {
+      items: result.items.map((item) =>
+        WorkItemSummarySchema.parse(toDto(item))
+      ),
+      pageInfo: {
+        endCursor: result.nextCursor ?? null,
+        hasMore: result.nextCursor !== undefined,
+      },
+      ...(result.nextCursor !== undefined && { nextCursor: result.nextCursor }),
+    };
+  } catch (error) {
+    if ((error as Error)?.name === "InvalidCursorError")
+      throw new InvalidCursorError((error as Error).message);
+    throw error;
+  }
+}
+
+/**
+ * First page of every listed board column in ONE store read when the port
+ * composes it (task.0056); otherwise one bounded summary read per column.
+ * Text queries never reach here (the package keeps them per-column).
+ */
+export async function listWorkBoardColumns(
+  input: WorkItemSummariesListInput,
+  statuses: readonly string[],
+  perColumn: number,
+  options?: { readonly signal?: AbortSignal }
+): Promise<WorkBoardColumnPages> {
+  const port = getContainer().doltgresWorkItems;
+  if (port.listBoardColumns) {
+    try {
+      return await port.listBoardColumns(
+        summaryQuery(input),
+        statuses,
+        perColumn,
+        options
+      );
+    } catch (error) {
+      rethrowReadUnlessNotConfigured(error);
+    }
+  }
+  const columns = [];
+  for (const status of statuses) {
+    const page = await listWorkSummaries(
+      { ...input, statuses: [status], limit: perColumn },
+      options
+    );
+    columns.push({ status, items: page.items, pageInfo: page.pageInfo });
+  }
+  return { columns, queryCount: columns.length };
+}
+
+export async function getWorkItem(
+  id: string,
+  options?: WorkItemReadOptions
+): Promise<WorkItemsGetOutput | null> {
   const container = getContainer();
   // Doltgres-first: legacy markdown IDs (e.g. bug.0002) can also live in Doltgres
   // after the markdown→Doltgres import (task.5002). Fall back to markdown only when
   // Doltgres returns null, so unimported legacy IDs still resolve during transition.
   try {
     const item = await container.doltgresWorkItems.get(toWorkItemId(id));
-    if (item) return toDto(item);
+    if (item) return await withItemEnvelope(toDto(item), options);
   } catch (e) {
     if ((e as Error)?.name !== "DoltgresNotConfiguredError") throw e;
   }
@@ -357,10 +680,11 @@ export async function createWorkItem(
         ...(input.rank !== undefined && { rank: input.rank }),
         ...(input.estimate !== undefined && { estimate: input.estimate }),
         ...(input.scores !== undefined && { scores: input.scores }),
+        ...(input.moves !== undefined && { moves: input.moves }),
       },
       authorTagFromSession(sessionUser)
     );
-    return toDto(created);
+    return await withMoveReadings(toDto(created));
   } catch (e) {
     throw mapStoreError(e);
   }
@@ -379,11 +703,13 @@ export async function patchWorkItem(
           expectedRevision: input.expectedRevision,
         }),
         set: dropUndefined(input.set),
+        reason: input.reason,
+        ...(input.cites !== undefined && { cites: input.cites }),
       },
       authorTagFromSession(sessionUser)
     );
     if (!patched) throw new WorkItemNotFoundError(input.id);
-    return toDto(patched);
+    return await withMoveReadings(toDto(patched));
   } catch (e) {
     throw mapStoreError(e);
   }

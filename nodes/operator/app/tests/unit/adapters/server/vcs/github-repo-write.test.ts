@@ -8,7 +8,7 @@
  *   does not access GitHub.
  * Invariants: NODE_TEMPLATE_ANCESTRY — wizard-minted nodes are named forks of node-template.
  * Side-effects: none
- * Links: src/adapters/server/vcs/github-repo-write.ts, docs/spec/node-formation.md
+ * Links: src/adapters/server/vcs/github-repo-write.ts, https://cognidao.org/knowledge/node-formation-contract
  * @internal
  */
 
@@ -56,6 +56,8 @@ import {
   renderPaymentsActivationSpec,
 } from "@/shared/node-app-scaffold/gens";
 import { parseNodeRepoPolicy } from "@/shared/node-repo-policy";
+
+const TEST_APPROVER_WALLET = "0x1111111111111111111111111111111111111111";
 
 const TEST_NODE_REPO_POLICY_JSON = JSON.stringify({
   schemaVersion: "cogni.node-repo-policy.v1",
@@ -295,6 +297,38 @@ function setHappyForkHandlers(): void {
       }
       throw new Error(`Unexpected blob content: ${content}`);
     },
+    // task.5480 — node-template may carry sibling manifests (its `canary` lane); a born node keeps only app.yaml.
+    "GET /repos/{owner}/{repo}/git/trees/{tree_sha}": (params) => {
+      expect(params).toMatchObject({
+        owner: "Cogni-DAO",
+        repo: "atlas",
+        tree_sha: "template-tree",
+      });
+      return {
+        truncated: false,
+        tree: [
+          { path: ".cogni/workloads", mode: "040000", type: "tree", sha: "d" },
+          {
+            path: ".cogni/workloads/app.yaml",
+            mode: "100644",
+            type: "blob",
+            sha: "template-app",
+          },
+          {
+            path: ".cogni/workloads/canary.yaml",
+            mode: "100644",
+            type: "blob",
+            sha: "template-canary",
+          },
+          {
+            path: ".cogni/repo-spec.yaml",
+            mode: "100644",
+            type: "blob",
+            sha: "template-spec",
+          },
+        ],
+      };
+    },
     "POST /repos/{owner}/{repo}/git/trees": (params) => {
       expect(params).toMatchObject({
         owner: "Cogni-DAO",
@@ -315,6 +349,12 @@ function setHappyForkHandlers(): void {
           mode: "100644",
           type: "blob",
           sha: "workload-manifest-blob",
+        },
+        {
+          path: ".cogni/workloads/canary.yaml",
+          mode: "100644",
+          type: "blob",
+          sha: null,
         },
       ]);
       return { sha: "identity-tree" };
@@ -361,6 +401,8 @@ intent:
 governance:
   dao_contract: "0xDA0"
   chain_id: "8453"
+operator_wallet:
+  address: "0xdCCa8D85603C2CC47dc6974a790dF846f8695056"
 payments:
   status: pending_activation
 `;
@@ -395,7 +437,6 @@ describe("GitHubRepoWriter.openPaymentsActivationPr", () => {
     const splitAddress = "0xec9add7DF66E0481E87C8fB04F22f9813F3B0894";
     const branch = "cogni-operator/activate-payments-test-cog";
     const desiredSpec = renderPaymentsActivationSpec(PAYMENT_PENDING_SPEC, {
-      nodeWalletAddress,
       splitAddress,
     });
     const encode = (content: string) =>
@@ -470,7 +511,6 @@ describe("GitHubRepoWriter.openPaymentsActivationPr", () => {
     const splitAddress = "0xec9add7DF66E0481E87C8fB04F22f9813F3B0894";
     const branch = "cogni-operator/activate-payments-test-cog";
     const desiredSpec = renderPaymentsActivationSpec(PAYMENT_PENDING_SPEC, {
-      nodeWalletAddress,
       splitAddress,
     });
     const encode = (content: string) =>
@@ -551,12 +591,8 @@ payments_in:
       - USDC
     markup_factor: 1.10803324099723
     revenue_share: 0
-
-node_wallet:
-  address: "${nodeWalletAddress}"
 `;
     const renderedFromMain = renderPaymentsActivationSpec(pendingSpec, {
-      nodeWalletAddress,
       splitAddress,
     });
     expect(branchSpec).not.toBe(renderedFromMain);
@@ -826,6 +862,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
 
     await expect(
       makeWriter().forkFromTemplate({
+        approvers: [TEST_APPROVER_WALLET],
         templateOwner: "cogni-test-org",
         owner: "cogni-test-org",
         slug: "atlas",
@@ -883,6 +920,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
 
     await expect(
       makeWriter().forkFromTemplate({
+        approvers: [TEST_APPROVER_WALLET],
         templateOwner: "cogni-test-org",
         owner: "cogni-test-org",
         slug: "atlas",
@@ -903,6 +941,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
     setHappyForkHandlers();
 
     const result = await makeWriter().forkFromTemplate({
+      approvers: [TEST_APPROVER_WALLET],
       templateOwner: "Cogni-DAO",
       owner: "Cogni-DAO",
       slug: "atlas",
@@ -933,6 +972,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
         { length: 2 },
         () => "POST /repos/{owner}/{repo}/git/blobs"
       ),
+      "GET /repos/{owner}/{repo}/git/trees/{tree_sha}",
       "POST /repos/{owner}/{repo}/git/trees",
       "POST /repos/{owner}/{repo}/git/commits",
       "POST /repos/{owner}/{repo}/git/refs",
@@ -954,6 +994,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
     };
 
     await makeWriter().forkFromTemplate({
+      approvers: [TEST_APPROVER_WALLET],
       templateOwner: "Cogni-DAO",
       owner: "Cogni-DAO",
       slug: "atlas",
@@ -998,6 +1039,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
     };
 
     await makeWriter().forkFromTemplate({
+      approvers: [TEST_APPROVER_WALLET],
       templateOwner: "Cogni-DAO",
       owner: "Cogni-DAO",
       slug: "atlas",
@@ -1051,6 +1093,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
       recordRuleset(params, 99);
 
     await makeWriter().forkFromTemplate({
+      approvers: [TEST_APPROVER_WALLET],
       templateOwner: "Cogni-DAO",
       owner: "Cogni-DAO",
       slug: "atlas",
@@ -1122,6 +1165,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
 
     // Resolves (no throw) despite the queue write failing.
     const result = await makeWriter().forkFromTemplate({
+      approvers: [TEST_APPROVER_WALLET],
       templateOwner: "Cogni-DAO",
       owner: "Cogni-DAO",
       slug: "atlas",
@@ -1142,6 +1186,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
 
     await expect(
       makeWriter().forkFromTemplate({
+        approvers: [TEST_APPROVER_WALLET],
         templateOwner: "Cogni-DAO",
         owner: "Cogni-DAO",
         slug: "atlas",
@@ -1174,6 +1219,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
 
     await expect(
       makeWriter().forkFromTemplate({
+        approvers: [TEST_APPROVER_WALLET],
         templateOwner: "Cogni-DAO",
         owner: "Cogni-DAO",
         slug: "atlas",
@@ -1197,6 +1243,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
 
     await expect(
       makeWriter().forkFromTemplate({
+        approvers: [TEST_APPROVER_WALLET],
         templateOwner: "Cogni-DAO",
         owner: "Cogni-DAO",
         slug: "atlas",
@@ -1220,6 +1267,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
     });
 
     const result = await makeWriter().forkFromTemplate({
+      approvers: [TEST_APPROVER_WALLET],
       templateOwner: "Cogni-DAO",
       owner: "Cogni-DAO",
       slug: "atlas",
@@ -1248,6 +1296,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
         { length: 2 },
         () => "POST /repos/{owner}/{repo}/git/blobs"
       ),
+      "GET /repos/{owner}/{repo}/git/trees/{tree_sha}",
       "POST /repos/{owner}/{repo}/git/trees",
       "POST /repos/{owner}/{repo}/git/commits",
       "POST /repos/{owner}/{repo}/git/refs",
@@ -1266,6 +1315,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
 
     await expect(
       makeWriter().forkFromTemplate({
+        approvers: [TEST_APPROVER_WALLET],
         templateOwner: "Cogni-DAO",
         owner: "Cogni-DAO",
         slug: "atlas",
@@ -1295,6 +1345,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
 
     await expect(
       makeWriter().forkFromTemplate({
+        approvers: [TEST_APPROVER_WALLET],
         templateOwner: "Cogni-DAO",
         owner: "Cogni-DAO",
         slug: "atlas",
@@ -1324,6 +1375,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
     };
 
     const result = await makeWriter().forkFromTemplate({
+      approvers: [TEST_APPROVER_WALLET],
       templateOwner: "Cogni-DAO",
       owner: "Cogni-DAO",
       slug: "atlas",
@@ -1355,6 +1407,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
     });
 
     const result = await makeWriter().forkFromTemplate({
+      approvers: [TEST_APPROVER_WALLET],
       templateOwner: "Cogni-DAO",
       owner: "Cogni-DAO",
       slug: "atlas",
@@ -1380,6 +1433,7 @@ describe("GitHubRepoWriter.forkFromTemplate", () => {
     });
 
     const result = await makeWriter().forkFromTemplate({
+      approvers: [TEST_APPROVER_WALLET],
       templateOwner: "cogni-dao",
       owner: "Cogni-DAO",
       slug: "atlas",
@@ -1492,6 +1546,8 @@ owner_wallet: "0x070075F1389Ae1182aBac722B36CA12285d0c949"
         repoUrl: "https://github.com/Cogni-DAO/atlas",
         repoOwner: "Cogni-DAO",
         repoName: "atlas",
+        // task.5494 — a source_repo node keeps its repo-spec at the root of its own repo.
+        repoSpecPath: ".cogni/repo-spec.yaml",
         deployEnvs: ["candidate-a"],
         activityEnv: "candidate-a",
         // bug.5106 — declared placement is projected so the operator can resolve WHERE this
@@ -1505,6 +1561,8 @@ owner_wallet: "0x070075F1389Ae1182aBac722B36CA12285d0c949"
         repoUrl: "https://github.com/Cogni-DAO/cogni",
         repoOwner: "Cogni-DAO",
         repoName: "cogni",
+        // task.5494 — an in-repo node keeps it under its path_prefix in the parent repo.
+        repoSpecPath: "nodes/operator/.cogni/repo-spec.yaml",
         deployEnvs: ["candidate-a", "preview", "production"],
         activityEnv: "production",
         // No `deployment_provider` row ⇒ empty map ⇒ K3S_IS_DEFAULT everywhere.
@@ -4154,6 +4212,7 @@ describe("forkFromTemplate — protection is the last fallible step", () => {
           };
 
     await makeWriter().forkFromTemplate({
+      approvers: [TEST_APPROVER_WALLET],
       templateOwner: "Cogni-DAO",
       owner: "Cogni-DAO",
       slug: "atlas",
@@ -4203,6 +4262,7 @@ describe("forkFromTemplate — protection is the last fallible step", () => {
 
     await expect(
       makeWriter().forkFromTemplate({
+        approvers: [TEST_APPROVER_WALLET],
         templateOwner: "Cogni-DAO",
         owner: "Cogni-DAO",
         slug: "atlas",
@@ -4269,6 +4329,7 @@ describe("forkFromTemplate — policy is bound to the inherited tree", () => {
     };
 
     await makeWriter().forkFromTemplate({
+      approvers: [TEST_APPROVER_WALLET],
       templateOwner: "Cogni-DAO",
       owner: "Cogni-DAO",
       slug: "atlas",
@@ -4306,6 +4367,7 @@ describe("forkFromTemplate — policy is bound to the inherited tree", () => {
 
     await expect(
       makeWriter().forkFromTemplate({
+        approvers: [TEST_APPROVER_WALLET],
         templateOwner: "Cogni-DAO",
         owner: "Cogni-DAO",
         slug: "atlas",

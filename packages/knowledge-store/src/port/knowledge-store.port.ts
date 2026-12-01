@@ -13,11 +13,14 @@
  *   - EDGE_TYPE_MATCHES_CITED_ENTRY_TYPE: addCitation checks target row entry_type contracts.
  *   - HYPOTHESIS_HAS_EVALUATE_AT: addKnowledge rejects hypothesis rows w/o evaluate_at.
  * Side-effects: none
- * Links: docs/spec/knowledge-data-plane.md, docs/spec/knowledge-domain-registry.md, docs/spec/knowledge-syntropy.md
+ * Links: https://node-template.cognidao.org/knowledge/knowledge-data-plane, https://node-template.cognidao.org/knowledge/knowledge-domain-management, https://node-template.cognidao.org/knowledge/knowledge-recall-path
  * @public
  */
 
-import type { DomainPatch } from "@cogni/shared-knowledge-store";
+import type {
+  DomainPatch,
+  KnowledgeHistoryEntry,
+} from "@cogni/shared-knowledge-store";
 
 export {
   DomainNotEmptyError,
@@ -72,6 +75,16 @@ export interface CitationLinkPage {
   nextCursor: string | null;
 }
 
+/** A bounded first page of tracked hypotheses and their recorded outcomes. */
+export interface WorkEdoPage {
+  items: Array<{
+    hypothesis: Pick<Knowledge, "id" | "title" | "content" | "kpiBindings">;
+    outcomes: Array<{ id: string; title: string; content: string }>;
+    truncated: boolean;
+  }>;
+  truncated: boolean;
+}
+
 /**
  * The knowledge write plane is saturated or recovering; the caller may retry.
  *
@@ -108,7 +121,7 @@ export class DomainAlreadyRegisteredError extends Error {
 }
 
 // ---------------------------------------------------------------------------
-// Hypothesis-loop typed errors (knowledge-syntropy.md § Enforcement Points)
+// Hypothesis-loop typed errors (https://node-template.cognidao.org/knowledge/knowledge-recall-path § Enforcement Points)
 // ---------------------------------------------------------------------------
 
 /**
@@ -184,25 +197,6 @@ export class EdoEntryTypeRequiresAtomicToolError extends Error {
     );
     this.name = "EdoEntryTypeRequiresAtomicToolError";
     this.entryType = entryType;
-  }
-}
-
-/**
- * Thrown by `listActiveGoals` when more than the allowed number of active DAO
- * goals are merged. Enforces `MAX_THREE_GOALS`: callers must surface it, never
- * truncate the list to fit.
- */
-export class TooManyActiveGoalsError extends Error {
-  readonly code = "TOO_MANY_ACTIVE_GOALS" as const;
-  readonly goalIds: readonly string[];
-  readonly max: number;
-  constructor(goalIds: readonly string[], max: number) {
-    super(
-      `${goalIds.length} active DAO goals exceed the max of ${max}: ${goalIds.join(", ")}`
-    );
-    this.name = "TooManyActiveGoalsError";
-    this.goalIds = goalIds;
-    this.max = max;
   }
 }
 
@@ -300,8 +294,8 @@ export interface KnowledgeStorePort {
   /**
    * The approved DAO goals (ONE_GOAL_LIST): merged `entry_type = 'goal'` rows
    * with id prefix `goal-`, not deprecated, sorted by id. Returns []
-   * when none are merged; throws `TooManyActiveGoalsError` past 3
-   * (MAX_THREE_GOALS). Contribution-branch rows are never visible here.
+   * when none are merged; every active goal, no count cap (NO_GOAL_CAP).
+   * Contribution-branch rows are never visible here.
    */
   listActiveGoals(): Promise<ActiveGoal[]>;
   /**
@@ -386,6 +380,8 @@ export interface KnowledgeStorePort {
     endpointId: string,
     after?: string
   ): Promise<CitationLinkPage>;
+  /** The hypotheses a work item tracks and their recorded outcomes (bounded first page; the work item's Expectations read). */
+  readWorkEdo?(workItemId: string, signal?: AbortSignal): Promise<WorkEdoPage>;
   /**
    * List every citation edge in a single query. Used to assemble the full
    * knowledge graph without an N+1 over entries — the caller filters to edges
@@ -399,4 +395,6 @@ export interface KnowledgeStorePort {
   log(limit?: number): Promise<DoltCommit[]>;
   diff(fromRef: string, toRef: string): Promise<DoltDiffEntry[]>;
   currentCommit(): Promise<string>;
+  /** Versions of one entry, newest first, with their change reasons (story.0023). */
+  history?(id: string): Promise<KnowledgeHistoryEntry[]>;
 }

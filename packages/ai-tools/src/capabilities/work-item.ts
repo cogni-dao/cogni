@@ -9,7 +9,7 @@
  *   - CAPABILITY_INJECTION: Implementation injected at bootstrap, not imported
  *   - PORTS_ARE_AUTHORITY: Delegates to WorkItemQueryPort + WorkItemCommandPort
  * Side-effects: none (interface only)
- * Links: docs/spec/development-lifecycle.md
+ * Links: https://node-template.cognidao.org/knowledge/work-item-status-machine
  * @public
  */
 
@@ -95,6 +95,8 @@ export interface WorkItemCapability {
   patch(input: {
     id: string;
     expectedRevision?: number;
+    /** Why this change happens (task.0086): required; one line, at most 25 words and 240 characters; stored in history, never in the item. */
+    reason: string;
     set: {
       priority?: number;
       rank?: number;

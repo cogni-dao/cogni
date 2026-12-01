@@ -6,6 +6,9 @@
  * Purpose: HTTP endpoints for getting, patching, and deleting a single work item by ID.
  * Scope: Auth-protected GET/PATCH and retired DELETE response; does not implement persistence or allow hard deletion.
  * Invariants: VALIDATE_IO, CONTRACTS_ARE_TRUTH, AUTH_VIA_GETSESSIONUSER, PATCH_ALLOWLIST, DURABLE_IDENTITY_NEVER_REUSED, CODED_WRITE_ERRORS.
+ * Reason + cites (task.0086): a missing or over-cap reason is HTTP 400 `invalid input` with an issue at `reason`; an unknown cite id or a closed inbox is HTTP 400 `cite_unresolved`; cites with no resolver wired is HTTP 400 `cites_unsupported`; a resolver failure is HTTP 503. Nothing is written in each case.
+ * Moves (story.0033): `set.moves` with an unknown or deprecated metric id is HTTP 400 `cite_unresolved` with an issue at `set.moves`; a bad list is HTTP 400 `moves_invalid`; a non-empty list with no metric wiring is HTTP 400 `moves_unsupported`; a baseline failure is HTTP 503 `metric_baseline_unavailable`. The client never sets a baseline: the server pins it. The GET, PATCH response adds each move's baseline, current reading and verdict.
+ * Envelope (task.0118): GET returns each `moves` entry with its metric, KPI and goal; `?include=links` adds the first page of citation links (same read as /api/v1/citations/{id}); an unknown include is HTTP 400.
  * Side-effects: IO (HTTP response, filesystem read via port, Doltgres read/write/delete)
  * Links: contracts/work.items.{get,patch,delete}.v1.contract
  * @public
@@ -39,11 +42,38 @@ export const GET = wrapRouteHandlerWithLogging<{
   params: Promise<{ id: string }>;
 }>(
   { routeId: "work.items.get", auth: { mode: "required", getSessionUser } },
-  async (ctx, _request, _sessionUser, context) => {
+  async (ctx, request, _sessionUser, context) => {
     if (!context) throw new Error("context required for dynamic routes");
     const { id } = await context.params;
 
-    const item = await getWorkItem(id);
+    // `?include=links,artifacts,history` (comma list) and `?artifact=<id>`: optional envelope parts. Unknown parts are a 400, not ignored.
+    const params = new URL(request.url).searchParams;
+    const requested = params
+      .getAll("include")
+      .flatMap((value) => value.split(","))
+      .filter(Boolean);
+    const artifact = params.get("artifact");
+    const input = workItemsGetOperation.input.safeParse({
+      id,
+      ...(requested.length && { include: requested }),
+      ...(artifact !== null && { artifact }),
+    });
+    if (!input.success) {
+      return NextResponse.json(
+        { error: "invalid input", issues: input.error.issues },
+        { status: 400 }
+      );
+    }
+
+    const item = await getWorkItem(id, {
+      signal: request.signal,
+      includeLinks: input.data.include?.includes("links") ?? false,
+      includeArtifacts: input.data.include?.includes("artifacts") ?? false,
+      includeHistory: input.data.include?.includes("history") ?? false,
+      ...(input.data.artifact !== undefined && {
+        artifactId: input.data.artifact,
+      }),
+    });
 
     if (!item) {
       return NextResponse.json(
@@ -61,9 +91,9 @@ export const GET = wrapRouteHandlerWithLogging<{
 /**
  * PATCH /api/v1/work/items/:id — Patch a work item (Doltgres only).
  *
- * Trusts the bearer of a valid token under the store's author-scoped authority
- * (no transition state-machine — see PATCH_ALLOWLIST). Optional top-level
- * `expectedRevision` is compare-and-set: a moved row answers 409
+ * Trusts the bearer of a valid token; the author is recorded for attribution,
+ * not used as a gate (bug.5619). No transition state-machine — see
+ * PATCH_ALLOWLIST. Optional top-level `expectedRevision` is compare-and-set: a moved row answers 409
  * `revision_conflict` with `currentRevision`. Author embedded in dolt_log.
  */
 export const PATCH = wrapRouteHandlerWithLogging<{
@@ -101,7 +131,10 @@ export const PATCH = wrapRouteHandlerWithLogging<{
         id: sessionUser.id,
         displayName: sessionUser.displayName,
       });
-      ctx.log.info({ workItemId: id }, "work.items.patch_success");
+      ctx.log.info(
+        { workItemId: id, citeCount: parseResult.data.cites?.length ?? 0 },
+        "work.items.patch_success"
+      );
       return NextResponse.json(workItemsPatchOperation.output.parse(patched));
     } catch (e) {
       // Coded responses: 400 work_item_scores_invalid (story.5111), 403
