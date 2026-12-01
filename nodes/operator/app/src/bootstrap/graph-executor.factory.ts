@@ -46,10 +46,7 @@ import { COGNI_SYSTEM_PRINCIPAL_USER_ID } from "@cogni/node-shared";
 import { VCS_TOOL_BUNDLE } from "@cogni/operator-ai-tools";
 import { LANGGRAPH_CATALOG } from "@cogni/operator-graphs";
 import { GRAPH_RUN_KINDS } from "@cogni/scheduler-core";
-import {
-  createPostgresAgentGrantsStore,
-  resolveInternalPrincipal,
-} from "@cogni-dao/agent-grants";
+import { createPostgresAgentGrantsStore } from "@cogni-dao/agent-grants";
 import { trace } from "@opentelemetry/api";
 import {
   type CompletionStreamFn,
@@ -353,15 +350,7 @@ export function runGraphWithScope(params: {
     const graphName = req.graphId.startsWith("langgraph:")
       ? req.graphId.slice("langgraph:".length)
       : undefined;
-    const slug = graphName
-      ? LANGGRAPH_CATALOG[graphName]?.principal
-      : undefined;
-    const principalId = slug
-      ? await resolveInternalPrincipal(
-          createPostgresAgentGrantsStore(resolveServiceDb().$client),
-          slug
-        )
-      : undefined;
+    // The shared provider resolves and admits its catalog principal, then binds runAs.
     const subjectUserId =
       ctx?.actorUserId && ctx.actorUserId !== COGNI_SYSTEM_PRINCIPAL_USER_ID
         ? ctx.actorUserId
@@ -376,7 +365,6 @@ export function runGraphWithScope(params: {
         workItemUpdateFields: graphName
           ? (LANGGRAPH_CATALOG[graphName]?.workItemUpdateFields ?? [])
           : [],
-        ...(principalId ? { principalId } : {}),
         ...(params.nodeId ? { nodeId: params.nodeId } : {}),
         ...(params.grantId ? { grantId: params.grantId } : {}),
         ...(params.codeSubject ? { codeSubject: params.codeSubject } : {}),

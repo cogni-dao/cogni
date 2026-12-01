@@ -21,6 +21,7 @@ import { FakeAuthorizationAdapter } from "@cogni/authorization-core";
 import { toBoundToolRuntime } from "@cogni/operator-ai-tools";
 import { LANGGRAPH_CATALOG } from "@cogni/operator-graphs";
 import type { AgentGrantsStore, GuardDeps } from "@cogni-dao/agent-grants";
+import { INPROC_EVENTS } from "@cogni-dao/langgraph-graphs/inproc";
 import { describe, expect, it, vi } from "vitest";
 import {
   type ExecutionScope,
@@ -35,16 +36,26 @@ import {
   type SubjectGroundingLoader,
   selectArchitectEntryId,
 } from "@/adapters/server/ai/langgraph/inproc.provider";
+import { operatorToolAuthorization } from "@/adapters/server/ai/langgraph/operator-tool-authorization";
 import { OPERATOR_CORE_TOOL_BUNDLE } from "@/bootstrap/ai/evaluation-baseline";
 import { assembleAssistantMessage } from "@/features/ai/services/assemble-assistant-message";
 import type { CompletionFinalResult, GraphRunRequest } from "@/ports";
+import { EVENT_NAMES } from "@/shared/observability";
+
+vi.mock("@/shared/config", async (original) => ({
+  ...(await original<typeof import("@/shared/config")>()),
+  findServiceLinkTarget: (nodeId: string) =>
+    nodeId === "reviewed"
+      ? { nodeId, origin: "https://reviewed.example", alias: "reviewed" }
+      : undefined,
+}));
 
 const source = {
   nodeId: "reviewed",
   origin: "https://reviewed.example",
   mission: {
     content: "Selected mission",
-    sourceRef: "owner/repo@base:.cogni/repo-spec.yaml",
+    sourceRef: "owner/repo@base:.cogni/repo-spec.yaml#intent.mission",
     buildSha: "operator-build",
   },
   governingIndex: [
@@ -58,7 +69,7 @@ const source = {
   architect: {
     id: "reviewed-architect",
     content: "Selected architect body",
-    sourceRef: "hub:reviewed-architect",
+    sourceRef: "hub:reviewed:reviewed-architect",
   },
 };
 const subject = {
@@ -100,6 +111,9 @@ function fixture(
     missingPrincipal?: boolean;
     granted?: boolean;
     authorityUnavailable?: boolean;
+    principalLookupUnavailable?: boolean;
+    nodeOrigin?: string;
+    omitPolicyId?: string;
     subjectUserId?: string | null;
     loader?: SubjectGroundingLoader;
     onTool?: (id: string) => void | Promise<void>;
@@ -158,9 +172,11 @@ function fixture(
   let granted = options.granted ?? true;
   const hasLiveRole = vi.fn(async () => granted);
   const store = {
-    findInternalPrincipal: vi.fn(async (slug: string) =>
-      options.missingPrincipal ? null : { userId: `principal-${slug}` }
-    ),
+    findInternalPrincipal: vi.fn(async (slug: string) => {
+      if (options.principalLookupUnavailable)
+        throw new Error("principal lookup outage");
+      return options.missingPrincipal ? null : { userId: `principal-${slug}` };
+    }),
     hasLiveRole,
     liveScopes: async (_id: string, scopes: readonly string[]) =>
       granted ? [...scopes] : [],
@@ -192,10 +208,12 @@ function fixture(
     { executeCompletionUnit: completion },
     tools,
     undefined,
-    OPERATOR_CORE_TOOL_BUNDLE,
+    OPERATOR_CORE_TOOL_BUNDLE.filter(
+      (t) => t.contract.name !== options.omitPolicyId
+    ),
     authorization,
     "operator",
-    "https://operator.example",
+    options.nodeOrigin ?? "https://operator.example",
     {
       content: "Operator mission",
       sourceRef: "operator-spec",
@@ -209,11 +227,16 @@ function fixture(
   const graph = options.graph ?? "pr-review";
   async function run(
     overrides: Partial<GraphRunRequest> = {},
-    scopeOverride: Partial<ExecutionScope> = {}
+    scopeOverride: Omit<Partial<ExecutionScope>, "codeSubject"> & {
+      codeSubject?: ExecutionScope["codeSubject"];
+    } = {}
   ) {
     const requestedGraph = (overrides.graphId ?? `langgraph:${graph}`).slice(
       "langgraph:".length
     );
+    const { codeSubject: overrideSubject, ...scopeFields } = scopeOverride;
+    const codeSubject =
+      "codeSubject" in scopeOverride ? overrideSubject : subject;
     const scope: ExecutionScope = {
       billing: { billingAccountId: "payer", virtualKeyId: "virtual-key" },
       llmService: {
@@ -226,7 +249,7 @@ function fixture(
       principalId: "stale-launcher-principal",
       runId: "run",
       runKind: "user_immediate",
-      codeSubject: subject,
+      ...(codeSubject ? { codeSubject } : {}),
       grantId: "grant",
       ...(LANGGRAPH_CATALOG[requestedGraph]?.workItemUpdateFields !== undefined
         ? {
@@ -240,7 +263,7 @@ function fixture(
             actorUserId: options.subjectUserId ?? "requester",
           }
         : {}),
-      ...scopeOverride,
+      ...scopeFields,
     };
     return runInScope(scope, async () => {
       const req: GraphRunRequest = {
@@ -383,6 +406,182 @@ describe("Operator host over released inproc provider", () => {
     expect(f.localIndex).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "remote_access_requested",
+    "remote_policy_denied",
+    "remote_unavailable",
+  ] as const)("projects cross-copy %s errors without payloads", async (code) => {
+    const f = fixture({
+      loader: async () => {
+        throw Object.assign(new Error("secret headers target credential"), {
+          name: "AiExecutionError",
+          code,
+          response: "secret",
+        });
+      },
+    });
+    const result = await f.run();
+    expect(result.final).toMatchObject({ ok: false, error: code });
+    expect(result.events.filter((e) => e.type === "error")).toEqual([
+      { type: "error", error: code },
+    ]);
+    expect(result.events.filter((e) => e.type === "done")).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toContain("secret");
+    expect(f.completion).not.toHaveBeenCalled();
+    expect(f.localIndex).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "AiExecutionError", code: "remote_unavailable" },
+    Object.assign(new Error("secret"), {
+      name: "AiExecutionError",
+      code: "remote_unknown",
+    }),
+    Object.assign(new Error("secret"), { code: "remote_unavailable" }),
+  ])("rejects unqualified remote exceptions: %s", async (error) => {
+    const f = fixture({
+      loader: async () => {
+        throw error;
+      },
+    });
+    expect((await f.run()).final).toMatchObject({
+      ok: false,
+      error: "internal",
+    });
+    expect(f.completion).not.toHaveBeenCalled();
+    expect(f.localIndex).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { nodeId: "operator" },
+    { origin: "https://elsewhere.example" },
+    {
+      mission: {
+        ...source.mission,
+        sourceRef: "owner/repo@head:.cogni/repo-spec.yaml#intent.mission",
+      },
+    },
+    { mission: { ...source.mission, buildSha: "subject-current-build" } },
+    { mission: { ...source.mission, content: " " } },
+    { governingIndex: [] },
+    { architect: { ...source.architect, id: "operator-architect" } },
+    {
+      architect: {
+        ...source.architect,
+        sourceRef: "hub:operator:reviewed-architect",
+      },
+    },
+  ])("refuses unqualified reviewed source before inference: %s", async (patch) => {
+    const f = fixture({ loader: async () => ({ ...source, ...patch }) });
+    expect((await f.run()).final).toMatchObject({
+      ok: false,
+      error: "internal",
+    });
+    expect(f.completion).not.toHaveBeenCalled();
+    expect(f.localIndex).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "https://operator.example/path",
+    "https://operator.example/",
+    "https://user:password@operator.example",
+    "https://operator.example?q=1",
+    "https://operator.example#fragment",
+  ])("refuses non-origin host configuration: %s", async (nodeOrigin) => {
+    const f = fixture({ nodeOrigin });
+    expect((await f.run({}, { codeSubject: undefined })).final).toMatchObject({
+      ok: false,
+      error: "internal",
+    });
+    expect(f.completion).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "absent",
+    "empty",
+    "failed",
+  ])("retains best-effort local architect policy: %s", async (mode) => {
+    const f = fixture({
+      replies: [
+        success("Gathered"),
+        success(JSON.stringify({ metrics: [], summary: "Review" })),
+      ],
+    });
+    if (mode === "absent")
+      f.localIndex.mockResolvedValue([
+        {
+          id: "other-entry",
+          domain: "build-core",
+          entryType: "skill",
+          useWhen: "designing",
+        },
+      ]);
+    if (mode === "empty") f.localArchitect.mockResolvedValue(" ");
+    if (mode === "failed")
+      f.localArchitect.mockRejectedValue(new Error("failed local read"));
+    expect((await f.run({}, { codeSubject: undefined })).final.ok).toBe(true);
+    expect(
+      JSON.stringify(f.completion.mock.calls[0]?.[0].messages)
+    ).not.toContain("Local architect body");
+  });
+
+  it("accepts an absent remote architect while preserving mission grounding", async () => {
+    const { architect: _architect, ...withoutArchitect } = source;
+    const f = fixture({
+      loader: async () => withoutArchitect,
+      replies: [
+        success("Gathered"),
+        success(JSON.stringify({ metrics: [], summary: "Review" })),
+      ],
+    });
+    expect((await f.run()).final.ok).toBe(true);
+    expect(JSON.stringify(f.completion.mock.calls[0]?.[0].messages)).toContain(
+      source.mission.sourceRef
+    );
+  });
+
+  it.each([
+    undefined,
+    null,
+  ])("refuses an empty remote-loader result without any local reads: %s", async (result) => {
+    const f = fixture({
+      loader: async () =>
+        result as unknown as Awaited<ReturnType<SubjectGroundingLoader>>,
+    });
+    expect((await f.run()).final).toMatchObject({
+      ok: false,
+      error: "internal",
+    });
+    expect(f.localIndex).not.toHaveBeenCalled();
+    expect(f.localArchitect).not.toHaveBeenCalled();
+    expect(f.completion).not.toHaveBeenCalled();
+  });
+
+  it("rejects missing remote mission without substituting the Operator mission", async () => {
+    const f = fixture({
+      loader: async () =>
+        ({ ...source, mission: undefined }) as unknown as Awaited<
+          ReturnType<SubjectGroundingLoader>
+        >,
+    });
+    expect((await f.run()).final).toMatchObject({
+      ok: false,
+      error: "internal",
+    });
+    expect(f.completion).not.toHaveBeenCalled();
+    expect(f.localIndex).not.toHaveBeenCalled();
+  });
+
+  it("preserves invalid_request for an unlisted reviewed node without fallback", async () => {
+    const f = fixture({ loader: async () => source });
+    expect(
+      (await f.run({}, { codeSubject: { ...subject, nodeId: "unlisted" } }))
+        .final
+    ).toMatchObject({ ok: false, error: "invalid_request" });
+    expect(f.completion).not.toHaveBeenCalled();
+    expect(f.localIndex).not.toHaveBeenCalled();
+  });
+
   it("fails closed without a remote loader", async () => {
     const f = fixture();
     expect((await f.run()).final).toMatchObject({
@@ -469,6 +668,7 @@ describe("Operator host over released inproc provider", () => {
     "missing",
     "denied",
     "unavailable",
+    "lookup_outage",
     "runtime",
     "omitted",
   ])("refuses a required writer before construction/model: %s", async (mode) => {
@@ -478,6 +678,7 @@ describe("Operator host over released inproc provider", () => {
       missingPrincipal: mode === "missing",
       granted: mode !== "denied",
       authorityUnavailable: mode === "unavailable",
+      principalLookupUnavailable: mode === "lookup_outage",
     });
     if (mode === "runtime") f.runtimes.delete("core__edo_decide");
     const result = await f.run(
@@ -485,7 +686,7 @@ describe("Operator host over released inproc provider", () => {
     );
     expectReceipt(
       result,
-      mode === "unavailable" || mode === "runtime"
+      mode === "unavailable" || mode === "lookup_outage" || mode === "runtime"
         ? "authz_unavailable"
         : "policy_denied"
     );
@@ -583,6 +784,74 @@ describe("Operator host over released inproc provider", () => {
       })
     );
     expect(f.effects).toHaveLength(0);
+  });
+
+  it("refuses missing contract-policy coverage even when the runtime declares a policy", async () => {
+    const f = fixture({
+      loader: async () => source,
+      omitPolicyId: "core__node_code_read",
+      replies: [
+        success("", [
+          call("uncovered", "core__node_code_read", { path: "file.ts" }),
+        ]),
+      ],
+    });
+    expect(f.runtimes.get("core__node_code_read")?.requires).toBe(
+      "node.flight"
+    );
+    // The shared factory refuses the missing contract before host authorization can run.
+    expect((await f.run()).final).toMatchObject({
+      ok: false,
+      error: "internal",
+    });
+    expect(f.check).not.toHaveBeenCalled();
+    expect(f.effects).toHaveLength(0);
+  });
+
+  it("distinguishes explicit undeclared policy from missing coverage without FGA", async () => {
+    const f = fixture();
+    const audit = vi.fn();
+    await runInScope(
+      {
+        billing: { billingAccountId: "payer", virtualKeyId: "key" },
+        llmService: {} as ExecutionScope["llmService"],
+        usageSource: "litellm",
+        principalId: "principal",
+      },
+      async () => {
+        const authorize = operatorToolAuthorization(
+          new Map([["declared-legacy", undefined]]),
+          undefined,
+          "langgraph:brain",
+          audit
+        );
+        const context = {
+          effect: "read_only",
+          runId: "run",
+          toolCallId: "call",
+        };
+        expect(
+          await authorize({ ...context, toolId: "declared-legacy" })
+        ).toEqual({ decision: "allow" });
+        expect(await authorize({ ...context, toolId: "missing" })).toEqual({
+          decision: "unavailable",
+          code: "authz_unavailable",
+        });
+      }
+    );
+    expect(audit).toHaveBeenCalledOnce();
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reason: "missing_policy_coverage",
+        toolName: "missing",
+      })
+    );
+    expect(f.effects).toHaveLength(0);
+  });
+
+  it("registers every published provider event with equal names", () => {
+    for (const [key, value] of Object.entries(INPROC_EVENTS))
+      expect(EVENT_NAMES).toHaveProperty(key, value);
   });
 
   it("rechecks shared grants after offering a writer", async () => {

@@ -10,12 +10,13 @@
  * Links: hub inproc-provider-package-design, story.0085
  * @internal
  */
-import { isAiExecutionError } from "@cogni/ai-core";
+import { AiExecutionError } from "@cogni/ai-core";
 import type {
   ProviderLogger,
   SourceContext,
   SourceContextFailure,
 } from "@cogni-dao/langgraph-graphs/inproc";
+import { findServiceLinkTarget } from "@/shared/config";
 import type { ExecutionCodeSubject } from "../execution-scope";
 
 /** Governing-index row fields architect selection needs. */
@@ -102,12 +103,18 @@ export async function operatorSourceContext(
         throw new Error("subject_grounding_unavailable");
       try {
         subjectGrounding = await deps.subjectGroundingLoader(otherSubject);
+        if (
+          !subjectGrounding ||
+          typeof subjectGrounding !== "object" ||
+          Array.isArray(subjectGrounding)
+        )
+          throw new Error("subject_grounding_invalid");
       } catch (error) {
         deps.log.warn(
           {
             runId,
             graphName,
-            errorCode: isAiExecutionError(error) ? error.code : "internal",
+            errorCode: remoteSourceCode(error) ?? "internal",
           },
           "subject grounding failed; run fails before any model call"
         );
@@ -174,31 +181,111 @@ export async function operatorSourceContext(
       }
     }
 
-    if (subjectGrounding)
-      return {
-        nodeId: subjectGrounding.nodeId,
-        origin: subjectGrounding.origin,
-        mission: subjectGrounding.mission,
-        ...(governingIndex.length ? { governingIndex } : {}),
-        ...(architect ? { architect } : {}),
-      };
-    if (!deps.nodeId || !deps.nodeOrigin)
-      throw new Error("host_source_unavailable");
+    const target = otherSubject
+      ? findServiceLinkTarget(otherSubject.nodeId)
+      : undefined;
+    if (otherSubject && !target)
+      throw new AiExecutionError("invalid_request", "subject_not_linked");
+    const nodeId = otherSubject?.nodeId ?? deps.nodeId;
+    const origin = otherSubject ? target?.origin : deps.nodeOrigin;
+    if (!nodeId?.trim() || !origin) throw new Error("host_source_unavailable");
+    const url = new URL(origin);
+    if (
+      url.origin !== origin ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    )
+      throw new Error("operator_origin_invalid");
+    if (
+      subjectGrounding &&
+      (subjectGrounding.nodeId !== nodeId || subjectGrounding.origin !== origin)
+    )
+      throw new Error("operator_source_invalid");
+    const mission = subjectGrounding
+      ? subjectGrounding.mission
+      : deps.nodeMission;
+    if (mission) {
+      if (!mission.content.trim() || !mission.sourceRef.trim())
+        throw new Error("operator_mission_invalid");
+      if (
+        otherSubject &&
+        (mission.sourceRef !==
+          `${otherSubject.owner}/${otherSubject.repo}@${otherSubject.baseSha.slice(0, 12)}:.cogni/repo-spec.yaml#intent.mission` ||
+          mission.buildSha !== (deps.nodeMission?.buildSha ?? null))
+      )
+        throw new Error("operator_mission_provenance_invalid");
+    }
+    const selectedArchitectId = selectArchitectEntryId(
+      governingIndex,
+      subjectGrounding ? undefined : deps.architectReader?.nodeSlug
+    );
+    if (
+      architect &&
+      (architect.id !== selectedArchitectId ||
+        !architect.content.trim() ||
+        architect.sourceRef !==
+          (target
+            ? `hub:${target.alias}:${selectedArchitectId}`
+            : `hub:${selectedArchitectId}`))
+    )
+      throw new Error("operator_architect_invalid");
     return {
-      nodeId: deps.nodeId,
-      origin: deps.nodeOrigin,
-      ...(deps.nodeMission ? { mission: deps.nodeMission } : {}),
-      ...(governingIndex.length ? { governingIndex } : {}),
-      ...(architect ? { architect } : {}),
+      nodeId,
+      origin,
+      ...(mission
+        ? {
+            mission: {
+              content: mission.content,
+              sourceRef: mission.sourceRef,
+              buildSha: mission.buildSha,
+            },
+          }
+        : {}),
+      ...(governingIndex.length
+        ? {
+            governingIndex: governingIndex.map((row) => ({
+              id: row.id,
+              domain: row.domain,
+              entryType: row.entryType,
+              useWhen: row.useWhen,
+            })),
+          }
+        : {}),
+      ...(architect
+        ? {
+            architect: {
+              id: architect.id,
+              content: architect.content,
+              sourceRef: architect.sourceRef,
+            },
+          }
+        : {}),
     };
   } catch (error) {
-    if (
-      isAiExecutionError(error) &&
-      (error.code === "remote_access_requested" ||
-        error.code === "remote_policy_denied" ||
-        error.code === "remote_unavailable")
-    )
-      return { kind: "source_context_failure", code: error.code };
+    const code = remoteSourceCode(error);
+    if (code) return { kind: "source_context_failure", code };
     throw error;
   }
+}
+
+/** Only these cross-copy Errors carry the reviewed-node source failure contract. */
+function remoteSourceCode(
+  error: unknown
+): SourceContextFailure["code"] | undefined {
+  if (
+    error instanceof Error &&
+    error.name === "AiExecutionError" &&
+    "code" in error
+  ) {
+    const code = error.code;
+    if (
+      code === "remote_access_requested" ||
+      code === "remote_policy_denied" ||
+      code === "remote_unavailable"
+    )
+      return code;
+  }
+  return undefined;
 }

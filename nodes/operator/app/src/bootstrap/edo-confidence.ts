@@ -5,6 +5,7 @@ import {
   bindEdoToolCapability,
   type createEdoCapability,
 } from "@cogni/knowledge-store";
+import { EdoHypothesizeInputSchema } from "@cogni/operator-ai-tools";
 import {
   initializeConfidence,
   stripDangerousControlChars,
@@ -24,6 +25,14 @@ export function createOperatorEdoTools(
             ...params,
             title: stripDangerousControlChars(params.title),
             content: stripDangerousControlChars(params.content),
+            ...(params.resolutionStrategy !== undefined
+              ? {
+                  resolutionStrategy:
+                    EdoHypothesizeInputSchema.shape.resolutionStrategy
+                      .unwrap()
+                      .parse(params.resolutionStrategy),
+                }
+              : {}),
             confidencePct: initializeConfidence({
               sourceType: params.sourceType,
             }).confidencePct,
@@ -48,6 +57,9 @@ export function createOperatorEdoTools(
             ...params,
             title: stripDangerousControlChars(params.title),
             content: stripDangerousControlChars(params.content),
+            confidencePct: initializeConfidence({
+              sourceType: params.sourceType,
+            }).confidencePct,
           },
           attribution
         ),

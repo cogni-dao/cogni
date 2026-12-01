@@ -66,6 +66,11 @@ export const EVENT_NAMES = {
   KNOWLEDGE_CITE_PAIRS_RECORDED: "knowledge.cite_pairs_recorded",
   KNOWLEDGE_CITE_PAIRS_WRITE_FAILED: "knowledge.cite_pairs_write_failed",
   // AI Domain - Server
+  // Published in-process provider events; parity is pinned by the Operator provider test.
+  AGENT_TOOL_AUTHZ: "agent_tool.authz",
+  AGENT_RUN_DENIED: "agent_run.denied",
+  AGENT_RUN_START_DENIED: "agent_run.start_denied",
+  AGENT_CODING_SHELL_WITHHELD: "agent_coding.shell_withheld",
   AI_COMPLETION: "ai.completion",
   AI_LLM_CALL: "ai.llm_call",
   AI_LLM_CALL_COMPLETED: "ai.llm_call_completed",

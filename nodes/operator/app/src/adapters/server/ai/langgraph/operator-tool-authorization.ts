@@ -25,7 +25,7 @@ import { getExecutionScope } from "../execution-scope";
 import { withRunNodeAuthorization } from "../run-node-authorization";
 
 export function operatorToolAuthorization(
-  requirement: (toolId: string) => ToolAuthzRequirement | undefined,
+  policyById: ReadonlyMap<string, ToolAuthzRequirement | undefined>,
   authorization: AuthorizationPort | undefined,
   graphId: string,
   onDecision: (record: ToolAuthzDecisionRecord) => void
@@ -41,7 +41,8 @@ export function operatorToolAuthorization(
       : undefined;
     const tenantId = scope.billing.billingAccountId;
     const nodeId = scope.codeSubject?.nodeId ?? scope.nodeId;
-    const requires = requirement(call.toolId);
+    const covered = policyById.has(call.toolId);
+    const requires = policyById.get(call.toolId);
     const policy =
       requires === "node.collaborate"
         ? "v0_collaborate"
@@ -49,9 +50,17 @@ export function operatorToolAuthorization(
           ? "openfga_node"
           : "legacy_tool";
     // Preserve the existing undeclared-tool compatibility path.
-    if (requires === undefined && !authorization) return { decision: "allow" };
+    if (covered && requires === undefined && !authorization)
+      return { decision: "allow" };
     let decision: AuthzDecision;
-    if (
+    if (!covered) {
+      decision = {
+        decision: "deny",
+        code: "authz_unavailable",
+        checks: [],
+        reason: "missing_policy_coverage",
+      };
+    } else if (
       !actorId ||
       (requires !== undefined && !nodeId) ||
       (!tenantId && requires !== "node.collaborate")
