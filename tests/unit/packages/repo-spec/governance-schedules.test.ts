@@ -78,24 +78,8 @@ describe("operator runtime repo-spec governance (nodes/operator/.cogni)", () => 
   );
   const config = extractGovernanceConfig(spec);
 
-  it("declares WORK_PRIORITIZER on langgraph:work-prioritizer hourly (prod-safe), no policy payload", () => {
-    expect(
-      config.schedules.find((s) => s.charter === "WORK_PRIORITIZER")
-    ).toEqual({
-      charter: "WORK_PRIORITIZER",
-      cron: "0 * * * *",
-      timezone: "UTC",
-      entrypoint: "PRIORITIZE",
-      graph: "langgraph:work-prioritizer",
-      model: "deepseek-v4-flash",
-    });
-  });
-
-  it("declares only the two expected charters", () => {
-    expect(config.schedules.map((s) => s.charter).sort()).toEqual([
-      "LEDGER_INGEST",
-      "WORK_PRIORITIZER",
-    ]);
+  it("declares no charter beyond the synthesized LEDGER_INGEST", () => {
+    expect(config.schedules.map((s) => s.charter)).toEqual(["LEDGER_INGEST"]);
   });
 
   it("LEDGER_PRESERVED: still synthesizes exactly one LEDGER_INGEST with the pre-existing shape", () => {
