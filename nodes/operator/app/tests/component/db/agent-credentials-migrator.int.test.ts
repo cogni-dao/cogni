@@ -45,7 +45,11 @@ import postgres, { type Sql } from "postgres";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 
-import { parseMigrationReceipt } from "@/shared/migrations/migration-receipt";
+import {
+  MIGRATION_RESET_MARKER,
+  parseMigrationReceipt,
+  parseMigrationReset,
+} from "@/shared/migrations/migration-receipt";
 
 const ROOT = resolve(
   fileURLToPath(new URL("../../../../../../", import.meta.url))
@@ -364,6 +368,7 @@ describe("actual operator migration runner", { timeout: 30_000 }, () => {
       inspect?: boolean;
       shadow?: boolean;
       entrypoint?: string;
+      env?: Record<string, string>;
     } = {}
   ) {
     const label = `story5156_${randomUUID().replaceAll("-", "")}`;
@@ -396,6 +401,7 @@ describe("actual operator migration runner", { timeout: 30_000 }, () => {
           ? {}
           : { NODE_NAME: options.node ?? "operator" }),
         DATABASE_URL: url.toString(),
+        ...options.env,
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -1931,5 +1937,214 @@ describe("actual operator migration runner", { timeout: 30_000 }, () => {
       code: "23514",
       constraint_name: "agent_credentials_renew_after_expiry",
     });
+  });
+  // story.5036 v12 (explicit-only): the candidate-a database resets only for a request that names the build.
+  // The fixture mirrors provision.sh: the migrator logs in as migration_operator and SET ROLEs to
+  // app_operator (:599), and provisioned default privileges are FOR ROLE app_operator (:715-732).
+  const BUILD_SHA = "c".repeat(40);
+  const CANDIDATE = {
+    DEPLOY_ENVIRONMENT: "candidate-a",
+    APP_BUILD_SHA: BUILD_SHA,
+  };
+
+  async function provisionedFixture() {
+    const f = await fixture();
+    await control.unsafe(
+      `ALTER ROLE migration_operator IN DATABASE "${f.name}" SET role = 'app_operator'`
+    );
+    await f.admin.unsafe(
+      "ALTER DEFAULT PRIVILEGES FOR ROLE app_operator IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO service_operator"
+    );
+    expect((await run(f)).code).toBe(0);
+    return f;
+  }
+
+  async function mark(f: Fixture) {
+    await f.admin.unsafe(
+      "CREATE TABLE IF NOT EXISTS public.fixture_marker(id integer); ALTER TABLE public.fixture_marker OWNER TO app_operator; INSERT INTO public.fixture_marker VALUES (1)"
+    );
+  }
+
+  /** Another build's migration sits in this build's slot: the ledger is neither a prefix nor ahead. */
+  async function diverge(f: Fixture) {
+    await mark(f);
+    await f.admin`UPDATE drizzle.__drizzle_migrations SET hash=${"0".repeat(64)} WHERE created_at=${WHEN}`;
+  }
+
+  /** Another build's unmerged migration ran after this whole journal: the ledger is AHEAD. */
+  async function getAhead(f: Fixture) {
+    await mark(f);
+    await f.admin`INSERT INTO drizzle.__drizzle_migrations(hash,created_at) VALUES (${"0".repeat(64)},${WHEN + 1})`;
+  }
+
+  /** The row the reset verb writes (migration 0072 shape), owned like every operator table. */
+  async function requestReset(
+    f: Fixture,
+    targetSha = BUILD_SHA,
+    ageSeconds = 0
+  ) {
+    await f.admin.unsafe(
+      "CREATE TABLE IF NOT EXISTS public.candidate_reset_requests(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), actor text NOT NULL, target_sha text NOT NULL, requested_at timestamptz NOT NULL DEFAULT now()); ALTER TABLE public.candidate_reset_requests OWNER TO app_operator; DELETE FROM public.candidate_reset_requests"
+    );
+    await f.admin`INSERT INTO public.candidate_reset_requests(actor,target_sha,requested_at) VALUES ('user:fixture',${targetSha},now() - make_interval(secs => ${ageSeconds}))`;
+  }
+
+  const runMigrator = (f: Fixture, env: Record<string, string> = CANDIDATE) =>
+    start(f, { folder: through63, node: "operator", env }).done;
+  const markerExists = async (f: Fixture) =>
+    (await f.admin`SELECT to_regclass('public.fixture_marker') AS t`)[0]?.t !==
+    null;
+  const requestTableExists = async (f: Fixture) =>
+    (
+      await f.admin`SELECT to_regclass('public.candidate_reset_requests') AS t`
+    )[0]?.t !== null;
+
+  it("resets a divergent candidate ledger for a request naming this build, keeps grants, consumes the request", async () => {
+    const f = await provisionedFixture();
+    await diverge(f);
+    await requestReset(f);
+    const result = await runMigrator(f);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output.split(MIGRATION_RESET_MARKER).length - 1).toBe(1);
+    expect(parseMigrationReset(result.output)).toMatchObject({
+      node: "operator",
+      reason: "requested",
+      firstDivergentIndex: journal.entries.length - 1,
+      abandonedAllocations: [],
+    });
+    expect(parseMigrationReset(result.output)?.requestId).toMatch(
+      /^[0-9a-f-]{36}$/
+    );
+    expect(await markerExists(f)).toBe(false);
+    expect(await requestTableExists(f)).toBe(false);
+    const receipt = parseMigrationReceipt(result.output);
+    expect(receipt?.applied.map((e) => e.tag)).toEqual(receipt?.declared);
+    // schema public stayed: provisioned grants and default privileges survive the wipe.
+    expect(
+      await f.admin`SELECT has_table_privilege('service_operator','public.agent_credentials','SELECT') AS granted`
+    ).toEqual([{ granted: true }]);
+    expect(
+      await f.admin`SELECT count(*)::int AS n FROM pg_default_acl a JOIN pg_roles r ON r.oid=a.defaclrole WHERE r.rolname='app_operator' AND a.defaclnamespace='public'::regnamespace`
+    ).toEqual([{ n: 1 }]);
+  });
+
+  it("never resets without a request: divergence refuses on candidate-a, even with the retired reset mode", async () => {
+    const f = await provisionedFixture();
+    await diverge(f);
+    for (const env of [
+      CANDIDATE,
+      { ...CANDIDATE, MIGRATION_DIVERGENCE: "reset" },
+      { ...CANDIDATE, MIGRATION_DIVERGENCE: "bogus" },
+      {},
+    ]) {
+      const result = await runMigrator(f, env);
+      expect(result.code).not.toBe(0);
+      expect(result.output).toContain("migration_history_unknown");
+      expect(result.output).not.toContain(MIGRATION_RESET_MARKER);
+      expect(await markerExists(f)).toBe(true);
+    }
+  });
+
+  it("ignores a request for another build, an hour-old request, and any env but candidate-a", async () => {
+    const f = await provisionedFixture();
+    await diverge(f);
+    const cases: [string, number, Record<string, string>][] = [
+      ["d".repeat(40), 0, CANDIDATE],
+      [BUILD_SHA, 3601, CANDIDATE],
+      [BUILD_SHA, 0, { ...CANDIDATE, DEPLOY_ENVIRONMENT: "preview" }],
+    ];
+    for (const [target, age, env] of cases) {
+      await requestReset(f, target, age);
+      const result = await runMigrator(f, env);
+      expect(result.code).not.toBe(0);
+      expect(result.output).toContain("migration_history_unknown");
+      expect(result.output).not.toContain(MIGRATION_RESET_MARKER);
+      expect(await markerExists(f)).toBe(true);
+    }
+  });
+
+  it("serves an ahead ledger on candidate-a: no refusal, no reset, no unknown line; preview still refuses", async () => {
+    const f = await provisionedFixture();
+    await getAhead(f);
+    const served = await runMigrator(f);
+    expect(served.code, served.output).toBe(0);
+    expect(served.output).toContain("migration_ledger_ahead extraRows=1");
+    expect(served.output).not.toContain("migration_history_unknown");
+    expect(served.output).not.toContain(MIGRATION_RESET_MARKER);
+    expect(await markerExists(f)).toBe(true);
+    const receipt = parseMigrationReceipt(served.output);
+    expect(
+      receipt?.applied.slice(0, receipt.declared.length).map((e) => e.tag)
+    ).toEqual(receipt?.declared);
+    const preview = await runMigrator(f, {
+      ...CANDIDATE,
+      DEPLOY_ENVIRONMENT: "preview",
+    });
+    expect(preview.code).not.toBe(0);
+    expect(preview.output).toContain("migration_history_unknown");
+  });
+
+  it("does not reset a prefix ledger without a request; a repeat run is a no-op", async () => {
+    const f = await provisionedFixture();
+    await f.admin.unsafe(
+      "CREATE TABLE public.fixture_marker(id integer); ALTER TABLE public.fixture_marker OWNER TO app_operator"
+    );
+    const again = await runMigrator(f);
+    expect(again.code, again.output).toBe(0);
+    expect(again.output).not.toContain(MIGRATION_RESET_MARKER);
+    expect(await markerExists(f)).toBe(true);
+  });
+
+  it("reports and continues in report mode without wiping", async () => {
+    const f = await provisionedFixture();
+    await f.admin`INSERT INTO drizzle.__drizzle_migrations(hash,created_at) VALUES (${"0".repeat(64)},${WHEN - 1})`;
+    const result = await runMigrator(f, {
+      ...CANDIDATE,
+      MIGRATION_DIVERGENCE: "report",
+    });
+    expect(result.output).toContain("migration_divergence_reported");
+    expect(result.output).not.toContain(MIGRATION_RESET_MARKER);
+  });
+
+  it("skips only the provisioned recovery probe and refuses any other foreign-owned object", async () => {
+    const f = await provisionedFixture();
+    await diverge(f);
+    await requestReset(f);
+    await f.admin.unsafe(
+      "CREATE FUNCTION public.database_recovery_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1'"
+    );
+    const reset = await runMigrator(f);
+    expect(reset.code, reset.output).toBe(0);
+    expect(
+      await f.admin`SELECT pg_get_userbyid(proowner) AS owner FROM pg_proc WHERE proname='database_recovery_probe'`
+    ).toEqual([{ owner: container.getUsername() }]);
+    expect(await markerExists(f)).toBe(false);
+
+    await diverge(f);
+    await requestReset(f);
+    await f.admin.unsafe("CREATE TABLE public.foreign_owned(id integer)");
+    const refusedRun = await runMigrator(f);
+    expect(refusedRun.code).not.toBe(0);
+    expect(refusedRun.output).toContain("migration_reset_foreign_owner");
+    expect(refusedRun.output).not.toContain(MIGRATION_RESET_MARKER);
+    expect(await markerExists(f)).toBe(true);
+  });
+
+  it("a requested reset abandons open test-fleet allocations and lists each one", async () => {
+    const f = await provisionedFixture();
+    await diverge(f);
+    await f.admin`INSERT INTO akash_tx_allocations(wallet_scope,cogni_key,node_id,composite_uid,composite_generation,workload,environment,state,external_name)
+      VALUES (${`akash-console:akash1${"a".repeat(38)}`},'nd:fixture:open:1',${randomUUID()},'uid-1',1,'fixture','candidate-a','allocated','dseq-777')`;
+    await requestReset(f);
+    const allowed = await runMigrator(f);
+    expect(allowed.code, allowed.output).toBe(0);
+    expect(parseMigrationReset(allowed.output)?.abandonedAllocations).toEqual([
+      {
+        walletScope: `akash-console:akash1${"a".repeat(38)}`,
+        cogniKey: "nd:fixture:open:1",
+        externalName: "dseq-777",
+      },
+    ]);
+    expect(await markerExists(f)).toBe(false);
   });
 });

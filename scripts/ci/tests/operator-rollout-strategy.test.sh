@@ -2,9 +2,13 @@
 # SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0
 # SPDX-FileCopyrightText: 2026 Cogni-DAO
 #
-# Contract tests for the operator rollout strategy (bug.5100):
-#   - base and every non-operator overlay retain zero-downtime RollingUpdate;
-#   - the one-time operator Recreate cutover requires the exact native-audit initializer.
+# Contract tests for the rollout strategy (bug.5100, bug.5018):
+#   - base node-app keeps zero-downtime RollingUpdate (maxUnavailable 0, maxSurge 1);
+#   - no overlay, operator included, may patch /spec/strategy. A Recreate kills the serving
+#     pod before its replacement is Ready, so every deploy becomes an outage.
+#   - one named exception: the preview operator keeps Recreate (PREVIEW_NO_SURGE) because the
+#     preview VM cannot hold a surge pod. Exit: resize the preview VM, then drop the exception.
+#   - the operator Doltgres init runs the shared guarded migrator, which tolerates the old pod.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,31 +35,27 @@ yq -e '
   || fail "base node-app must remain RollingUpdate with maxUnavailable=0 and maxSurge=1"
 pass "base policy is RollingUpdate 0/1"
 
-echo "[2/2] only the explicit operator native-audit cutover may use Recreate"
-audit_command="exec node --input-type=module -e 'import { migrateOperatorAfterNativeDrain } from \"/app/nodes/operator/app/migrate-doltgres.mjs\"; await migrateOperatorAfterNativeDrain(\"/app/nodes/operator/app/doltgres-migrations\")'"
+echo "[2/2] every overlay, operator included, inherits the base rollout strategy"
 for overlay in infra/k8s/overlays/{candidate-a,preview,production}/*/kustomization.yaml; do
   OPS="$(deployment_patch_ops "$overlay")"
-  case "$overlay" in
-    */operator/kustomization.yaml)
-      jq -e --arg audit "$audit_command" '
-        [.[] | select(.path | startswith("/spec/strategy"))] ==
-          [{"op":"replace","path":"/spec/strategy","value":{"type":"Recreate"}}]
-        and ([.[] | select(.op == "add" and .path == "/spec/template/spec/initContainers/-")
-          | .value | select(.name == "migrate-doltgres")
-          | select(.command == ["/bin/sh", "-c", $audit])
-          | select(any(.envFrom[]?; .configMapRef.name == "operator-node-app-config"))
-          | select(any(.env[]?; .name == "DATABASE_URL" and
-              .valueFrom.secretKeyRef.name == "operator-env-secrets" and
-              .valueFrom.secretKeyRef.key == "DOLTGRES_URL"))] | length == 1)
-      ' <<<"$OPS" >/dev/null || fail "$overlay must couple one-time Recreate to the exact native-audit initializer"
-      ;;
-    *)
-      jq -e 'all(.[]; (.path | startswith("/spec/strategy")) | not)' <<<"$OPS" >/dev/null \
-        || fail "$overlay must inherit the base zero-downtime rollout strategy"
-      ;;
-  esac
+  if [ "$overlay" = "infra/k8s/overlays/preview/operator/kustomization.yaml" ]; then
+    jq -e '[.[] | select(.path | startswith("/spec/strategy"))] ==
+      [{"op":"replace","path":"/spec/strategy","value":{"type":"Recreate"}}]' <<<"$OPS" >/dev/null \
+      || fail "$overlay: the only allowed strategy patch is the PREVIEW_NO_SURGE Recreate"
+    grep -q "PREVIEW_NO_SURGE" "$overlay" || fail "$overlay: the Recreate must carry its PREVIEW_NO_SURGE reason"
+    continue
+  fi
+  jq -e 'all(.[]; (.path | startswith("/spec/strategy")) | not)' <<<"$OPS" >/dev/null \
+    || fail "$overlay must inherit the base zero-downtime rollout strategy (no Recreate, no strategy patch)"
 done
-# Actual census and producer absence remain native CI proof, not a source-order assertion.
-grep -q '^export async function migrateOperatorAfterNativeDrain(' scripts/db/migrate-doltgres.mjs \
-  || fail "operator cutover initializer is absent from the source tree"
-pass "only operator's exact audited cutover uses Recreate; restore RollingUpdate after all operator lanes prove v2"
+shared_migrator="exec node /app/nodes/operator/app/migrate-doltgres.mjs /app/nodes/operator/app/doltgres-migrations"
+for env in candidate-a preview production; do
+  overlay="infra/k8s/overlays/${env}/operator/kustomization.yaml"
+  jq -e --arg cmd "$shared_migrator" '
+    [.[] | select(.op == "add" and .path == "/spec/template/spec/initContainers/-")
+      | .value | select(.name == "migrate-doltgres") | select(.command == ["/bin/sh", "-c", $cmd])]
+    | length == 1
+  ' <<<"$(deployment_patch_ops "$overlay")" >/dev/null \
+    || fail "$overlay migrate-doltgres must run the shared guarded migrator"
+done
+pass "only preview keeps its PREVIEW_NO_SURGE Recreate; operator Doltgres init is the shared migrator"

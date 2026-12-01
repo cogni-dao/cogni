@@ -310,6 +310,12 @@ export interface PayerSpec {
    * node's catalog `required_placement_countries[<env>]` (task.5405). Absent = the actuator's default screening.
    */
   readonly placement?: { readonly requiredCountryCodes: readonly string[] };
+  /**
+   * `"none"` (bug.5670): the release was lowered as a worker, so it binds no node database cell and the
+   * actuator's cell guard does not judge it as the binder. Set only by `toPayerSpec` from the release's
+   * frozen `runtimeProfile`; absent means "judge as the binder".
+   */
+  readonly databaseBinding?: "none";
   readonly services: readonly {
     readonly name: string;
     readonly image: string;

@@ -816,6 +816,8 @@ server.listen(LISTEN_PORT, "0.0.0.0", () => {
     {
       namespace,
       environment,
+      // The served image, so a rollout gate can read which build answers (bug.5670).
+      buildSha: runtimeEnv.APP_BUILD_SHA ?? "",
       walletScope: wallet.walletScope,
       consoleKeyFingerprint,
       port: LISTEN_PORT,

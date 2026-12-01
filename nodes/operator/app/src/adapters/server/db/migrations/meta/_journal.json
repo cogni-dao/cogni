@@ -509,22 +509,22 @@
     {
       "idx": 72,
       "version": "7",
-      "when": 1795795085906,
-      "tag": "0072_operator_internal_principals",
+      "when": 1796068906679,
+      "tag": "0072_candidate_reset_requests",
       "breakpoints": true
     },
     {
       "idx": 73,
       "version": "7",
-      "when": 1795802414211,
-      "tag": "0073_operator_node_role_resource",
+      "when": 1796159372972,
+      "tag": "0073_operator_internal_principals",
       "breakpoints": true
     },
     {
       "idx": 74,
       "version": "7",
-      "when": 1795846881373,
-      "tag": "0074_illegal_nitro",
+      "when": 1796159379212,
+      "tag": "0074_operator_role_grants",
       "breakpoints": true
     }
   ]

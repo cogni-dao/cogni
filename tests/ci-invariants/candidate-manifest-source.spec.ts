@@ -172,7 +172,7 @@ describe("candidate-a manifest source", () => {
                       {
                         name: "migrate-doltgres",
                         image,
-                        command: ["migrateOperatorAfterNativeDrain"],
+                        command: ["new-dolt-command"],
                         args: ["new-dolt-arg"],
                       },
                     ]
@@ -229,7 +229,7 @@ describe("candidate-a manifest source", () => {
       promote(oldDigest);
       // Historical preparation reproduces the mismatched old image/new export.
       expect(render().spec.template.spec.initContainers[1].command).toEqual([
-        "migrateOperatorAfterNativeDrain",
+        "new-dolt-command",
       ]);
       contract("restore");
       const prepared = render();
@@ -253,7 +253,7 @@ describe("candidate-a manifest source", () => {
       promote(newDigest);
       const final = render();
       expect(final.spec.template.spec.initContainers[1].command).toEqual([
-        "migrateOperatorAfterNativeDrain",
+        "new-dolt-command",
       ]);
       expect(
         final.spec.template.spec.initContainers.every(
