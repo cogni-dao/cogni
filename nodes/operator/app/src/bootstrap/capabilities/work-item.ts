@@ -30,33 +30,42 @@
  *   - ONE_ITEM_ENVELOPE (task.0118): `read` (the `core__work_item_read` path) is the single-item envelope: it also adds each move's metric, KPI
  *     and goal (`moveReadings.context`) and, on request, the first page of citation links (`links`), both through the package's
  *     `composeItemEnvelope`, the same call the HTTP facade makes. `query` and `queryPage` never do.
+ *   - ARTIFACTS_ARE_THE_ROUTES (story.5108): `recordArtifact` is the `POST /api/v1/work/items/{id}/artifacts` handler (`recordWorkItemArtifact`),
+ *     stamped with `artifacts.principalId`; `deps` is read at call time because the artifact store is built after this capability.
+ *     No store wired is a 503 and nothing written. The call's one terminal record goes to `artifacts.log`, the same one the route logs.
  * Evaluation: returns package rankScore and forwards whole-score CAS patches without changing priority.
  * Side-effects: none (factory only)
  * Links: https://node-template.cognidao.org/knowledge/work-item-status-machine
  * @internal
  */
 
+import type { WorkItemTransitionResult } from "@cogni/ai-tools";
 import {
-  type WorkItemCapability,
+  type WorkItemCapability as SharedWorkItemCapability,
   type WorkItemInfo,
   WorkItemPatchConflictError,
   type WorkItemQueryParams,
-  type WorkItemTransitionResult,
 } from "@cogni/shared-ai-tools";
 import type {
   ActorKind,
   EnvelopeDegradedEvent,
+  ItemEnvelopeParts,
   ItemLinksPort,
   MoveReadingPort,
   WorkItem,
+  WorkItemArtifactDeps,
   WorkItemCommandPort,
+  WorkItemHistoryStore,
   WorkItemQueryPort,
   WorkItemStatus,
   WorkItemType,
 } from "@cogni/work-items";
 import {
+  type ArtifactLog,
+  artifactsNotConfigured,
   composeItemEnvelope,
   judgeMoveSummaries,
+  recordWorkItemArtifact,
   toWorkItemDto,
   toWorkItemId,
   toWorkItemsPatchInput,
@@ -65,6 +74,20 @@ import {
   WorkItemRevisionConflictError,
   type WorkItemsDoltgresPort,
 } from "@cogni/work-items/adapters/doltgres";
+
+import { createItemRefPorts } from "./work-item-refs";
+
+/**
+ * The shared tools' capability plus the operator's own status transition, which the operator's operating-review
+ * and git-reviewer graphs still call through `core__work_item_transition` (the shared release dropped it).
+ */
+export type WorkItemCapability = SharedWorkItemCapability & {
+  transitionStatus(input: {
+    id: string;
+    toStatus: string;
+    reason?: string;
+  }): Promise<WorkItemTransitionResult>;
+};
 
 /**
  * Dependencies for creating the work item capability.
@@ -85,6 +108,10 @@ export interface WorkItemCapabilityDeps {
   readonly links?: ItemLinksPort | undefined;
   /** One event per degraded envelope part (chain or links). */
   readonly log?: ((event: EnvelopeDegradedEvent) => void) | undefined;
+  /** The item's history pages for `read` with `includeHistory` (story.0058); read at call time, like `artifacts`. */
+  readonly history?: () =>
+    | Pick<WorkItemHistoryStore, "historyPage">
+    | undefined;
   /**
    * Doltgres write path for `patch` (the store behind `PATCH /api/v1/work/items/{id}`).
    * When set, `patch` writes there as `principalId` instead of the markdown ports.
@@ -92,6 +119,17 @@ export interface WorkItemCapabilityDeps {
   readonly backlogWriter?: {
     readonly store: Pick<WorkItemsDoltgresPort, "patch">;
     readonly principalId: string;
+  };
+  /**
+   * ARTIFACTS_ARE_THE_ROUTES: records one triage, review or validation artifact (`core__work_item_artifact_record`).
+   * Absent means this node serves no artifacts and the capability omits `recordArtifact`.
+   */
+  readonly artifacts?: {
+    readonly deps: () => WorkItemArtifactDeps | undefined;
+    /** The audit author stamped on the artifact: the principal the backlog writer attributes patches to. */
+    readonly principalId: string;
+    /** The one terminal record of the call (codes and counts only). */
+    readonly log?: (log: ArtifactLog) => void;
   };
 }
 
@@ -162,16 +200,40 @@ export function createWorkItemCapability(
      * THE single-item envelope (task.0118), the shape `GET /api/v1/work/items/{id}` serves: the item with each
      * move's readings, verdict and metric, KPI and goal, and with `includeLinks` the first page of citation links.
      */
-    async read(id, options): Promise<WorkItemInfo | null> {
+    async read(
+      id,
+      options
+    ): Promise<(WorkItemInfo & ItemEnvelopeParts) | null> {
       const result = await listPage({ ids: [id], limit: 1 });
       const item = result.items
         .map(toWorkItemInfo)
         .find((entry) => entry.id === id);
       if (!item) return null;
+      // ONE_COMPOSITION: the same `composeItemEnvelope` and ports the HTTP facade wires (latest artifact of each
+      // kind, refs first), so the triage program reads an item's artifact ladder as the route serves it.
+      const store = deps.artifacts?.deps()?.artifacts;
       return composeItemEnvelope(
         item,
-        { readings: deps.moveReadings, links: deps.links, log: deps.log },
-        { includeLinks: options?.includeLinks === true }
+        {
+          readings: deps.moveReadings,
+          links: deps.links,
+          artifacts: store
+            ? { latest: (itemId) => store.latest(itemId) }
+            : undefined,
+          ...createItemRefPorts({
+            artifacts: store,
+            history: deps.history?.(),
+          }),
+          log: deps.log,
+        },
+        {
+          includeLinks: options?.includeLinks === true,
+          includeArtifacts: options?.includeArtifacts === true,
+          includeHistory: options?.includeHistory === true,
+          ...(options?.artifactId !== undefined
+            ? { artifactId: options.artifactId }
+            : {}),
+        }
       );
     },
 
@@ -210,6 +272,23 @@ export function createWorkItemCapability(
         revision: updated.revision as number,
       };
     },
+
+    ...(deps.artifacts && {
+      async recordArtifact(input: { id: string; body: unknown }) {
+        const artifacts = deps.artifacts as NonNullable<typeof deps.artifacts>;
+        const stores = artifacts.deps();
+        const result = stores
+          ? await recordWorkItemArtifact(
+              stores,
+              input.id,
+              artifacts.principalId,
+              input.body
+            )
+          : artifactsNotConfigured(input.id, "write");
+        artifacts.log?.(result.log);
+        return { status: result.status, body: result.body };
+      },
+    }),
 
     async patch(input): Promise<WorkItemInfo> {
       const writer = deps.backlogWriter;

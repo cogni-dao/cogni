@@ -18,8 +18,6 @@ import {
   EDO_DECIDE_NAME,
   EDO_HYPOTHESIZE_NAME,
   EDO_RECORD_OUTCOME_NAME,
-  GET_CURRENT_TIME_NAME,
-  GOAL_LIST_NAME,
   KNOWLEDGE_INDEX_NAME,
   KNOWLEDGE_READ_NAME,
   KNOWLEDGE_SEARCH_NAME,
@@ -27,7 +25,6 @@ import {
   REPO_OPEN_NAME,
   REPO_SEARCH_NAME,
   WEB_SEARCH_NAME,
-  WORK_ITEM_QUERY_NAME,
 } from "@cogni/ai-tools";
 import { describe, expect, it } from "vitest";
 import {
@@ -61,30 +58,8 @@ describe("operator catalog entries", () => {
     expect(entry.graphFactory).toBe(createOperatorGraph);
   });
 
-  it("work-prioritizer (mission loop) is operator-only with the exact read allowlist plus the one decision write (core__edo_decide)", () => {
-    const entry = OPERATOR_LANGGRAPH_CATALOG["work-prioritizer"];
-    expect(entry).toBeDefined();
-    expect(entry.graphFactory).toBe(createOperatorGraph);
-    expect(OPERATOR_LANGGRAPH_CATALOG.cogni.graphFactory).toBe(
-      entry.graphFactory
-    );
-    expect(OPERATOR_LANGGRAPH_CATALOG.cogni.program).toBe("cogni");
-    expect(entry.program).toBe("work-review");
-    expect([...entry.toolIds].sort()).toEqual(
-      [
-        GOAL_LIST_NAME,
-        WORK_ITEM_QUERY_NAME,
-        "core__work_item_read",
-        KNOWLEDGE_READ_NAME,
-        "core__node_code_read",
-        "core__node_code_list",
-        "core__knowledge_contribution_read",
-        KNOWLEDGE_SEARCH_NAME,
-        GET_CURRENT_TIME_NAME,
-        EDO_DECIDE_NAME,
-      ].sort()
-    );
-    expect(entry.report).toEqual({ event: "ai.work_prioritizer.cycle" });
+  it("work-prioritizer is not a local graph: the operator binds the shared triage program, so only its graph id lives here", () => {
+    expect(OPERATOR_LANGGRAPH_CATALOG).not.toHaveProperty("work-prioritizer");
     expect(OPERATOR_LANGGRAPH_GRAPH_IDS["work-prioritizer"]).toBe(
       "langgraph:work-prioritizer"
     );

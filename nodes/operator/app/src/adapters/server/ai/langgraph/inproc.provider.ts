@@ -47,7 +47,11 @@ import {
   type InProcGraphRequest,
   type ToolExecFn,
 } from "@cogni/langgraph-graphs";
-import { LANGGRAPH_CATALOG } from "@cogni/operator-graphs";
+import {
+  createSharedInProcGraphRunner,
+  isSharedGraphFactory,
+  LANGGRAPH_CATALOG,
+} from "@cogni/operator-graphs";
 import { trace } from "@opentelemetry/api";
 import type { Logger } from "pino";
 import {
@@ -548,7 +552,12 @@ export class LangGraphInProcProvider implements GraphExecutorPort {
           );
         }
       }
-      const runner = createInProcGraphRunner({
+      // SHARED_PROGRAM_SHARES_ITS_RUNNER (story.5108): a graph of the shared release (the triage program) needs the
+      // release's own runner for its run hooks, model tiers and guide reads. Both runners take the same options.
+      const createRunner = isSharedGraphFactory(entry.graphFactory)
+        ? (createSharedInProcGraphRunner as unknown as typeof createInProcGraphRunner)
+        : createInProcGraphRunner;
+      const runner = createRunner({
         createGraph: entry.graphFactory,
         ...(subjectGrounding
           ? {

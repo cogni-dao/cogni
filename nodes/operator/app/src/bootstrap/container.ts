@@ -1251,10 +1251,38 @@ function createContainer(): Container {
     links: createCitationLinksPort(() => knowledgeStorePort),
     log: (event) => log.warn(event, "work.items.envelope_degraded"),
     backlogReader: doltgresWorkItems,
+    // story.0058: the item's history pages for core__work_item_read with includeHistory, read at call time.
+    history: () => doltgresWorkItems,
     backlogWriter: {
       store: doltgresWorkItems,
       principalId: `actor:${COGNI_SYSTEM_PRINCIPAL_USER_ID}`,
     },
+    // story.5108: the triage program records its artifact through the handler the route calls, as the same principal,
+    // and logs the route's terminal event (codes and counts only).
+    artifacts: {
+      deps: () => workItemArtifacts,
+      principalId: `actor:${COGNI_SYSTEM_PRINCIPAL_USER_ID}`,
+      log: ({ event, errorName, ...fields }) => {
+        const name = {
+          "work.items.artifact_recorded":
+            EVENT_NAMES.WORK_ITEMS_ARTIFACT_RECORDED,
+          "work.items.artifact_refused":
+            EVENT_NAMES.WORK_ITEMS_ARTIFACT_REFUSED,
+          "work.items.artifacts_read": EVENT_NAMES.WORK_ITEMS_ARTIFACTS_READ,
+        }[event];
+        log[event === "work.items.artifact_refused" ? "warn" : "info"](
+          { event: name, ...fields, ...(errorName ? { errorName } : {}) },
+          name
+        );
+      },
+    },
+  });
+
+  const goalProgress = createGoalProgressReader({
+    metrics: () => goalMetrics,
+    knowledge: () => knowledgeStorePort,
+    // Same fallback as createGoalMetrics, so payload environment == observation scope.
+    environment: env.DEPLOY_ENVIRONMENT ?? "unknown",
   });
 
   // ToolSource with real implementations (per CAPABILITY_INJECTION)
@@ -1288,12 +1316,10 @@ function createContainer(): Container {
     scheduleCapability,
     vcsCapability,
     workItemCapability,
-  });
-  const goalProgress = createGoalProgressReader({
-    metrics: () => goalMetrics,
-    knowledge: () => knowledgeStorePort,
-    // Same fallback as createGoalMetrics, so payload environment == observation scope.
-    environment: env.DEPLOY_ENVIRONMENT ?? "unknown",
+    // story.5108: the measured goal reads of the triage program (core__goal_progress, core__metric_*) share the
+    // route's one goal-progress reader.
+    goalMetrics: () => goalMetrics,
+    goalProgress,
   });
   const operatorToolBundle = [...OPERATOR_CORE_TOOL_BUNDLE, ...VCS_TOOL_BUNDLE];
   const toolSource = createBoundToolSource(operatorToolBundle, toolBindings);

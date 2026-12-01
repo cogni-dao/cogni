@@ -64,7 +64,6 @@ import {
   RESEARCH_GRAPH_NAME,
 } from "./graphs/research/graph";
 import { RESEARCH_TOOL_IDS } from "./graphs/research/tools";
-import { WORK_PRIORITIZER_GRAPH_NAME } from "./graphs/work-prioritizer/graph";
 import type { CreateGraphFn } from "./inproc/types";
 
 /**
@@ -257,8 +256,7 @@ export const OPERATOR_LANGGRAPH_CATALOG = {
   },
 
   /**
-   * Cogni mission agent (story.5116). The existing scheduled graph ID is a compatibility
-   * assignment of the same factory used by chat. It gathers across the read planes, then files
+   * Cogni mission agent (story.5116). It gathers across the read planes, then files
    * exactly one core__edo_decide decision — the run's only write (requires node.collaborate).
    */
   cogni: {
@@ -268,16 +266,6 @@ export const OPERATOR_LANGGRAPH_CATALOG = {
     graphFactory: createOperatorGraph,
     systemPrompt: COGNI_PROMPT,
     program: "cogni",
-  },
-  [WORK_PRIORITIZER_GRAPH_NAME]: {
-    displayName: "Cogni Work Review",
-    description:
-      "Source-grounded work review from the same Cogni factory; files one EDO decision",
-    toolIds: COGNI_TOOL_IDS,
-    graphFactory: createOperatorGraph,
-    systemPrompt: COGNI_PROMPT,
-    program: "work-review",
-    report: { event: "ai.work_prioritizer.cycle" },
   },
 } as const;
 
@@ -320,7 +308,8 @@ export const OPERATOR_LANGGRAPH_GRAPH_IDS = {
   "operating-review": `${LANGGRAPH_PROVIDER_ID}:${OPERATING_REVIEW_GRAPH_NAME}`,
   "pr-review": `${LANGGRAPH_PROVIDER_ID}:${PR_REVIEW_GRAPH_NAME}`,
   "git-reviewer": `${LANGGRAPH_PROVIDER_ID}:${GIT_REVIEWER_GRAPH_NAME}`,
-  "work-prioritizer": `${LANGGRAPH_PROVIDER_ID}:${WORK_PRIORITIZER_GRAPH_NAME}`,
+  // The graph itself is the shared triage program; @cogni/operator-graphs binds it into the catalog.
+  "work-prioritizer": `${LANGGRAPH_PROVIDER_ID}:work-prioritizer`,
 } as const;
 
 /**

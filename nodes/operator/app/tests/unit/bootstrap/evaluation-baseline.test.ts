@@ -20,6 +20,14 @@ import { describe, expect, it, vi } from "vitest";
 import { OPERATOR_CORE_TOOL_BUNDLE } from "@/bootstrap/ai/evaluation-baseline";
 
 const queryId = "core__work_item_query";
+const TRIAGE_TOOL_IDS = [
+  "core__work_item_update",
+  "core__work_item_artifact_record",
+  "core__goal_progress",
+  "core__metric_list",
+  "core__metric_read",
+  "core__metric_history",
+];
 const query = OPERATOR_CORE_TOOL_BUNDLE.find(
   (tool) => tool.contract.name === queryId
 );
@@ -27,7 +35,9 @@ if (!query) throw new Error("Missing shared query binding");
 
 describe("operator shared evaluation binding", () => {
   it("preserves every existing operator tool authorization requirement", () => {
-    expect(OPERATOR_CORE_TOOL_BUNDLE).toHaveLength(CORE_TOOL_BUNDLE.length);
+    expect(OPERATOR_CORE_TOOL_BUNDLE).toHaveLength(
+      CORE_TOOL_BUNDLE.length + TRIAGE_TOOL_IDS.length
+    );
     for (const original of CORE_TOOL_BUNDLE) {
       const bound = OPERATOR_CORE_TOOL_BUNDLE.find(
         (tool) => tool.contract.name === original.contract.name
@@ -54,24 +64,32 @@ describe("operator shared evaluation binding", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it("accepts the released six-axis patch contract without adding a priority", () => {
-    const transition = OPERATOR_CORE_TOOL_BUNDLE.find(
-      (tool) => tool.contract.name === "core__work_item_transition"
+  it("adds the shared triage tools under the existing collaborate gate, never a new grant", () => {
+    for (const id of TRIAGE_TOOL_IDS) {
+      const bound = OPERATOR_CORE_TOOL_BUNDLE.find(
+        (tool) => tool.contract.name === id
+      );
+      expect(bound?.contract.requires, id).toBe("node.collaborate");
+    }
+  });
+
+  it("accepts the released six-axis score write without adding a priority", () => {
+    const update = OPERATOR_CORE_TOOL_BUNDLE.find(
+      (tool) => tool.contract.name === "core__work_item_update"
     );
-    if (!transition) throw new Error("Missing shared score patch binding");
+    if (!update) throw new Error("Missing shared work item update binding");
     const scores = Object.fromEntries(
       ["goal", "time", "unblocks", "ease", "confidence", "agent"].map(
         (axis) => [axis, { v: 2 }]
       )
     );
-    const parsed = transition.contract.inputSchema.parse({
-      action: "patch",
+    const parsed = update.contract.inputSchema.parse({
       id: "task.5111",
       expectedRevision: 4,
       reason: "score the six axes",
-      scores,
+      set: { scores },
     });
-    expect(parsed).toMatchObject({ expectedRevision: 4, scores });
-    expect(parsed).not.toHaveProperty("priority");
+    expect(parsed).toMatchObject({ expectedRevision: 4, set: { scores } });
+    expect(parsed).not.toHaveProperty("set.priority");
   });
 });

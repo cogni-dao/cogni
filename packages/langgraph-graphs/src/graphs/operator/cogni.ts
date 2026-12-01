@@ -244,12 +244,7 @@ export function createCogniProgram(opts: CreateReactAgentGraphOptions) {
   const gatherTools = selected.filter((tool) => tool.name !== EDO_DECIDE_NAME);
   if (!decideTool) throw new Error("cogni_decision_tool_unavailable");
 
-  const requiredGuides = [
-    ...COMMON_GUIDES,
-    ...(opts.program === "work-review"
-      ? ["knowledge-contribution-flow"]
-      : KNOWLEDGE_GUIDES),
-  ];
+  const requiredGuides = [...COMMON_GUIDES, ...KNOWLEDGE_GUIDES];
 
   // Host-owned preamble: fail-closed identity + this node's mission + the governing index +
   // a systematic-coverage instruction. Built per invoke (FAIL_CLOSED_IDENTITY), never stored, so

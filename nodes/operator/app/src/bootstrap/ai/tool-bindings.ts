@@ -8,6 +8,7 @@
  * Invariants:
  *   - CAPABILITY_INJECTION: Implementations receive capabilities at construction
  *   - SHARED_EVALUATION: baseline implementations come from the exact tools release; operator gates stay node-owned.
+ *   - NO_NEW_GRANT (story.5108): the triage tools bind to the operator's existing `node.collaborate` gate (see evaluation-baseline.ts).
  *   - NO_STUB_AT_RUNTIME: All tools have real implementations with I/O
  *   - IO_VIA_ADAPTERS: Capabilities wrap adapter ports from container
  * Side-effects: none
@@ -49,6 +50,7 @@ import {
   createVcsMergePrImplementation,
   createWebSearchImplementation,
   createWorkItemReadImplementation,
+  createWorkItemTransitionImplementation,
   EDO_DECIDE_NAME,
   EDO_HYPOTHESIZE_NAME,
   EDO_RECORD_OUTCOME_NAME,
@@ -82,11 +84,17 @@ import {
   createEdoDecideImplementation,
   createGoalListImplementation,
   createKnowledgeSearchImplementation,
+  createMetricTools,
+  createWorkItemArtifactRecordImplementation,
   createWorkItemQueryImplementation,
-  createWorkItemTransitionImplementation,
+  createWorkItemUpdateImplementation,
   getCurrentTimeImplementation,
-  type WorkItemCapability,
+  WORK_ITEM_ARTIFACT_RECORD_NAME,
+  WORK_ITEM_UPDATE_NAME,
 } from "@cogni/shared-ai-tools";
+import type { GoalsProgress, MetricService } from "@cogni-dao/metrics";
+
+import type { WorkItemCapability } from "@/bootstrap/capabilities/work-item";
 
 /**
  * Dependencies required to create tool bindings.
@@ -114,6 +122,10 @@ export interface ToolBindingDeps {
   readonly scheduleCapability: ScheduleCapability;
   readonly vcsCapability: VcsCapability;
   readonly workItemCapability: WorkItemCapability;
+  /** The goal-metric service, read at call time (undefined when DOLTGRES_URL is unset): `core__metric_*` answer unavailable then. */
+  readonly goalMetrics: () => MetricService | undefined;
+  /** The node's one goal-progress reader, the same one `GET /api/v1/metrics/goals` serves. */
+  readonly goalProgress: () => Promise<GoalsProgress>;
 }
 
 /**
@@ -264,5 +276,19 @@ export function createToolBindings(deps: ToolBindingDeps): ToolBindings {
     [WORK_ITEM_TRANSITION_NAME]: createWorkItemTransitionImplementation({
       workItemCapability: deps.workItemCapability,
     }) as AnyToolImplementation,
+
+    // Shared triage program (story.5108): the twin of PATCH /api/v1/work/items/{id} and of POST .../artifacts.
+    [WORK_ITEM_UPDATE_NAME]: createWorkItemUpdateImplementation({
+      workItemCapability: deps.workItemCapability,
+    }) as AnyToolImplementation,
+    [WORK_ITEM_ARTIFACT_RECORD_NAME]:
+      createWorkItemArtifactRecordImplementation({
+        workItemCapability: deps.workItemCapability,
+      }) as AnyToolImplementation,
+
+    // Measured goal reads: core__goal_progress, core__metric_list, core__metric_read, core__metric_history (and the
+    // refresh tool, which no operator graph offers and the operator tool bundle does not list).
+    ...createMetricTools(deps.goalMetrics, { goalProgress: deps.goalProgress })
+      .bindings,
   };
 }
