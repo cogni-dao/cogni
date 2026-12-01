@@ -21,7 +21,7 @@ import type {
   AttributionStatement,
   EpochUserProjection,
   IngestionReceipt,
-} from "@cogni/attribution-ledger";
+} from "@cogni/operator-attribution-ledger";
 
 export function toEpochDto(e: AttributionEpoch) {
   return {

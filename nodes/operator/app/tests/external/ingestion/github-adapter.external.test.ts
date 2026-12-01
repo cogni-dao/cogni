@@ -11,9 +11,9 @@
  * @internal
  */
 
-import type { InsertReceiptParams } from "@cogni/attribution-ledger";
 import { DrizzleAttributionAdapter } from "@cogni/db-client";
 import type { ActivityEvent } from "@cogni/ingestion-core";
+import type { InsertReceiptParams } from "@cogni/operator-attribution-ledger";
 import {
   OTHER_SCOPE_ID,
   TEST_NODE_ID,

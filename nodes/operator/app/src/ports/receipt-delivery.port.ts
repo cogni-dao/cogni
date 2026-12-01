@@ -15,7 +15,7 @@
  * @public
  */
 
-import type { InsertReceiptParams } from "@cogni/attribution-ledger";
+import type { InsertReceiptParams } from "@cogni/operator-attribution-ledger";
 
 export interface ReceiptDeliveryTarget {
   readonly nodeId: string;

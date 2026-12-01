@@ -15,7 +15,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
 import type { ToolSourcePort } from "@cogni/ai-core";
-import type { AttributionStore } from "@cogni/attribution-ledger";
 import {
   createDefaultRegistries,
   type FinalizeEpochInput,
@@ -64,6 +63,7 @@ import type {
   WebSearchCapability,
 } from "@cogni/operator-ai-tools";
 import { VCS_TOOL_BUNDLE } from "@cogni/operator-ai-tools";
+import type { AttributionStore } from "@cogni/operator-attribution-ledger";
 import {
   type ContributionService,
   createContributionService,

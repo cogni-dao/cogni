@@ -21,7 +21,7 @@
  * @public
  */
 
-import type { AttributionStore } from "@cogni/attribution-ledger";
+import type { AttributionStore } from "@cogni/operator-attribution-ledger";
 import {
   buildEpochActivityView as buildSharedEpochActivityView,
   listEpochsView,

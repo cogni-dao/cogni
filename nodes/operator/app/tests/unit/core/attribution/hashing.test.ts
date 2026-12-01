@@ -11,7 +11,7 @@
  * @public
  */
 
-import { computeAllocationSetHash } from "@cogni/attribution-ledger";
+import { computeAllocationSetHash } from "@cogni/operator-attribution-ledger";
 import { describe, expect, it } from "vitest";
 
 describe("core/ledger/hashing", () => {

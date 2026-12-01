@@ -195,7 +195,7 @@
     "@cogni/ai-core": "workspace:*",
     "@cogni/ai-tools": "workspace:*",
     "@cogni/aragon-osx": "workspace:*",
-    "@cogni/attribution-ledger": "workspace:*",
+    "@cogni/operator-attribution-ledger": "workspace:@cogni/attribution-ledger@*",
     "@cogni/attribution-pipeline-plugins": "workspace:*",
     "@cogni/authorization-core": "workspace:*",
     "@cogni/cogni-contracts": "workspace:*",

@@ -10,8 +10,12 @@
       "@cogni/operator-ai-tools/*": ["packages/ai-tools/src/*"],
       "@cogni/aragon-osx": ["packages/aragon-osx/src/index.ts"],
       "@cogni/aragon-osx/*": ["packages/aragon-osx/src/*"],
-      "@cogni/attribution-ledger": ["packages/attribution-ledger/src/index.ts"],
-      "@cogni/attribution-ledger/*": ["packages/attribution-ledger/src/*"],
+      "@cogni/operator-attribution-ledger": [
+        "packages/attribution-ledger/src/index.ts"
+      ],
+      "@cogni/operator-attribution-ledger/*": [
+        "packages/attribution-ledger/src/*"
+      ],
       "@cogni/attribution-pipeline-contracts": [
         "packages/attribution-pipeline-contracts/src/index.ts"
       ],

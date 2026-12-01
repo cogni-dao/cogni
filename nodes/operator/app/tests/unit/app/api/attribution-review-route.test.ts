@@ -19,7 +19,7 @@ const store = vi.hoisted(() => ({
 const checkApprover = vi.hoisted(() => vi.fn(() => null));
 const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn() }));
 
-vi.mock("@cogni/attribution-ledger", () => ({
+vi.mock("@cogni/operator-attribution-ledger", () => ({
   computeApproverSetHash: vi.fn(async () => "approver-hash"),
   computeWeightConfigHash: vi.fn(async () => "weight-hash"),
   deriveAllocationAlgoRef: vi.fn(() => "weight-sum-v0"),

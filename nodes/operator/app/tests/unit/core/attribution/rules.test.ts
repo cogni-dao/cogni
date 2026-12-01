@@ -11,8 +11,8 @@
  * @public
  */
 
-import type { FinalizedAllocation } from "@cogni/attribution-ledger";
-import { computeStatementItems } from "@cogni/attribution-ledger";
+import type { FinalizedAllocation } from "@cogni/operator-attribution-ledger";
+import { computeStatementItems } from "@cogni/operator-attribution-ledger";
 import { describe, expect, it } from "vitest";
 
 describe("core/ledger/rules", () => {

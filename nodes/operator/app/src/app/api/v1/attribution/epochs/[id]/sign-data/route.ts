@@ -11,6 +11,8 @@
  * @public
  */
 
+import { signDataV2Operation } from "@cogni/node-contracts";
+import { CHAIN_ID } from "@cogni/node-shared";
 import {
   applyReceiptWeightOverrides,
   buildEIP712TypedData,
@@ -20,9 +22,7 @@ import {
   explodeToClaimants,
   parseEIP712DeploymentEnvironment,
   toReviewSubjectOverrides,
-} from "@cogni/attribution-ledger";
-import { signDataV2Operation } from "@cogni/node-contracts";
-import { CHAIN_ID } from "@cogni/node-shared";
+} from "@cogni/operator-attribution-ledger";
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/app/_lib/auth/session";
 import { checkApprover } from "@/app/api/v1/attribution/_lib/approver-guard";

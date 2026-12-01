@@ -108,7 +108,16 @@ export function createGraphExecutor(
 ): GraphExecutorPort {
   const deps = resolveAiAdapterDeps(userId);
 
-  const inproc = createInProcProvider(deps, completionStreamFn);
+  let inproc: LangGraphInProcProvider;
+  try {
+    inproc = createInProcProvider(deps, completionStreamFn);
+  } catch (error) {
+    makeLogger({ component: "GraphExecutorFactory" }).error(
+      { event: "agent_run.route_refused", error },
+      "agent_run.route_refused"
+    );
+    throw error;
+  }
   const env = serverEnv();
   const dev = env.LANGGRAPH_DEV_URL
     ? createDevProvider(env.LANGGRAPH_DEV_URL)

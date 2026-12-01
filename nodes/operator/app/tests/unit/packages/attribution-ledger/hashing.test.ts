@@ -15,7 +15,7 @@ import {
   computeAllocationSetHash,
   computeFinalClaimantAllocationSetHash,
   computeWeightConfigHash,
-} from "@cogni/attribution-ledger";
+} from "@cogni/operator-attribution-ledger";
 import { describe, expect, it } from "vitest";
 
 describe("computeAllocationSetHash", () => {

@@ -38,7 +38,7 @@
     "@cogni/node-app": "workspace:*",
     "@cogni/node-ui-kit": "workspace:*",
     "@cogni/aragon-osx": "workspace:*",
-    "@cogni/attribution-ledger": "workspace:*",
+    "@cogni/operator-attribution-ledger": "workspace:@cogni/attribution-ledger@*",
     "@cogni/authorization-core": "workspace:*",
     "@cogni/cogni-contracts": "workspace:*",
     "@cogni/db-client": "workspace:*",

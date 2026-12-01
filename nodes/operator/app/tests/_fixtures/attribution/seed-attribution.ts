@@ -12,7 +12,8 @@
  */
 
 import { randomUUID } from "node:crypto";
-
+import type { Database } from "@cogni/db-client";
+import { userBindings, users } from "@cogni/db-schema";
 import type {
   AttributionEpoch,
   AttributionPoolComponent,
@@ -25,9 +26,7 @@ import type {
   InsertUserProjectionParams,
   UpsertEvaluationParams,
   UpsertSelectionParams,
-} from "@cogni/attribution-ledger";
-import type { Database } from "@cogni/db-client";
-import { userBindings, users } from "@cogni/db-schema";
+} from "@cogni/operator-attribution-ledger";
 
 /** Stable test node ID for ledger integration tests */
 export const TEST_NODE_ID = "00000000-0000-4000-8000-000000000001";

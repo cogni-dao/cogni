@@ -141,26 +141,18 @@
         "agent_credentials_user_id_users_id_fk": {
           "name": "agent_credentials_user_id_users_id_fk",
           "tableFrom": "agent_credentials",
-          "columnsFrom": [
-            "user_id"
-          ],
+          "columnsFrom": ["user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         },
         "agent_credentials_predecessor_id_fk": {
           "name": "agent_credentials_predecessor_id_fk",
           "tableFrom": "agent_credentials",
-          "columnsFrom": [
-            "predecessor_id"
-          ],
+          "columnsFrom": ["predecessor_id"],
           "tableTo": "agent_credentials",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -287,13 +279,9 @@
         "agent_principals_user_id_users_id_fk": {
           "name": "agent_principals_user_id_users_id_fk",
           "tableFrom": "agent_principals",
-          "columnsFrom": [
-            "user_id"
-          ],
+          "columnsFrom": ["user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -305,9 +293,7 @@
           "name": "agent_principals_read",
           "as": "PERMISSIVE",
           "for": "SELECT",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "true"
         }
       },
@@ -425,39 +411,27 @@
         "agent_roles_principal_user_id_users_id_fk": {
           "name": "agent_roles_principal_user_id_users_id_fk",
           "tableFrom": "agent_roles",
-          "columnsFrom": [
-            "principal_user_id"
-          ],
+          "columnsFrom": ["principal_user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         },
         "agent_roles_approved_by_users_id_fk": {
           "name": "agent_roles_approved_by_users_id_fk",
           "tableFrom": "agent_roles",
-          "columnsFrom": [
-            "approved_by"
-          ],
+          "columnsFrom": ["approved_by"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         },
         "agent_roles_requested_by_users_id_fk": {
           "name": "agent_roles_requested_by_users_id_fk",
           "tableFrom": "agent_roles",
-          "columnsFrom": [
-            "requested_by"
-          ],
+          "columnsFrom": ["requested_by"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -577,9 +551,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "\"owner_user_id\" = current_setting('app.current_user_id', true)",
           "withCheck": "\"owner_user_id\" = current_setting('app.current_user_id', true)"
         }
@@ -823,9 +795,7 @@
       "uniqueConstraints": {
         "ai_invocation_summaries_invocation_id_unique": {
           "name": "ai_invocation_summaries_invocation_id_unique",
-          "columns": [
-            "invocation_id"
-          ],
+          "columns": ["invocation_id"],
           "nullsNotDistinct": false
         }
       },
@@ -975,26 +945,18 @@
         "epoch_distribution_leaves_manifest_id_epoch_distribution_manifests_id_fk": {
           "name": "epoch_distribution_leaves_manifest_id_epoch_distribution_manifests_id_fk",
           "tableFrom": "epoch_distribution_leaves",
-          "columnsFrom": [
-            "manifest_id"
-          ],
+          "columnsFrom": ["manifest_id"],
           "tableTo": "epoch_distribution_manifests",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         },
         "epoch_distribution_leaves_epoch_id_epochs_id_fk": {
           "name": "epoch_distribution_leaves_epoch_id_epochs_id_fk",
           "tableFrom": "epoch_distribution_leaves",
-          "columnsFrom": [
-            "epoch_id"
-          ],
+          "columnsFrom": ["epoch_id"],
           "tableTo": "epochs",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -1145,13 +1107,9 @@
         "epoch_distribution_manifests_epoch_id_epochs_id_fk": {
           "name": "epoch_distribution_manifests_epoch_id_epochs_id_fk",
           "tableFrom": "epoch_distribution_manifests",
-          "columnsFrom": [
-            "epoch_id"
-          ],
+          "columnsFrom": ["epoch_id"],
           "tableTo": "epochs",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -1284,13 +1242,9 @@
         "epoch_evaluations_epoch_id_epochs_id_fk": {
           "name": "epoch_evaluations_epoch_id_epochs_id_fk",
           "tableFrom": "epoch_evaluations",
-          "columnsFrom": [
-            "epoch_id"
-          ],
+          "columnsFrom": ["epoch_id"],
           "tableTo": "epochs",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -1414,13 +1368,9 @@
         "epoch_final_claimant_allocations_epoch_id_epochs_id_fk": {
           "name": "epoch_final_claimant_allocations_epoch_id_epochs_id_fk",
           "tableFrom": "epoch_final_claimant_allocations",
-          "columnsFrom": [
-            "epoch_id"
-          ],
+          "columnsFrom": ["epoch_id"],
           "tableTo": "epochs",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -1519,13 +1469,9 @@
         "epoch_pool_components_epoch_id_epochs_id_fk": {
           "name": "epoch_pool_components_epoch_id_epochs_id_fk",
           "tableFrom": "epoch_pool_components",
-          "columnsFrom": [
-            "epoch_id"
-          ],
+          "columnsFrom": ["epoch_id"],
           "tableTo": "epochs",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -1732,13 +1678,9 @@
         "epoch_receipt_claimants_epoch_id_epochs_id_fk": {
           "name": "epoch_receipt_claimants_epoch_id_epochs_id_fk",
           "tableFrom": "epoch_receipt_claimants",
-          "columnsFrom": [
-            "epoch_id"
-          ],
+          "columnsFrom": ["epoch_id"],
           "tableTo": "epochs",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -1858,13 +1800,9 @@
         "epoch_review_subject_overrides_epoch_id_epochs_id_fk": {
           "name": "epoch_review_subject_overrides_epoch_id_epochs_id_fk",
           "tableFrom": "epoch_review_subject_overrides",
-          "columnsFrom": [
-            "epoch_id"
-          ],
+          "columnsFrom": ["epoch_id"],
           "tableTo": "epochs",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -1986,26 +1924,18 @@
         "epoch_selection_epoch_id_epochs_id_fk": {
           "name": "epoch_selection_epoch_id_epochs_id_fk",
           "tableFrom": "epoch_selection",
-          "columnsFrom": [
-            "epoch_id"
-          ],
+          "columnsFrom": ["epoch_id"],
           "tableTo": "epochs",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         },
         "epoch_selection_user_id_users_id_fk": {
           "name": "epoch_selection_user_id_users_id_fk",
           "tableFrom": "epoch_selection",
-          "columnsFrom": [
-            "user_id"
-          ],
+          "columnsFrom": ["user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -2085,13 +2015,9 @@
         "epoch_statement_signatures_statement_id_epoch_statements_id_fk": {
           "name": "epoch_statement_signatures_statement_id_epoch_statements_id_fk",
           "tableFrom": "epoch_statement_signatures",
-          "columnsFrom": [
-            "statement_id"
-          ],
+          "columnsFrom": ["statement_id"],
           "tableTo": "epoch_statements",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -2190,26 +2116,18 @@
         "epoch_statements_epoch_id_epochs_id_fk": {
           "name": "epoch_statements_epoch_id_epochs_id_fk",
           "tableFrom": "epoch_statements",
-          "columnsFrom": [
-            "epoch_id"
-          ],
+          "columnsFrom": ["epoch_id"],
           "tableTo": "epochs",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         },
         "epoch_statements_supersedes_statement_id_epoch_statements_id_fk": {
           "name": "epoch_statements_supersedes_statement_id_epoch_statements_id_fk",
           "tableFrom": "epoch_statements",
-          "columnsFrom": [
-            "supersedes_statement_id"
-          ],
+          "columnsFrom": ["supersedes_statement_id"],
           "tableTo": "epoch_statements",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -2318,26 +2236,18 @@
         "epoch_user_projections_epoch_id_epochs_id_fk": {
           "name": "epoch_user_projections_epoch_id_epochs_id_fk",
           "tableFrom": "epoch_user_projections",
-          "columnsFrom": [
-            "epoch_id"
-          ],
+          "columnsFrom": ["epoch_id"],
           "tableTo": "epochs",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         },
         "epoch_user_projections_user_id_users_id_fk": {
           "name": "epoch_user_projections_user_id_users_id_fk",
           "tableFrom": "epoch_user_projections",
-          "columnsFrom": [
-            "user_id"
-          ],
+          "columnsFrom": ["user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -2579,13 +2489,7 @@
       "compositePrimaryKeys": {
         "ingestion_cursors_node_id_scope_id_source_stream_source_ref_pk": {
           "name": "ingestion_cursors_node_id_scope_id_source_stream_source_ref_pk",
-          "columns": [
-            "node_id",
-            "scope_id",
-            "source",
-            "stream",
-            "source_ref"
-          ]
+          "columns": ["node_id", "scope_id", "source", "stream", "source_ref"]
         }
       },
       "uniqueConstraints": {},
@@ -2746,10 +2650,7 @@
       "compositePrimaryKeys": {
         "ingestion_receipts_node_id_receipt_id_pk": {
           "name": "ingestion_receipts_node_id_receipt_id_pk",
-          "columns": [
-            "node_id",
-            "receipt_id"
-          ]
+          "columns": ["node_id", "receipt_id"]
         }
       },
       "uniqueConstraints": {},
@@ -2804,9 +2705,7 @@
       "uniqueConstraints": {
         "users_wallet_address_unique": {
           "name": "users_wallet_address_unique",
-          "columns": [
-            "wallet_address"
-          ],
+          "columns": ["wallet_address"],
           "nullsNotDistinct": false
         }
       },
@@ -2879,13 +2778,9 @@
         "billing_accounts_owner_user_id_users_id_fk": {
           "name": "billing_accounts_owner_user_id_users_id_fk",
           "tableFrom": "billing_accounts",
-          "columnsFrom": [
-            "owner_user_id"
-          ],
+          "columnsFrom": ["owner_user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -2894,16 +2789,12 @@
       "uniqueConstraints": {
         "billing_accounts_owner_user_id_unique": {
           "name": "billing_accounts_owner_user_id_unique",
-          "columns": [
-            "owner_user_id"
-          ],
+          "columns": ["owner_user_id"],
           "nullsNotDistinct": false
         },
         "billing_accounts_slug_unique": {
           "name": "billing_accounts_slug_unique",
-          "columns": [
-            "slug"
-          ],
+          "columns": ["slug"],
           "nullsNotDistinct": false
         }
       },
@@ -3149,26 +3040,18 @@
         "charge_receipts_billing_account_id_billing_accounts_id_fk": {
           "name": "charge_receipts_billing_account_id_billing_accounts_id_fk",
           "tableFrom": "charge_receipts",
-          "columnsFrom": [
-            "billing_account_id"
-          ],
+          "columnsFrom": ["billing_account_id"],
           "tableTo": "billing_accounts",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         },
         "charge_receipts_virtual_key_id_virtual_keys_id_fk": {
           "name": "charge_receipts_virtual_key_id_virtual_keys_id_fk",
           "tableFrom": "charge_receipts",
-          "columnsFrom": [
-            "virtual_key_id"
-          ],
+          "columnsFrom": ["virtual_key_id"],
           "tableTo": "virtual_keys",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -3316,26 +3199,18 @@
         "credit_ledger_billing_account_id_billing_accounts_id_fk": {
           "name": "credit_ledger_billing_account_id_billing_accounts_id_fk",
           "tableFrom": "credit_ledger",
-          "columnsFrom": [
-            "billing_account_id"
-          ],
+          "columnsFrom": ["billing_account_id"],
           "tableTo": "billing_accounts",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         },
         "credit_ledger_virtual_key_id_virtual_keys_id_fk": {
           "name": "credit_ledger_virtual_key_id_virtual_keys_id_fk",
           "tableFrom": "credit_ledger",
-          "columnsFrom": [
-            "virtual_key_id"
-          ],
+          "columnsFrom": ["virtual_key_id"],
           "tableTo": "virtual_keys",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -3404,13 +3279,9 @@
         "llm_charge_details_charge_receipt_id_charge_receipts_id_fk": {
           "name": "llm_charge_details_charge_receipt_id_charge_receipts_id_fk",
           "tableFrom": "llm_charge_details",
-          "columnsFrom": [
-            "charge_receipt_id"
-          ],
+          "columnsFrom": ["charge_receipt_id"],
           "tableTo": "charge_receipts",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -3422,9 +3293,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "EXISTS (\n        SELECT 1 FROM charge_receipts cr\n        JOIN billing_accounts ba ON ba.id = cr.billing_account_id\n        WHERE cr.id = \"llm_charge_details\".\"charge_receipt_id\"\n          AND ba.owner_user_id = current_setting('app.current_user_id', true)\n      )"
         }
       },
@@ -3605,13 +3474,9 @@
         "payment_attempts_billing_account_id_billing_accounts_id_fk": {
           "name": "payment_attempts_billing_account_id_billing_accounts_id_fk",
           "tableFrom": "payment_attempts",
-          "columnsFrom": [
-            "billing_account_id"
-          ],
+          "columnsFrom": ["billing_account_id"],
           "tableTo": "billing_accounts",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -3704,13 +3569,9 @@
         "payment_events_attempt_id_payment_attempts_id_fk": {
           "name": "payment_events_attempt_id_payment_attempts_id_fk",
           "tableFrom": "payment_events",
-          "columnsFrom": [
-            "attempt_id"
-          ],
+          "columnsFrom": ["attempt_id"],
           "tableTo": "payment_attempts",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -3824,9 +3685,7 @@
       "uniqueConstraints": {
         "provider_funding_attempts_payment_intent_id_unique": {
           "name": "provider_funding_attempts_payment_intent_id_unique",
-          "columns": [
-            "payment_intent_id"
-          ],
+          "columns": ["payment_intent_id"],
           "nullsNotDistinct": false
         }
       },
@@ -3885,13 +3744,9 @@
         "virtual_keys_billing_account_id_billing_accounts_id_fk": {
           "name": "virtual_keys_billing_account_id_billing_accounts_id_fk",
           "tableFrom": "virtual_keys",
-          "columnsFrom": [
-            "billing_account_id"
-          ],
+          "columnsFrom": ["billing_account_id"],
           "tableTo": "billing_accounts",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -4155,39 +4010,27 @@
         "connections_billing_account_id_billing_accounts_id_fk": {
           "name": "connections_billing_account_id_billing_accounts_id_fk",
           "tableFrom": "connections",
-          "columnsFrom": [
-            "billing_account_id"
-          ],
+          "columnsFrom": ["billing_account_id"],
           "tableTo": "billing_accounts",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         },
         "connections_created_by_user_id_users_id_fk": {
           "name": "connections_created_by_user_id_users_id_fk",
           "tableFrom": "connections",
-          "columnsFrom": [
-            "created_by_user_id"
-          ],
+          "columnsFrom": ["created_by_user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         },
         "connections_revoked_by_user_id_users_id_fk": {
           "name": "connections_revoked_by_user_id_users_id_fk",
           "tableFrom": "connections",
-          "columnsFrom": [
-            "revoked_by_user_id"
-          ],
+          "columnsFrom": ["revoked_by_user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -4264,13 +4107,9 @@
         "identity_events_user_id_users_id_fk": {
           "name": "identity_events_user_id_users_id_fk",
           "tableFrom": "identity_events",
-          "columnsFrom": [
-            "user_id"
-          ],
+          "columnsFrom": ["user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -4349,13 +4188,9 @@
         "link_transactions_user_id_users_id_fk": {
           "name": "link_transactions_user_id_users_id_fk",
           "tableFrom": "link_transactions",
-          "columnsFrom": [
-            "user_id"
-          ],
+          "columnsFrom": ["user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -4367,9 +4202,7 @@
           "name": "tenant_isolation",
           "as": "PERMISSIVE",
           "for": "ALL",
-          "to": [
-            "public"
-          ],
+          "to": ["public"],
           "using": "\"link_transactions\".\"user_id\" = current_setting('app.current_user_id', true)",
           "withCheck": "\"link_transactions\".\"user_id\" = current_setting('app.current_user_id', true)"
         }
@@ -4466,13 +4299,9 @@
         "user_bindings_user_id_users_id_fk": {
           "name": "user_bindings_user_id_users_id_fk",
           "tableFrom": "user_bindings",
-          "columnsFrom": [
-            "user_id"
-          ],
+          "columnsFrom": ["user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -4523,13 +4352,9 @@
         "user_profiles_user_id_users_id_fk": {
           "name": "user_profiles_user_id_users_id_fk",
           "tableFrom": "user_profiles",
-          "columnsFrom": [
-            "user_id"
-          ],
+          "columnsFrom": ["user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -4634,26 +4459,18 @@
         "execution_grants_user_id_users_id_fk": {
           "name": "execution_grants_user_id_users_id_fk",
           "tableFrom": "execution_grants",
-          "columnsFrom": [
-            "user_id"
-          ],
+          "columnsFrom": ["user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         },
         "execution_grants_billing_account_id_billing_accounts_id_fk": {
           "name": "execution_grants_billing_account_id_billing_accounts_id_fk",
           "tableFrom": "execution_grants",
-          "columnsFrom": [
-            "billing_account_id"
-          ],
+          "columnsFrom": ["billing_account_id"],
           "tableTo": "billing_accounts",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -4973,13 +4790,9 @@
         "graph_runs_schedule_id_schedules_id_fk": {
           "name": "graph_runs_schedule_id_schedules_id_fk",
           "tableFrom": "graph_runs",
-          "columnsFrom": [
-            "schedule_id"
-          ],
+          "columnsFrom": ["schedule_id"],
           "tableTo": "schedules",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -5150,26 +4963,18 @@
         "schedules_owner_user_id_users_id_fk": {
           "name": "schedules_owner_user_id_users_id_fk",
           "tableFrom": "schedules",
-          "columnsFrom": [
-            "owner_user_id"
-          ],
+          "columnsFrom": ["owner_user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         },
         "schedules_execution_grant_id_execution_grants_id_fk": {
           "name": "schedules_execution_grant_id_execution_grants_id_fk",
           "tableFrom": "schedules",
-          "columnsFrom": [
-            "execution_grant_id"
-          ],
+          "columnsFrom": ["execution_grant_id"],
           "tableTo": "execution_grants",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -5255,10 +5060,7 @@
       "compositePrimaryKeys": {
         "node_migration_reports_pkey": {
           "name": "node_migration_reports_pkey",
-          "columns": [
-            "node_id",
-            "environment"
-          ]
+          "columns": ["node_id", "environment"]
         }
       },
       "uniqueConstraints": {},
@@ -5403,13 +5205,9 @@
         "node_workload_attempts_release_id_node_workload_releases_id_fk": {
           "name": "node_workload_attempts_release_id_node_workload_releases_id_fk",
           "tableFrom": "node_workload_attempts",
-          "columnsFrom": [
-            "release_id"
-          ],
+          "columnsFrom": ["release_id"],
           "tableTo": "node_workload_releases",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -5418,17 +5216,12 @@
       "uniqueConstraints": {
         "node_workload_attempts_cogni_key_uniq": {
           "name": "node_workload_attempts_cogni_key_uniq",
-          "columns": [
-            "cogni_key"
-          ],
+          "columns": ["cogni_key"],
           "nullsNotDistinct": false
         },
         "node_workload_attempts_release_attempt_uniq": {
           "name": "node_workload_attempts_release_attempt_uniq",
-          "columns": [
-            "release_id",
-            "attempt"
-          ],
+          "columns": ["release_id", "attempt"],
           "nullsNotDistinct": false
         }
       },
@@ -5495,13 +5288,9 @@
         "node_workload_desired_release_id_node_workload_releases_id_fk": {
           "name": "node_workload_desired_release_id_node_workload_releases_id_fk",
           "tableFrom": "node_workload_desired",
-          "columnsFrom": [
-            "release_id"
-          ],
+          "columnsFrom": ["release_id"],
           "tableTo": "node_workload_releases",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
         }
@@ -5509,11 +5298,7 @@
       "compositePrimaryKeys": {
         "node_workload_desired_pkey": {
           "name": "node_workload_desired_pkey",
-          "columns": [
-            "node_id",
-            "env",
-            "workload"
-          ]
+          "columns": ["node_id", "env", "workload"]
         }
       },
       "uniqueConstraints": {},
@@ -5874,13 +5659,9 @@
         "nodes_owner_user_id_users_id_fk": {
           "name": "nodes_owner_user_id_users_id_fk",
           "tableFrom": "nodes",
-          "columnsFrom": [
-            "owner_user_id"
-          ],
+          "columnsFrom": ["owner_user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -5889,9 +5670,7 @@
       "uniqueConstraints": {
         "nodes_slug_unique": {
           "name": "nodes_slug_unique",
-          "columns": [
-            "slug"
-          ],
+          "columns": ["slug"],
           "nullsNotDistinct": false
         }
       },
@@ -6010,26 +5789,18 @@
         "node_access_requests_node_id_nodes_id_fk": {
           "name": "node_access_requests_node_id_nodes_id_fk",
           "tableFrom": "node_access_requests",
-          "columnsFrom": [
-            "node_id"
-          ],
+          "columnsFrom": ["node_id"],
           "tableTo": "nodes",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         },
         "node_access_requests_agent_user_id_users_id_fk": {
           "name": "node_access_requests_agent_user_id_users_id_fk",
           "tableFrom": "node_access_requests",
-          "columnsFrom": [
-            "agent_user_id"
-          ],
+          "columnsFrom": ["agent_user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -6038,11 +5809,7 @@
       "uniqueConstraints": {
         "node_access_requests_node_agent_role_key": {
           "name": "node_access_requests_node_agent_role_key",
-          "columns": [
-            "node_id",
-            "agent_user_id",
-            "role"
-          ],
+          "columns": ["node_id", "agent_user_id", "role"],
           "nullsNotDistinct": false
         }
       },
@@ -6205,13 +5972,9 @@
         "work_item_sessions_claimed_by_user_id_users_id_fk": {
           "name": "work_item_sessions_claimed_by_user_id_users_id_fk",
           "tableFrom": "work_item_sessions",
-          "columnsFrom": [
-            "claimed_by_user_id"
-          ],
+          "columnsFrom": ["claimed_by_user_id"],
           "tableTo": "users",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "cascade"
         }
@@ -6645,13 +6408,9 @@
         "compute_cost_intervals_allocation_receipt_id_akash_tx_allocations_id_fk": {
           "name": "compute_cost_intervals_allocation_receipt_id_akash_tx_allocations_id_fk",
           "tableFrom": "compute_cost_intervals",
-          "columnsFrom": [
-            "allocation_receipt_id"
-          ],
+          "columnsFrom": ["allocation_receipt_id"],
           "tableTo": "akash_tx_allocations",
-          "columnsTo": [
-            "id"
-          ],
+          "columnsTo": ["id"],
           "onUpdate": "restrict",
           "onDelete": "restrict"
         }
@@ -6714,10 +6473,7 @@
       "compositePrimaryKeys": {
         "knowledge_cite_pairs_atom_id_work_item_id_pk": {
           "name": "knowledge_cite_pairs_atom_id_work_item_id_pk",
-          "columns": [
-            "atom_id",
-            "work_item_id"
-          ]
+          "columns": ["atom_id", "work_item_id"]
         }
       },
       "uniqueConstraints": {},
@@ -6780,12 +6536,7 @@
       "compositePrimaryKeys": {
         "knowledge_read_daily_day_atom_id_principal_id_principal_class_pk": {
           "name": "knowledge_read_daily_day_atom_id_principal_id_principal_class_pk",
-          "columns": [
-            "day",
-            "atom_id",
-            "principal_id",
-            "principal_class"
-          ]
+          "columns": ["day", "atom_id", "principal_id", "principal_class"]
         }
       },
       "uniqueConstraints": {},

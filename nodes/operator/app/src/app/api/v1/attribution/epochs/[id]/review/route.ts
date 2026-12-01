@@ -11,13 +11,13 @@
  * @public
  */
 
+import { reviewEpochOperation } from "@cogni/node-contracts";
 import {
   computeApproverSetHash,
   computeWeightConfigHash,
   deriveAllocationAlgoRef,
   validateWeightConfig,
-} from "@cogni/attribution-ledger";
-import { reviewEpochOperation } from "@cogni/node-contracts";
+} from "@cogni/operator-attribution-ledger";
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/app/_lib/auth/session";
 import { checkApprover } from "@/app/api/v1/attribution/_lib/approver-guard";

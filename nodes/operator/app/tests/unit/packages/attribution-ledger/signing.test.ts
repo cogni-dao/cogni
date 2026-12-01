@@ -21,7 +21,7 @@ import {
   EIP712_DOMAIN_NAME,
   EIP712_DOMAIN_VERSION,
   parseEIP712DeploymentEnvironment,
-} from "@cogni/attribution-ledger";
+} from "@cogni/operator-attribution-ledger";
 import { verifyTypedData } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";

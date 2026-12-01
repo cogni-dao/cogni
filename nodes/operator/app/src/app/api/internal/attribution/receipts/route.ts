@@ -19,12 +19,12 @@
  * @internal
  */
 
-import type { InsertReceiptParams } from "@cogni/attribution-ledger";
 import {
   type InternalDeliverReceiptsInput,
   internalDeliverReceiptsOperation,
 } from "@cogni/node-contracts";
 import { verifySchedulerBearer } from "@cogni/node-shared";
+import type { InsertReceiptParams } from "@cogni/operator-attribution-ledger";
 import { NextResponse } from "next/server";
 import { getContainer } from "@/bootstrap/container";
 import { wrapRouteHandlerWithLogging } from "@/bootstrap/http";

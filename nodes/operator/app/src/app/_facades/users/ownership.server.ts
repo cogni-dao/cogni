@@ -16,6 +16,10 @@
  * @public
  */
 
+import { withTenantScope } from "@cogni/db-client";
+import { type UserId, userActor } from "@cogni/ids";
+import type { OwnershipSummaryOutput } from "@cogni/node-contracts";
+import type { SessionUser } from "@cogni/node-shared";
 import {
   type AttributionClaimant,
   type AttributionEpoch,
@@ -24,11 +28,7 @@ import {
   computeReceiptWeights,
   explodeToClaimants,
   type FinalClaimantAllocation,
-} from "@cogni/attribution-ledger";
-import { withTenantScope } from "@cogni/db-client";
-import { type UserId, userActor } from "@cogni/ids";
-import type { OwnershipSummaryOutput } from "@cogni/node-contracts";
-import type { SessionUser } from "@cogni/node-shared";
+} from "@cogni/operator-attribution-ledger";
 import { eq } from "drizzle-orm";
 import { getContainer, resolveAppDb } from "@/bootstrap/container";
 import { getNodeId } from "@/shared/config";

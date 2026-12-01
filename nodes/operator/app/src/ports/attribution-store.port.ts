@@ -3,7 +3,7 @@
 
 /**
  * Module: `@ports/attribution-store`
- * Purpose: Re-exports AttributionStore port and related types from @cogni/attribution-ledger.
+ * Purpose: Re-exports AttributionStore port and related types from @cogni/operator-attribution-ledger.
  * Scope: Type re-exports only. Does not contain implementations.
  * Invariants: Named exports only, no runtime coupling.
  * Side-effects: none
@@ -31,4 +31,4 @@ export type {
   InsertStatementParams,
   InsertUserProjectionParams,
   UpsertSelectionParams,
-} from "@cogni/attribution-ledger";
+} from "@cogni/operator-attribution-ledger";

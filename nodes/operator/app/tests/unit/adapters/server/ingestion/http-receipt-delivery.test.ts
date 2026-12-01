@@ -13,7 +13,7 @@
  * @public
  */
 
-import type { InsertReceiptParams } from "@cogni/attribution-ledger";
+import type { InsertReceiptParams } from "@cogni/operator-attribution-ledger";
 import type { Logger } from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
 

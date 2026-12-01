@@ -11,11 +11,11 @@
  * @public
  */
 
-import type { AttributionStore } from "@cogni/attribution-ledger";
 import type {
   ActivityEvent,
   DataSourceRegistration,
 } from "@cogni/ingestion-core";
+import type { AttributionStore } from "@cogni/operator-attribution-ledger";
 import type { Logger } from "pino";
 import { describe, expect, it, vi } from "vitest";
 
