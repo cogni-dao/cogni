@@ -38,15 +38,16 @@ production_branch: deploy/production-poly
 # That is the property that would cost real money.
 envs: [candidate-a, preview, production]
 database:
-  candidate-a: { tier: dedicated, budget_profile: dedicated-high-throughput-v1 }
-  preview: { tier: dedicated, budget_profile: dedicated-high-throughput-v1 }
+  # story.5174: candidate-a and preview have no cell. Poly lives on the lane's shared Postgres like
+  # every sibling, so it says so. A release holds up to 3 pods (live, new, retiring): 3 x app 2 = 6,
+  # 3 x service 3 = 9. copies 6 gives app 6 and service 12. The dedicated profile gave app 2.
+  candidate-a: { tier: shared, budget_profile: shared-default-v1, copies: 6 }
+  preview: { tier: shared, budget_profile: shared-default-v1, copies: 6 }
   production:
     tier: dedicated
     budget_profile: dedicated-high-throughput-v1
     # One app replica: service + read + leader = 7/8; app = 3/4. Reserve one each.
     runtimePoolLimits: { replicaCount: 1, app: 3, service: 4, read: 2 }
-reliability_validation:
-  candidate-a: { role: dedicated-neighbor }
 deployment_provider:
   candidate-a: akash
   preview: akash
