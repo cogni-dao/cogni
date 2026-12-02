@@ -53,7 +53,12 @@ vi.mock("@cogni/shared-knowledge-store/adapters/doltgres", () => ({
   }),
   createDoltgresInboxStates: vi.fn((sql: unknown) => {
     inboxSql.current = sql;
-    return { stateOf: vi.fn(async () => null) };
+    return {
+      stateOf: vi.fn(async (id: string) => {
+        if (id === "contrib-unreadable") throw new Error("pool ended");
+        return null;
+      }),
+    };
   }),
 }));
 
@@ -197,5 +202,31 @@ describe("operator work-items adapter wiring (task.0086)", () => {
     };
     expect(carried.prRepos).toBeUndefined();
     expect(carried.hubOrigin).toBeUndefined();
+  });
+  it("logs the cause of a failed inbox read, then rethrows it (bug.5649)", async () => {
+    const warn = vi.fn();
+    const logger = { child: () => logger, warn } as unknown as Parameters<
+      typeof import("@/adapters/server/db/doltgres/client").getDoltgresWorkItemsAdapter
+    >[0];
+    const { getDoltgresWorkItemsAdapter } = await import(
+      "@/adapters/server/db/doltgres/client"
+    );
+    const carried = getDoltgresWorkItemsAdapter(logger) as unknown as {
+      inboxes: {
+        stateOf(id: string, signal: AbortSignal): Promise<unknown>;
+      };
+    };
+    const signal = new AbortController().signal;
+    await expect(
+      carried.inboxes.stateOf("contrib-unreadable", signal)
+    ).rejects.toThrow("pool ended");
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "work_items.inbox_read_failed",
+        contributionId: "contrib-unreadable",
+        err: expect.any(Error),
+      }),
+      "work_items inbox read failed"
+    );
   });
 });

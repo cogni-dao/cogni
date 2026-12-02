@@ -37,6 +37,28 @@ import type { Sql } from "postgres";
 import { serverEnv } from "@/shared/env";
 import type { Logger } from "@/shared/observability";
 
+type InboxStates = ReturnType<typeof createDoltgresInboxStates>;
+
+/** bug.5649: the gate answers a failed inbox read with 503 and drops its cause; log the cause here, then rethrow. */
+function logInboxReadFailures(
+  inboxes: InboxStates,
+  logger?: Logger
+): InboxStates {
+  return {
+    async stateOf(contributionId, signal) {
+      try {
+        return await inboxes.stateOf(contributionId, signal);
+      } catch (err) {
+        logger?.warn(
+          { event: "work_items.inbox_read_failed", contributionId, err },
+          "work_items inbox read failed"
+        );
+        throw err;
+      }
+    },
+  };
+}
+
 export class DoltgresNotConfiguredError extends Error {
   constructor() {
     super(
@@ -180,9 +202,12 @@ export function getDoltgresWorkItemsAdapter(
       // task.0122 gate facts, bug.5649: the inbox read rides the cites pool, never the read pool. The adapter retires and
       // replaces its read pool after a read error, but this closure kept the first pool, so every inbox read after the first
       // retirement hit an ended pool and each design-path move answered 503 gate_facts_unavailable.
-      inboxes: createDoltgresInboxStates({
-        unsafe: (query) => getDoltgresCitesSql().unsafe(query),
-      }),
+      inboxes: logInboxReadFailures(
+        createDoltgresInboxStates({
+          unsafe: (query) => getDoltgresCitesSql().unsafe(query),
+        }),
+        logger
+      ),
       ...(deps.prRepos?.length ? { prRepos: deps.prRepos } : {}),
       ...(deps.hubOrigin ? { hubOrigin: deps.hubOrigin } : {}),
     });
