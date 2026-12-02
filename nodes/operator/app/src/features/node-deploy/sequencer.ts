@@ -391,6 +391,20 @@ const SERVED_PHASES: readonly AttemptPhase[] = [
   "retired",
   "lost",
 ];
+/**
+ * HOST_HOLDERS (story.5174): providers of this workload's RETIRING attempts other than blue. A retiring
+ * lease keeps its claim on the public host until `old_closed`, so a green on the same provider ingress
+ * serves the old build, then 404s once the old lease closes, and was misread as `host_not_routed`.
+ */
+function hostHolders(
+  attempts: readonly AttemptRow[],
+  blue: AttemptRow | undefined
+): string[] {
+  return attempts
+    .filter((a) => a.phase === "retiring" && a.id !== blue?.id && a.provider)
+    .map((a) => a.provider as string);
+}
+
 /** The actuator wire accepts at most 16 `allowProviders`. */
 const MAX_ALLOWED_PROVIDERS = 16;
 
@@ -1324,8 +1338,9 @@ export class NodeDeploySequencer {
   }
 
   /**
-   * HAIRPIN_RULE: providers a new app attempt must NOT land on — blue's provider (two leases on one
-   * ingress cannot both claim a host) and the provider of every BOUND state workload's active lease (an
+   * HAIRPIN_RULE: providers a new app attempt must NOT land on — blue's provider and every RETIRING
+   * attempt's provider (two leases on one ingress cannot both claim a host; a retiring lease keeps its
+   * claim until `old_closed`, story.5174) and the provider of every BOUND state workload's active lease (an
    * app cannot reach a state lease's public forwarded port on its own provider: production canary v2
    * served /version but /readyz was 503 db_unreachable). With `withFailedTries` (a new create only), also
    * the provider of every earlier attempt of THIS release that failed or was lost AFTER binding a lease
@@ -1347,7 +1362,11 @@ export class NodeDeploySequencer {
     fleetConfirmedBy: Record<string, string>;
   }> {
     const w = release.spec;
-    const providers: (string | undefined)[] = [blue?.provider];
+    const laneAll = await this.d.store.attemptsFor(key);
+    const providers: (string | undefined)[] = [
+      blue?.provider,
+      ...hostHolders(laneAll, blue),
+    ];
     for (const stateName of new Set(w.bindings.map((b) => b.workload))) {
       const stateAttempts = await this.d.store.attemptsFor({
         ...key,
@@ -1355,7 +1374,7 @@ export class NodeDeploySequencer {
       });
       providers.push(stateAttempts.find((a) => a.phase === "active")?.provider);
     }
-    const lane = withFailedTries ? await this.d.store.attemptsFor(key) : [];
+    const lane = withFailedTries ? laneAll : [];
     for (const a of lane)
       if (
         a.releaseId === release.id &&
@@ -1884,11 +1903,14 @@ export class NodeDeploySequencer {
       return this.failAttempt(key, release, a, "lease_closed_before_ready");
     if (r) {
       if (
-        blue?.provider &&
         r.providerAccount &&
-        r.providerAccount === blue.provider
+        (r.providerAccount === blue?.provider ||
+          hostHolders(await this.d.store.attemptsFor(key), blue).includes(
+            r.providerAccount
+          ))
       ) {
-        // NOT_BLUES_PROVIDER: two leases on one provider ingress cannot both claim one host.
+        // NOT_BLUES_PROVIDER: two leases on one provider ingress cannot both claim one host. A retiring
+        // lease still claims it, so its provider counts as blue's (story.5174).
         await this.strike(key, release, a, "same_provider_as_blue");
         return this.failAttempt(key, release, a, "same_provider_as_blue");
       }
