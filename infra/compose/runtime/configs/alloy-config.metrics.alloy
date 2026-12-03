@@ -319,6 +319,14 @@ prometheus.relabel "app_metrics" {
     target_label = "service"
     replacement  = "app"
   }
+
+  // bug.5681: the node-scoped read (/api/v1/nodes/{id}/observability/metrics) forces node="<uuid>" on every
+  // selector, as the lane scrape below stamps it. Without it the operator's own series read empty there.
+  // The operator's node_id from nodes/operator/.cogni/repo-spec.yaml; one id in every env.
+  rule {
+    target_label = "node"
+    replacement  = "4ff8eac1-4eba-4ed0-931b-b1fe4f64713d"
+  }
 }
 
 // =============================================================================
