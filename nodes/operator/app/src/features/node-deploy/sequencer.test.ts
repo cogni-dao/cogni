@@ -651,6 +651,29 @@ describe("app deploy", () => {
     expect(h.dns.ops).toEqual([]);
   });
 
+  it("story.5174: a green avoids a still-retiring lease's provider, which keeps its claim on the host", async () => {
+    const h = harness();
+    await stateUp(h);
+    await deployApp(h, SHA_1); // blue on provider-2
+    await deployApp(h, SHA_2); // green becomes blue; SHA_1's lease retires but stays open
+    const lane = await h.store.attemptsFor(APP);
+    const retiring = lane.find((a) => a.phase === "retiring");
+    const blue = lane.find((a) => a.phase === "active");
+    expect(retiring?.provider).toBeDefined();
+    expect(blue?.provider).not.toBe(retiring?.provider);
+    const before = h.payer.createRequests.length;
+    h.payer.providerFor = () => retiring?.provider ?? "none"; // the market offers the retiring provider
+    await deployApp(h, SHA_3);
+    const req = h.payer.createRequests
+      .slice(before)
+      .find((r) => r.spec.name === "canary");
+    expect(req?.excludeProviders).toEqual(
+      expect.arrayContaining([blue?.provider, retiring?.provider])
+    );
+    const green = (await h.store.attemptsFor(APP))[0];
+    expect(green?.error ?? "").not.toMatch(/host_not_routed/);
+  });
+
   it("refuses an http app BEFORE paying when no edge is configured", async () => {
     const h = harness({}, { withEdge: false });
     await stateUp(h);
@@ -691,6 +714,13 @@ describe("app deploy", () => {
     expect((await h.store.attemptsFor(APP))[0]?.phase).toBe("active");
   });
 });
+
+/** Moves every retiring app attempt to `retired`, as its `old_closed` would. */
+async function retireAll(h: ReturnType<typeof harness>): Promise<void> {
+  for (const a of await h.store.attemptsFor(APP))
+    if (a.phase === "retiring")
+      await h.store.updateAttempt(a.id, { phase: "retired" });
+}
 
 describe("provider exclusion and alert hygiene", () => {
   it("tells the payer to avoid blue's provider and every bound state provider for a create", async () => {
@@ -908,7 +938,8 @@ describe("provider exclusion and alert hygiene", () => {
       const h = harness();
       await stateUp(h); // provider-1
       await deployApp(h, SHA_1); // provider-2
-      await deployApp(h, SHA_2); // provider-3 active, provider-2 retired
+      await deployApp(h, SHA_2); // provider-3 active, provider-2 retiring
+      await retireAll(h); // provider-2 retired: it no longer holds the host (story.5174)
       await pastStrike(h, "provider-2");
       await pastStrike(h, "provider-2");
       await pastStrike(h, "provider-3");
@@ -1037,7 +1068,8 @@ describe("provider exclusion and alert hygiene", () => {
         const h = harness();
         await stateUp(h); // provider-1
         await deployApp(h, SHA_1); // provider-2
-        await deployApp(h, SHA_2); // provider-3 active, provider-2 retired
+        await deployApp(h, SHA_2); // provider-3 active, provider-2 retiring
+        await retireAll(h); // provider-2 retired: it no longer holds the host (story.5174)
         for (const p of ["provider-2", "provider-3"])
           await confirmedStrike(h, p);
         const blue = (await h.store.attemptsFor(APP)).find(
