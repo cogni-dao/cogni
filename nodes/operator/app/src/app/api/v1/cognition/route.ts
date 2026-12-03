@@ -6,7 +6,10 @@
  * Purpose: GET /api/v1/cognition — the node's session-start cognition substrate
  *   bundle. Composes the irreducible session invariants (code-owned)
  *   with the live governing index + domain pointers from the knowledge hub,
- *   plus a rendered markdown bundle a SessionStart hook echoes into agent context.
+ *   plus a markdown bundle rendered by the shared composer
+ *   (`@cogni/shared-knowledge-base/cognition-bundle`, via `_bundle.ts`) that a
+ *   SessionStart hook echoes into agent context. The markdown lists no governing
+ *   rows; the index stays in the JSON response.
  * Scope: Single authed GET (any principal: cookie-session human OR bearer
  *   agent). Reads via container.knowledgeStorePort. Index-first for governing
  *   entries + domains — their full bodies stay behind the same authed read routes
@@ -29,6 +32,7 @@
  * @public
  */
 
+import { resolveGoals } from "@cogni/knowledge-store";
 import {
   CognitionBundleResponseSchema,
   type CognitionDomainPointer,
@@ -41,8 +45,7 @@ import { getNodeMission, getNodeName } from "@/shared/config";
 import { serverEnv } from "@/shared/env";
 import {
   type OrientationEntry,
-  renderBundle,
-  resolveGoals,
+  renderBundleMarkdown,
   resolveOrientation,
   SESSION_BOOTSTRAP_INVARIANTS,
 } from "./_bundle";
@@ -142,7 +145,7 @@ export const GET = wrapRouteHandlerWithLogging(
       `and your open contribution branch via GET ${origin}/api/v1/knowledge/contributions/{id}/diff. ` +
       "Refine in place over writing new (REFINE_OVER_EXTEND).";
 
-    const { markdown, governingRender } = renderBundle({
+    const markdown = renderBundleMarkdown({
       node,
       name,
       mission,
@@ -161,8 +164,6 @@ export const GET = wrapRouteHandlerWithLogging(
         node,
         name,
         governing: governingIndex.length,
-        governingMode: governingRender.mode,
-        governingWholeBytes: governingRender.wholeBytes,
         domains: domainPointers.length,
         orientation: orientation?.id ?? null,
         goalsStatus: goals.status,
@@ -182,7 +183,6 @@ export const GET = wrapRouteHandlerWithLogging(
         generatedAt,
         toolingInvariants,
         governingIndex,
-        governingRender,
         domainPointers,
         recallProtocol,
         markdown,

@@ -9,7 +9,7 @@
  *   - SCORER_IS_PURE: same input, same score; pinned by tests/evals/guidance-routing.score.test.ts.
  *   - MICRO_RECALL: recall@k = labels found in the top k picks ÷ all labels, summed over tasks.
  *   - MEAN_OF_RUNS: every threshold compares the mean of at least `minRuns` runs.
- *   - DECISION_TABLE_IS_EXHAUSTIVE: every measured outcome maps to exactly one row; row 0 (bundle over budget) takes precedence.
+ *   - DECISION_TABLE_IS_EXHAUSTIVE: every measured outcome maps to exactly one row; plain T is row 1 and no row depends on the bundle size.
  * Side-effects: none
  * Links: evals/guidance-routing/README.md, run.ts, https://cognidao.org/knowledge/guidance-routing-design
  * @public
@@ -51,12 +51,7 @@ export interface RunScore {
 export interface Thresholds {
   readonly minRuns: number;
   readonly maxPicks: number;
-  readonly bundleBudgetBytes: number;
-  readonly A: {
-    readonly recallAt5: number;
-    readonly rulesAt5: number;
-    readonly patchFloorAt5: number;
-  };
+  /** The bar for plain T, T plus `method` and BM25 (recall@10), and the patch floor for T plus `method`. */
   readonly T: { readonly recallAt10: number; readonly patchFloorAt10: number };
 }
 
@@ -275,18 +270,11 @@ export function bm25Rank(
 }
 
 export interface DecisionInput {
-  /** The whole rendered bundle, UTF-8 bytes. */
-  readonly bundleBytes: number;
-  /** Approach A (whole governing index in context), mean of runs. */
-  readonly A?: {
-    readonly recallAt5: number;
-    readonly rulesAt5: number;
-    /** Used only to pick the row-8 stopgap. */
-    readonly recallAt10?: number;
-  };
-  /** Approach T plus the `method` shelf, mean of runs. */
+  /** Plain T: the selector picks shelves from the domain pointers, mean of runs. */
   readonly T?: { readonly recallAt10: number };
-  /** BM25 top-50 then select (row 7), mean of runs. */
+  /** T plus the `method` shelf always added, mean of runs. */
+  readonly TMethod?: { readonly recallAt10: number };
+  /** BM25 top-50 then select (row 5), mean of runs. */
   readonly BM25?: { readonly recallAt10: number };
 }
 
@@ -296,88 +284,65 @@ export interface Decision {
   readonly ship: boolean;
   readonly action: string;
   /** The mechanism the row says to measure next, when the table cannot conclude without it. */
-  readonly needs?: "T+method" | "BM25";
-  /** Row 8: the best-measured mechanism to ship as a stopgap while the embeddings spike runs. */
-  readonly stopgap?: "A" | "T+method" | "BM25";
+  readonly needs?: "T" | "T+method" | "BM25";
+  /** Row 6: the best-measured mechanism to ship as a stopgap while the embeddings spike runs. */
+  readonly stopgap?: "T" | "T+method" | "BM25";
 }
 
-/** DECISION_TABLE_IS_EXHAUSTIVE: the guidance-routing-design table, rows 0–7 (row 8 needs BM25). */
+/** DECISION_TABLE_IS_EXHAUSTIVE: the guidance-routing-design table, rows 1–6. */
 export function decide(input: DecisionInput, th: Thresholds): Decision {
-  const overBudget = input.bundleBytes > th.bundleBudgetBytes;
-  if (!overBudget) {
-    if (!input.A)
-      return {
-        row: null,
-        ship: false,
-        action: "Bundle within budget: measure A first.",
-      };
-    const { recallAt5: a, rulesAt5: rules } = input.A;
-    if (a >= th.A.recallAt5 && rules >= th.A.rulesAt5)
-      return { row: 1, ship: true, action: "Ship A." };
-    if (a >= th.A.recallAt5)
-      return {
-        row: 2,
-        ship: false,
-        action:
-          "Ship A. Patch the useWhen of missed rules on one half of the gold tasks, then re-score rules@5 on the held-out half; below the bar, go to row 5.",
-      };
-    if (a >= th.A.patchFloorAt5)
-      return {
-        row: 3,
-        ship: false,
-        action:
-          "Ship A and run the patch pass. Re-score the held-out half: keep A at the bar, apply row 2 if only rules miss, else go to row 5.",
-      };
-    if (!input.T)
-      return {
-        row: 4,
-        ship: false,
-        action: "Do not ship A. Measure T plus method (row 5 onward).",
-        needs: "T+method",
-      };
-  } else if (!input.T) {
+  const bar = th.T.recallAt10;
+  if (!input.T)
     return {
       row: null,
       ship: false,
+      needs: "T",
+      action: "Measure plain T first.",
+    };
+  if (input.T.recallAt10 >= bar)
+    return {
+      row: 1,
+      ship: true,
+      action:
+        "Keep plain T. The bundle lists no governing rows; agents read up to 10 bodies.",
+    };
+  if (!input.TMethod)
+    return {
+      row: 2,
+      ship: false,
       needs: "T+method",
       action:
-        "Row 0: whole bundle exceeds the budget, so A is skipped. Measure T plus method.",
+        "Plain T is below the bar: open a follow-up that restores the `method` rows as one optional composer input, and score T plus method (row 3).",
     };
-  }
-  const t = (input.T as { recallAt10: number }).recallAt10;
-  if (t >= th.T.recallAt10)
+  const tm = input.TMethod.recallAt10;
+  if (tm >= bar) return { row: 3, ship: true, action: "Keep T plus method." };
+  if (tm >= th.T.patchFloorAt10)
     return {
-      row: 5,
-      ship: true,
-      action: "Ship T plus method; agents read up to 10 bodies.",
-    };
-  if (t >= th.T.patchFloorAt10)
-    return {
-      row: 6,
+      row: 4,
       ship: false,
       action:
-        "Ship T and run the patch pass. Keep T if the held-out half reaches the bar, else go to row 7.",
+        "Run the patch pass. Keep T plus method if the held-out half reaches the bar, else go to row 5.",
     };
   if (!input.BM25)
     return {
-      row: 7,
+      row: 5,
       ship: false,
-      action: "Evaluate BM25 top-50 then select (row 7); below the bar, row 8.",
       needs: "BM25",
+      action:
+        "Evaluate BM25 top-50 then select; at the bar ship it, else row 6.",
     };
-  if (input.BM25.recallAt10 >= th.T.recallAt10)
-    return { row: 7, ship: true, action: "Ship BM25 top-50 then select." };
-  // Row 8: ship the best-measured mechanism (recall@10) as a stopgap; A is
-  // excluded past the bundle budget. Open the embeddings spike (approach C).
-  const candidates: ["A" | "T+method" | "BM25", number][] = [
-    ["T+method", t],
+  if (input.BM25.recallAt10 >= bar)
+    return { row: 5, ship: true, action: "Ship BM25 top-50 then select." };
+  // Row 6: ship the best-measured mechanism (recall@10) as a stopgap and open
+  // the embeddings spike (approach C).
+  const candidates: ["T" | "T+method" | "BM25", number][] = [
+    ["T", input.T.recallAt10],
+    ["T+method", tm],
     ["BM25", input.BM25.recallAt10],
   ];
-  if (!overBudget && input.A?.recallAt10 !== undefined)
-    candidates.push(["A", input.A.recallAt10]);
   const [stopgap, best] = candidates.reduce((x, y) => (y[1] > x[1] ? y : x));
   return {
-    row: 8,
+    row: 6,
     ship: false,
     stopgap,
     action: `Ship ${stopgap} (recall@10 ${best.toFixed(3)}) as a stopgap and open an embeddings spike (approach C) with this gold set as its acceptance test.`,

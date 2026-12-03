@@ -9,8 +9,8 @@
  *   - BLIND_SELECTOR: the selector sees only the task text and the rows the mechanism exposes, never the labels.
  *   - NO_INTERNAL_TEXT_COMMITTED: task titles and summaries are fetched at run time, never stored in gold.json.
  *   - MEAN_OF_RUNS: the verdict uses the mean of `--runs` (default thresholds.minRuns) selector runs.
- *   - EXIT_CODE_IS_VERDICT: 0 = the decision table ships the mechanism (row 1 or 5) or a --ceiling-only report; 1 = any other row; 3 = INCONCLUSIVE (the row needs a mechanism that was not measured, plain T was run (it is not in the table), or a read failed); 2 = bad arguments, before any model call.
- *   - ROW_0_FROM_THE_SERVED_BUNDLE: the bundle-size row reads `governingRender.wholeBytes`, and A is scored only when the bundle served the whole index (`governingRender.mode = whole-index`).
+ *   - EXIT_CODE_IS_VERDICT: 0 = the decision table ships the mechanism (row 1, 3 or 5) or a --ceiling-only report; 1 = any other row; 3 = INCONCLUSIVE (the row needs a mechanism that was not measured, A was run (a comparison, not a table row), or a read failed); 2 = bad arguments, before any model call.
+ *   - NO_ROW_DEPENDS_ON_BUNDLE_SIZE: the markdown bytes are reported, never read by a row; the response's `governingRender` is not read.
  *   - TOOL_PATH_IS_REAL: `--rows tool` captures a real `core__knowledge_index` result from an `/api/v1/ai/chat` stream of a graph that binds the tool.
  *   - RESULTS_NOT_COMMITTED: `--out <file>` writes the JSON scorecard wherever the caller chooses.
  * Side-effects: IO (HTTP reads to the node, model calls to its chat completions route or another OpenAI-compatible endpoint, optional --out file)
@@ -28,7 +28,6 @@ import {
   ceiling,
   chunkMessage,
   type Decision,
-  type DecisionInput,
   decide,
   type Gold,
   meanOfRuns,
@@ -54,11 +53,6 @@ interface CognitionBody {
   /** Pre-governing builds served the skill/guide/playbook subset here. */
   skillsIndex?: (Row & { title?: string })[];
   domainPointers: { domain: string; description: string | null }[];
-  /** Absent on pre-governing builds, which always rendered their index whole. */
-  governingRender?: {
-    mode: "whole-index" | "shelf-pointer";
-    wholeBytes: number;
-  };
 }
 
 type Mechanism = "A" | "T" | "T+method" | "BM25";
@@ -110,7 +104,7 @@ const MAX_MESSAGE_CHARS = process.env.EVAL_MAX_MESSAGE_CHARS
     : 3900;
 /** Only `--ceiling-only` runs without a selector endpoint: it reports the reachable recall ceiling and exits. */
 const CEILING_ONLY = process.argv.includes("--ceiling-only");
-const MECHANISM = (argOf("--mechanism") ?? "A") as Mechanism;
+const MECHANISM = (argOf("--mechanism") ?? "T") as Mechanism;
 const RUNS = Number(argOf("--runs") ?? th.minRuns);
 /**
  * `bundle` (default) reads the live cognition bundle; `tool` captures a real
@@ -119,9 +113,7 @@ const RUNS = Number(argOf("--runs") ?? th.minRuns);
  */
 const ROWS = argOf("--rows") ?? "bundle";
 const TOOL_GRAPH = process.env.EVAL_TOOL_GRAPH ?? "brain";
-/** Override the bundle bytes for row 0 (e.g. rows from a file against a pre-governing build). */
-const BUNDLE_BYTES = argOf("--bundle-bytes");
-/** Comma-separated earlier `--out` cards whose means join this run's in the decision table (rows 7–8 compare mechanisms). */
+/** Comma-separated earlier `--out` cards whose means join this run's in the decision table (rows 5–6 compare mechanisms). */
 const PRIOR = argOf("--prior");
 const OUT = argOf("--out");
 
@@ -304,13 +296,8 @@ async function toolRows(): Promise<{ rows: Row[]; truncated: boolean }> {
 
 async function main(): Promise<void> {
   const cognition = await get<CognitionBody>(BASE, KEY, "/api/v1/cognition");
-  // ROW_0_FROM_THE_SERVED_BUNDLE: the whole-index render size, not the served markdown.
-  const bundleBytes = BUNDLE_BYTES
-    ? Number(BUNDLE_BYTES)
-    : (cognition.governingRender?.wholeBytes ??
-      new TextEncoder().encode(cognition.markdown).byteLength);
-  const wholeIndexServed =
-    (cognition.governingRender?.mode ?? "whole-index") === "whole-index";
+  // Informational only: no decision-table row depends on the bundle size.
+  const bundleBytes = new TextEncoder().encode(cognition.markdown).byteLength;
   let rows: Row[];
   let rowsSource: string;
   if (ROWS === "tool") {
@@ -401,43 +388,32 @@ async function main(): Promise<void> {
     runs.map((r) => r.score),
     th.minRuns
   );
-  // Plain T is informational: the table's T rows are defined for T plus `method`.
-  // A is scored only when the bundle actually served the whole index.
+  // A is a comparison, not a table row. T, T plus `method` and BM25 are the table's mechanisms.
   const measured = new Map<Mechanism, RunScore>();
   for (const file of PRIOR ? PRIOR.split(",") : []) {
     const prior = JSON.parse(readFileSync(file, "utf8")) as PriorCard;
     measured.set(prior.mechanism, prior.mean);
   }
   measured.set(MECHANISM, mean);
-  const a = measured.get("A");
-  const t = measured.get("T+method");
+  const t = measured.get("T");
+  const tm = measured.get("T+method");
   const bm = measured.get("BM25");
-  const input: DecisionInput | null =
-    MECHANISM === "T"
-      ? null
-      : {
-          bundleBytes,
-          ...(a && wholeIndexServed
-            ? {
-                A: {
-                  recallAt5: a.recallAt5,
-                  rulesAt5: a.rulesAt5,
-                  recallAt10: a.recallAt10,
-                },
-              }
-            : {}),
-          ...(t ? { T: { recallAt10: t.recallAt10 } } : {}),
-          ...(bm ? { BM25: { recallAt10: bm.recallAt10 } } : {}),
-        };
-  const decision: Decision = input
-    ? decide(input, th)
-    : {
-        row: null,
-        ship: false,
-        action:
-          "Plain T is not in the decision table; its rows apply to T plus method.",
-        needs: "T+method",
-      };
+  const decision: Decision =
+    MECHANISM === "A"
+      ? {
+          row: null,
+          ship: false,
+          action:
+            "A is a comparison, not a decision-table row; run T, T+method or BM25.",
+        }
+      : decide(
+          {
+            ...(t ? { T: { recallAt10: t.recallAt10 } } : {}),
+            ...(tm ? { TMethod: { recallAt10: tm.recallAt10 } } : {}),
+            ...(bm ? { BM25: { recallAt10: bm.recallAt10 } } : {}),
+          },
+          th
+        );
   const inconclusive = decision.row === null || decision.needs !== undefined;
 
   const card = {

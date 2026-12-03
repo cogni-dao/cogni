@@ -11,6 +11,16 @@
  * @public
  */
 
+// Goals section (task.0226): the shared store Release owns the goals read and
+// its text, so the private copy re-exports them instead of keeping a second
+// renderer. The shared session-bundle composer's `@cogni/knowledge-store` peer
+// resolves to this barrel and calls `renderGoalsLines` from here. Retires with
+// the private-store swap for the Release.
+export {
+  type GoalsSection,
+  renderGoalsLines,
+  resolveGoals,
+} from "@cogni/shared-knowledge-store";
 // Capability factories (shared across all nodes)
 export { createKnowledgeCapability } from "./capability.js";
 // Domain types & schemas

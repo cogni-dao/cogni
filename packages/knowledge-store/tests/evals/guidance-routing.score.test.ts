@@ -203,32 +203,25 @@ describe("bm25Rank — the row-7 lexical prefilter", () => {
 });
 
 describe("decide — the design's decision table", () => {
-  const A = (recallAt5: number, rulesAt5: number) => ({ recallAt5, rulesAt5 });
-  const small = 50_800;
+  const T = (recallAt10: number) => ({ recallAt10 });
   const cases: [string, Parameters<typeof decide>[0], number][] = [
+    ["row 1: keep plain T", { T: T(0.86) }, 1],
+    ["row 2: plain T below the bar scores T plus method", { T: T(0.8) }, 2],
+    ["row 3: keep T plus method", { T: T(0.8), TMethod: T(0.86) }, 3],
     [
-      "row 0: bundle over budget skips A",
-      {
-        bundleBytes: 70_000,
-        A: A(0.95, 0.95),
-        T: { recallAt10: 0.9 },
-      },
+      "row 4: T plus method in the patch band",
+      { T: T(0.8), TMethod: T(0.82) },
+      4,
+    ],
+    [
+      "row 5: T plus method below the floor evaluates BM25",
+      { T: T(0.7), TMethod: T(0.7) },
       5,
     ],
-    ["row 1: ship A", { bundleBytes: small, A: A(0.88, 0.79) }, 1],
-    ["row 2: A with weak rules", { bundleBytes: small, A: A(0.85, 0.6) }, 2],
-    ["row 3: A in the patch band", { bundleBytes: small, A: A(0.72, 0.9) }, 3],
-    ["row 4: A below the floor", { bundleBytes: small, A: A(0.5, 0.9) }, 4],
-    ["row 5: ship T", { bundleBytes: 70_000, T: { recallAt10: 0.86 } }, 5],
     [
-      "row 6: T in the patch band",
-      { bundleBytes: 70_000, T: { recallAt10: 0.82 } },
+      "row 6: BM25 below the bar",
+      { T: T(0.7), TMethod: T(0.7), BM25: T(0.6) },
       6,
-    ],
-    [
-      "row 7: T below the floor",
-      { bundleBytes: 70_000, T: { recallAt10: 0.7 } },
-      7,
     ],
   ];
   for (const [name, input, row] of cases) {
@@ -237,60 +230,49 @@ describe("decide — the design's decision table", () => {
     });
   }
 
-  it("row 7 needs BM25; BM25 at the bar ships it", () => {
-    const T = { recallAt10: 0.49 };
-    const Afail = { recallAt5: 0.6, rulesAt5: 0.63 };
-    expect(
-      decide({ bundleBytes: small, A: Afail, T }, thresholds)
-    ).toMatchObject({
-      row: 7,
+  it("row 2 needs T plus method; row 5 needs BM25 and ships it at the bar", () => {
+    expect(decide({ T: T(0.8) }, thresholds)).toMatchObject({
+      row: 2,
+      needs: "T+method",
+    });
+    const measured = { T: T(0.7), TMethod: T(0.7) };
+    expect(decide(measured, thresholds)).toMatchObject({
+      row: 5,
       needs: "BM25",
     });
-    expect(
-      decide(
-        { bundleBytes: small, A: Afail, T, BM25: { recallAt10: 0.9 } },
-        thresholds
-      )
-    ).toMatchObject({ row: 7, ship: true });
+    expect(decide({ ...measured, BM25: T(0.9) }, thresholds)).toMatchObject({
+      row: 5,
+      ship: true,
+    });
   });
 
-  it("row 8: BM25 below the bar names the best-measured stopgap, excluding A past the budget", () => {
-    const measured = {
-      A: { recallAt5: 0.6, rulesAt5: 0.63, recallAt10: 0.745 },
-      T: { recallAt10: 0.49 },
-      BM25: { recallAt10: 0.6 },
-    };
+  it("row 6 names the best-measured stopgap", () => {
     expect(
-      decide({ bundleBytes: small, ...measured }, thresholds)
-    ).toMatchObject({ row: 8, ship: false, stopgap: "A" });
+      decide({ T: T(0.5), TMethod: T(0.7), BM25: T(0.6) }, thresholds)
+    ).toMatchObject({ row: 6, ship: false, stopgap: "T+method" });
     expect(
-      decide({ bundleBytes: 70_000, ...measured }, thresholds)
-    ).toMatchObject({ row: 8, stopgap: "BM25" });
+      decide({ T: T(0.75), TMethod: T(0.7), BM25: T(0.6) }, thresholds)
+    ).toMatchObject({ row: 6, stopgap: "T" });
   });
 
-  it("row 4 names the mechanism still to measure; row 1 needs nothing", () => {
-    expect(
-      decide({ bundleBytes: small, A: A(0.5, 0.9) }, thresholds).needs
-    ).toBe("T+method");
-    expect(
-      decide({ bundleBytes: small, A: A(0.88, 0.79) }, thresholds).needs
-    ).toBeUndefined();
+  it("ships only on rows 1, 3 and 5-at-the-bar", () => {
+    expect(decide({ T: T(0.86) }, thresholds).ship).toBe(true);
+    expect(decide({ T: T(0.8), TMethod: T(0.86) }, thresholds).ship).toBe(true);
+    expect(decide({ T: T(0.8), TMethod: T(0.82) }, thresholds).ship).toBe(
+      false
+    );
   });
 
-  it("ships only on rows 1 and 5", () => {
-    expect(
-      decide({ bundleBytes: small, A: A(0.88, 0.79) }, thresholds).ship
-    ).toBe(true);
-    expect(
-      decide({ bundleBytes: small, A: A(0.85, 0.6) }, thresholds).ship
-    ).toBe(false);
+  it("is inconclusive until plain T is measured", () => {
+    expect(decide({ TMethod: T(0.9) }, thresholds)).toMatchObject({
+      row: null,
+      needs: "T",
+    });
+    expect(decide({}, thresholds).row).toBe(null);
   });
 
-  it("is inconclusive when the mechanism the row needs was not measured", () => {
-    expect(
-      decide({ bundleBytes: 70_000, A: A(0.9, 0.9) }, thresholds).row
-    ).toBe(null);
-    expect(decide({ bundleBytes: small }, thresholds).row).toBe(null);
+  it("depends on no bundle size: the input carries none", () => {
+    expect(Object.keys(thresholds)).not.toContain("bundleBudgetBytes");
   });
 });
 
@@ -309,10 +291,9 @@ describe("committed gold set and thresholds", () => {
     ]);
   });
 
-  it("pins the bar: recall@5 0.80, rules@5 0.75, mean of 2 runs, 64 KiB budget", () => {
-    expect(thresholds.A.recallAt5).toBe(0.8);
-    expect(thresholds.A.rulesAt5).toBe(0.75);
+  it("pins the bar: recall@10 0.85, patch floor 0.80, mean of 2 runs", () => {
+    expect(thresholds.T.recallAt10).toBe(0.85);
+    expect(thresholds.T.patchFloorAt10).toBe(0.8);
     expect(thresholds.minRuns).toBe(2);
-    expect(thresholds.bundleBudgetBytes).toBe(65_536);
   });
 });
