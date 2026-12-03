@@ -177,6 +177,11 @@
     "node": "22.x"
   },
   "pnpm": {
+    "peerDependencyRules": {
+      "allowedVersions": {
+        "@cogni-dao/knowledge-base>@cogni/knowledge-store": "0.0.0"
+      }
+    },
     "overrides": {
       "@opentelemetry/api": "1.9.1",
       "ethers": "5.7.2"
