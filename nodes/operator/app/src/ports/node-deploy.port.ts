@@ -85,6 +85,16 @@ export interface ReleaseRow extends WorkloadKey {
       }
     | undefined;
   /**
+   * The latest pre-attempt dependency wait (bug.5682): why the sequencer has not started an attempt.
+   * Observability only; it never gates a decision and is overwritten when the reason changes.
+   */
+  readonly dependencyWait?:
+    | {
+        readonly reason: string;
+        readonly at: string;
+      }
+    | undefined;
+  /**
    * The spec to deploy. While `spec.imagePending` is true its image is the tag node CI publishes at
    * `sourceSha` and NO create may be sent; once the digest is pinned the store returns the spec with that
    * digest as `image` and no `imagePending` (see `pinResolvedImage`).
@@ -589,6 +599,11 @@ export interface StorePort {
     releaseId: string,
     refusal: NonNullable<ReleaseRow["admissionRefusal"]>
   ): Promise<ReleaseRow>;
+  /** Record why a release waits before its first attempt (bug.5682). Best effort; the reason is value-free. */
+  noteDependencyWait(
+    releaseId: string,
+    wait: NonNullable<ReleaseRow["dependencyWait"]>
+  ): Promise<void>;
   /** Accepted source-wide OCI identity, independent of target environment. */
   acceptedBundle(release: ReleaseRow): Promise<string | undefined>;
   /** Atomically seal spec + primary digest under the source lock; undefined means another bundle won. */

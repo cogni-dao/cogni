@@ -5,8 +5,9 @@
  * Module: `@tests/unit/adapters/node-deploy/node-runtime-secrets`
  * Purpose: Prove the sequencer reads a node's runtime secrets through the EXISTING custody path
  *   (OpenBao -> ESO -> Secret): it is the one writer of ONE ExternalSecret `nd-<slug>-env` in its own
- *   namespace with EXPLICIT `data:` entries for exactly the declared keys (never `dataFrom: extract`),
- *   waits a bounded time for Ready, refuses denylisted keys, and never returns a half set (task.5405).
+ *   namespace whose spec is one extract of the node's own bucket (bug.5682: no release changes it),
+ *   waits a bounded time for Ready, returns exactly the declared keys, refuses denylisted keys, and never
+ *   returns a half set (task.5405).
  *   The Kubernetes client is faked.
  * Side-effects: none
  */
@@ -126,19 +127,37 @@ describe("EsoNodeRuntimeSecrets", () => {
     refreshInterval: "5m",
     secretStoreRef: { kind: "ClusterSecretStore", name: "openbao-backend" },
     target: { name: "nd-poly-env", creationPolicy: "Owner" },
+    dataFrom: [{ extract: { key: "production/poly" } }],
+  };
+  const migrationEntry = {
+    secretKey: "DATABASE_MIGRATION_URL",
+    remoteRef: {
+      key: "production/poly-database-migration",
+      property: "DATABASE_MIGRATION_URL",
+    },
+  };
+  /** The per-key list every node-env object held before bug.5682. */
+  const legacySpec = {
+    refreshInterval: "5m",
+    secretStoreRef: { kind: "ClusterSecretStore", name: "openbao-backend" },
+    target: { name: "nd-poly-env", creationPolicy: "Owner" },
     data: [
       {
         secretKey: "AUTH_SECRET",
         remoteRef: { key: "production/poly", property: "AUTH_SECRET" },
       },
       {
-        secretKey: "PAPER_ENFORCE_MODE",
-        remoteRef: { key: "production/poly", property: "PAPER_ENFORCE_MODE" },
+        secretKey: "STALE_KEY_FROM_A_BRANCH",
+        remoteRef: {
+          key: "production/poly",
+          property: "STALE_KEY_FROM_A_BRANCH",
+        },
       },
+      migrationEntry,
     ],
   };
 
-  it("creates nd-<slug>-env in its OWN namespace with one explicit data entry per declared key, and NO dataFrom extract", async () => {
+  it("creates nd-<slug>-env in its OWN namespace as one extract of the node's own bucket, with no per-key list", async () => {
     const f = fake({
       secret: { AUTH_SECRET: "a", PAPER_ENFORCE_MODE: "true" },
       conditions: READY,
@@ -153,7 +172,7 @@ describe("EsoNodeRuntimeSecrets", () => {
       spec: goodSpec,
     });
     const spec = (f.created[0] as { spec: Record<string, unknown> }).spec;
-    expect(spec).not.toHaveProperty("dataFrom");
+    expect(spec).not.toHaveProperty("data");
     for (const c of f.calls) expect(c).toContain(NS);
     expect(f.calls.some((c) => c.startsWith("secret "))).toBe(true);
   });
@@ -178,10 +197,14 @@ describe("EsoNodeRuntimeSecrets", () => {
         spec: {
           ...goodSpec,
           target: { ...goodSpec.target, deletionPolicy: "Retain" },
-          data: goodSpec.data.map((d) => ({
-            ...d,
-            remoteRef: { ...d.remoteRef, conversionStrategy: "Default" },
-          })),
+          dataFrom: [
+            {
+              extract: {
+                key: "production/poly",
+                conversionStrategy: "Default",
+              },
+            },
+          ],
         },
         resourceVersion: "9",
       },
@@ -193,11 +216,11 @@ describe("EsoNodeRuntimeSecrets", () => {
     expect(f.replaced).toHaveLength(0);
   });
 
-  it("a changed key set, a different bucket, or a leftover dataFrom extract is replaced with its resourceVersion", async () => {
+  it("a legacy per-key list, a different bucket or interval is replaced (with its resourceVersion) by the one extract", async () => {
     for (const existing of [
-      { ...goodSpec, data: goodSpec.data.slice(0, 1) },
+      legacySpec,
       { ...goodSpec, refreshInterval: "1h" },
-      { ...goodSpec, dataFrom: [{ extract: { key: "production/poly" } }] },
+      { ...goodSpec, dataFrom: [{ extract: { key: "production/other" } }] },
     ]) {
       const f = fake({
         existing: { spec: existing, resourceVersion: "9" },
@@ -206,37 +229,54 @@ describe("EsoNodeRuntimeSecrets", () => {
       });
       await f.port.read("production", "poly", KEYS);
       expect(f.replaced).toHaveLength(1);
-      expect(
-        (f.replaced[0] as { metadata: { resourceVersion: string } }).metadata
-          .resourceVersion
-      ).toBe("9");
-      expect(
-        (f.replaced[0] as { spec: Record<string, unknown> }).spec
-      ).not.toHaveProperty("dataFrom");
+      const replaced = f.replaced[0] as {
+        metadata: { resourceVersion: string };
+        spec: { dataFrom: unknown; data?: { secretKey: string }[] };
+      };
+      expect(replaced.metadata.resourceVersion).toBe("9");
+      expect(replaced.spec.dataFrom).toEqual(goodSpec.dataFrom);
+      // The stale branch key is gone; only the migration entry a release asked for survives.
+      expect((replaced.spec.data ?? []).map((d) => d.secretKey)).toEqual(
+        existing === legacySpec ? ["DATABASE_MIGRATION_URL"] : []
+      );
     }
   });
 
-  it("a rewrite only ADDS keys: a sibling workload's key is kept (story.5159)", async () => {
-    const sibling = {
-      secretKey: "SIBLING_ONLY_KEY",
-      remoteRef: { key: "production/poly", property: "SIBLING_ONLY_KEY" },
-    };
+  it("bug.5682: no release changes the spec — a key one release declares never fails another release", async () => {
     const f = fake({
-      existing: {
-        spec: { ...goodSpec, data: [goodSpec.data[0], sibling] },
-        resourceVersion: "9",
-      },
       secret: { AUTH_SECRET: "a", PAPER_ENFORCE_MODE: "true" },
       conditions: READY,
     });
-    await f.port.read("production", "poly", KEYS);
-    expect(f.replaced).toHaveLength(1);
-    const keys = (
-      f.replaced[0] as { spec: { data: { secretKey: string }[] } }
-    ).spec.data.map((d) => d.secretKey);
-    expect(new Set(keys)).toEqual(
-      new Set(["AUTH_SECRET", "PAPER_ENFORCE_MODE", "SIBLING_ONLY_KEY"])
-    );
+    // A branch declares a key with no value: it waits, naming the key, and the object is unchanged.
+    await expect(
+      f.port.read("production", "poly", [...KEYS, "BRANCH_ONLY_KEY"])
+    ).rejects.toMatchObject({
+      code: "missing_keys",
+      keys: ["BRANCH_ONLY_KEY"],
+    });
+    // The next release without that key reads normally; the spec was never rewritten.
+    await expect(f.port.read("production", "poly", KEYS)).resolves.toEqual({
+      AUTH_SECRET: "a",
+      PAPER_ENFORCE_MODE: "true",
+    });
+    expect(f.created).toHaveLength(1);
+    expect(f.replaced).toHaveLength(0);
+  });
+
+  it("the migration entry is added when a release asks for it and kept for a worker that does not", async () => {
+    const f = fake({
+      secret: { AUTH_SECRET: "a", DATABASE_MIGRATION_URL: "postgres://m" },
+      conditions: READY,
+    });
+    await f.port.read("production", "poly", [
+      "AUTH_SECRET",
+      "DATABASE_MIGRATION_URL",
+    ]);
+    expect(f.created[0]).toMatchObject({
+      spec: { ...goodSpec, data: [migrationEntry] },
+    });
+    await f.port.read("production", "poly", ["AUTH_SECRET"]);
+    expect(f.replaced).toHaveLength(0);
   });
 
   it("waits a bounded time for Ready, then reads", async () => {
@@ -260,7 +300,7 @@ describe("EsoNodeRuntimeSecrets", () => {
     expect(f.calls.some((c) => c.startsWith("secret "))).toBe(false);
   });
 
-  it("a declared key with no OpenBao property: Ready=False fails fast with ESO's reason, no values", async () => {
+  it("an ExternalSecret ESO cannot sync (for example no bucket yet): Ready=False fails fast with ESO's reason, no values", async () => {
     const f = fake({
       secret: { AUTH_SECRET: "a" },
       conditions: [
@@ -268,7 +308,7 @@ describe("EsoNodeRuntimeSecrets", () => {
           type: "Ready",
           status: "False",
           reason: "SecretSyncedError",
-          message: "property PAPER_ENFORCE_MODE not found at production/poly",
+          message: "could not get secret data from provider",
         },
       ],
     });

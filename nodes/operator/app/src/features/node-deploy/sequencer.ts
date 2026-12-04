@@ -430,6 +430,15 @@ interface CutoverWatch {
 const ROLLBACK_PENDING = "rollback_pending: ";
 
 class DependencyNotReady extends Error {}
+
+/**
+ * The dependency-wait reason for a node runtime secrets read (bug.5682). The adapter's message names keys
+ * or ESO's own reason and never a value (NO_VALUES_IN_ERRORS), so it is safe to log and to show on the
+ * release; the bare code alone hid which key a release was waiting on.
+ */
+function nodeRuntimeSecretsWait(error: NodeRuntimeSecretsError): string {
+  return `node runtime secrets ${error.code}: ${error.message}`.slice(0, 300);
+}
 class InvalidArtifactSet extends Error {}
 
 interface ResolvedRuntime {
@@ -449,6 +458,8 @@ export class NodeDeploySequencer {
   private readonly lastGraceLogAt = new Map<string, number>();
   /** Last persisted step signature per attempt, so a poll loop writes one timeline row, not hundreds. */
   private readonly lastStep = new Map<string, string>();
+  /** releaseId -> the last persisted pre-attempt wait reason (bug.5682). */
+  private readonly lastWait = new Map<string, string>();
   /**
    * bug.5587 STEP_NEVER_WAITS: per proving attempt id, the start of its unbroken `/version` 404 run and
    * its last progress note. In memory: a restart restarts both, which only delays a strike or a note.
@@ -670,6 +681,7 @@ export class NodeDeploySequencer {
         await this.emit(key, release, undefined, "dependency", "waiting", {
           reason: error.message,
         });
+        await this.noteWait(key, release, error.message);
         return "waiting_dependency";
       }
       throw error;
@@ -726,6 +738,7 @@ export class NodeDeploySequencer {
       await this.emit(key, release, undefined, "dependency", "waiting", {
         reason: "mesh_not_ready",
       });
+      await this.noteWait(key, release, "mesh_not_ready");
       return "waiting_dependency";
     }
 
@@ -1239,9 +1252,7 @@ export class NodeDeploySequencer {
         );
       } catch (error) {
         if (error instanceof NodeRuntimeSecretsError)
-          throw new DependencyNotReady(
-            `node runtime secrets ${error.code}${error.keys.length > 0 ? `: ${error.keys.join(", ")}` : ""}`
-          );
+          throw new DependencyNotReady(nodeRuntimeSecretsWait(error));
         throw error;
       }
       try {
@@ -1271,9 +1282,7 @@ export class NodeDeploySequencer {
       ]);
     } catch (error) {
       if (error instanceof NodeRuntimeSecretsError)
-        throw new DependencyNotReady(
-          `node runtime secrets ${error.code}${error.keys.length > 0 ? `: ${error.keys.join(", ")}` : ""}`
-        );
+        throw new DependencyNotReady(nodeRuntimeSecretsWait(error));
       throw error;
     }
     // ONE derivation (CD2, task.5432): the SAME input gives the env and the substrate binding, so the mesh
@@ -4088,6 +4097,44 @@ export class NodeDeploySequencer {
         "node_deploy_step_persist_failed"
       );
       if (requiredPersistence) throw error;
+    }
+  }
+
+  /**
+   * Persist why a release waits before its first attempt (bug.5682), so `GET /deploy/workloads` can say
+   * it: a pre-attempt wait has no attempt timeline. Written only when the reason changes; observability
+   * only, so a failed write is logged and never changes the decision.
+   */
+  private async noteWait(
+    key: WorkloadKey,
+    release: ReleaseRow,
+    reason: string
+  ): Promise<void> {
+    const text = reason.slice(0, 600);
+    if (
+      (this.lastWait.get(release.id) ?? release.dependencyWait?.reason) === text
+    )
+      return;
+    if (this.lastWait.size > 500) this.lastWait.clear();
+    this.lastWait.set(release.id, text);
+    try {
+      await this.d.store.noteDependencyWait(release.id, {
+        reason: text,
+        at: new Date(this.d.clock.now()).toISOString(),
+      });
+    } catch (error) {
+      this.lastWait.delete(release.id);
+      this.d.log.warn(
+        {
+          component: "node-deploy-sequencer",
+          nodeId: key.nodeId,
+          env: key.env,
+          workload: key.workload,
+          releaseId: release.id,
+          error: errText(error).slice(0, 300),
+        },
+        "node_deploy_wait_persist_failed"
+      );
     }
   }
 

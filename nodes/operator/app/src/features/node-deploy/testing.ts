@@ -189,6 +189,14 @@ export class MemoryStore implements StorePort {
     this.releases.set(releaseId, next);
     return next;
   }
+  async noteDependencyWait(
+    releaseId: string,
+    wait: NonNullable<ReleaseRow["dependencyWait"]>
+  ): Promise<void> {
+    const cur = this.releases.get(releaseId);
+    if (cur)
+      this.releases.set(releaseId, { ...cur, dependencyWait: { ...wait } });
+  }
   async refuseAdmission(
     releaseId: string,
     refusal: NonNullable<ReleaseRow["admissionRefusal"]>
