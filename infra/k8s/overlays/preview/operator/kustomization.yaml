@@ -24,7 +24,7 @@ namePrefix: operator-
 images:
   - name: ghcr.io/cogni-dao/cogni-template
     newName: ghcr.io/cogni-dao/cogni-template
-    digest: "sha256:b6730ee296e897779a12efc0418973062205beb040600155a23262b45b1ab3bc"
+    digest: "sha256:508ac5dc34c3e3399537610ffb008c0a69bad826bbbd690f9356d7d36935fce9"
 patches:
   - target:
       kind: ExternalSecret
