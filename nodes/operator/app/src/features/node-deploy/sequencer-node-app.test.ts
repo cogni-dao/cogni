@@ -1222,6 +1222,24 @@ describe("a half env is never deployed (NO_HALF_ENV)", () => {
     expect(String(waiting?.fields.reason)).toContain("AUTH_SECRET");
     // never a value in any log line
     expect(JSON.stringify(h.log.lines)).not.toContain("value-of-");
+    // bug.5682: the wait reason is on the release, so GET /deploy/workloads can say why it is queued
+    const desired = await h.store.getDesired(h.key(POLY_ID, "canary"));
+    const queued = await h.store.getRelease(desired?.releaseId ?? "");
+    expect(queued?.dependencyWait?.reason).toContain(
+      "node runtime secrets missing_keys: required keys missing:"
+    );
+    expect(queued?.dependencyWait?.reason).toContain("EVM_RPC_URL");
+    expect(
+      buildWorkloadView({
+        desired: {
+          workload: "canary",
+          state: "running",
+          releaseId: queued?.id ?? "",
+        },
+        release: queued,
+        attemptsNewestFirst: [],
+      }).desired.waitReason
+    ).toBe(queued?.dependencyWait?.reason);
     // once the keys exist the very next tick deploys, with the same release
     h.runtimeSecrets.bucket.EVM_RPC_URL = "rpc";
     h.runtimeSecrets.bucket.AUTH_SECRET = "auth";

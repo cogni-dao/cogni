@@ -189,6 +189,8 @@ export const DeployReleaseTimelineSchema = z.object({
   serving: z.boolean(),
   releaseState: DeployReleaseStateSchema,
   parkedReason: z.string().nullable(),
+  /** While `queued`: why the sequencer has not started an attempt yet (bug.5682); absent on older responses. */
+  waitReason: z.string().nullable().optional(),
   /** Terminal verdict, including while an older paid effect is still being recovered. */
   admissionRefusal: AdmissionRefusalSchema.nullable().optional(),
   /** Terminal admission refusal time; absent on older responses. */
@@ -208,6 +210,8 @@ export const DeployWorkloadViewSchema = z.object({
     sourceSha: z.string().optional(),
     releaseState: DeployReleaseStateSchema,
     parkedReason: z.string().nullable(),
+    /** While `queued`: why no attempt has started yet (bug.5682); absent on older responses. */
+    waitReason: z.string().nullable().optional(),
     admissionRefusal: AdmissionRefusalSchema.nullable().optional(),
     /** Terminal admission refusal time; absent on older responses. */
     admissionRefusedAt: z.string().datetime().nullable().optional(),

@@ -7,19 +7,24 @@
  *   (ESO) -> a Kubernetes Secret — how the node-deploy sequencer reads the runtime secrets of a node app
  *   so the app runs with the SAME env the Crossplane lane gave it (task.5405).
  * Scope: Per read: ensure ONE ExternalSecret `nd-<slug>-env` in the sequencer's OWN dedicated namespace
- *   (`NODE_DEPLOY_SECRETS_NAMESPACE`, `cogni-node-deploy-<env>`) with one explicit `data:` entry per
- *   DECLARED key, wait a bounded time for it to be Ready, then read its target Secret `nd-<slug>-env`.
+ *   (`NODE_DEPLOY_SECRETS_NAMESPACE`, `cogni-node-deploy-<env>`) that extracts the node's own bucket,
+ *   wait a bounded time for it to be Ready, then read its target Secret `nd-<slug>-env` and return
+ *   exactly the declared keys.
  *   No OpenBao login, no new OpenBao role, no root token: ESO's own `eso-reader` role (ClusterSecretStore
  *   `openbao-backend`) is the ONLY reader of OpenBao, exactly as for every other ExternalSecret.
  * Invariants:
  *   - CUSTODY_STAYS_IN_OPENBAO: the value lives at `cogni/<env>/<slug>` (DATABASE_MIGRATION_URL alone at
  *     `cogni/<env>/<slug>-database-migration`, task.5408); the Kubernetes Secret is the
  *     ESO-rendered view (`creationPolicy: Owner`, 5m refresh), never an authority.
- *   - ONLY_DECLARED_KEYS_ARE_RENDERED: the ExternalSecret lists `data:` entries
- *     (`remoteRef: {key: <env>/<slug>, property: K}`) for EXACTLY the caller's key list and has NO
- *     `dataFrom: extract`, so a fleet-inherited key that sits in the bucket is never copied into the
- *     cluster Secret, let alone into an env. A declared key with no property makes the ExternalSecret
- *     not Ready, which is `unavailable` (nothing is paid).
+ *   - ONE_SPEC_PER_NODE_ENV (bug.5682, CD3/CD5): the spec is `dataFrom: [{extract: <env>/<slug>}]` plus,
+ *     once any release asked for it, the one `data:` entry for DATABASE_MIGRATION_URL. No release adds
+ *     or removes keys, so one release's key set can never make the object fail for another SHA. (The old
+ *     per-key `data:` list grew with every release and was never shrunk: one flighted key with no value
+ *     failed the whole object and blocked every later release of that node in that env.)
+ *   - ONLY_DECLARED_KEYS_LEAVE: the rendered Secret holds the node's bucket on THIS cluster; `read`
+ *     returns exactly the caller's declared keys, and denylisted keys are refused before any call. The
+ *     admission policy binds the extract to the target's own bucket (`nd-<slug>-env` -> `<env>/<slug>`).
+ *   - MISSING_KEYS_ARE_NAMED: an absent or empty declared key throws `missing_keys` with its NAME.
  *   - SEQUENCER_IS_THE_ONE_WRITER_OF_THE_EXTERNALSECRET (CD4): it creates or updates only
  *     `nd-<slug>-env` in its own namespace; the Role grants externalsecrets verbs there and nowhere else.
  *   - DENIED_KEYS_ARE_REFUSED: a requested key on `OFF_CLUSTER_WORKLOAD_DENIED_KEYS` (or not a valid env
@@ -102,7 +107,7 @@ export const bucketFor = (env: string, slug: string, key: string): string =>
     ? `${env}/${slug}-database-migration`
     : `${env}/${slug}`;
 
-function desiredSpec(env: string, slug: string, keys: readonly string[]) {
+function desiredSpec(env: string, slug: string, migration: boolean) {
   return {
     refreshInterval: REFRESH_INTERVAL,
     secretStoreRef: STORE,
@@ -110,10 +115,21 @@ function desiredSpec(env: string, slug: string, keys: readonly string[]) {
       name: nodeEnvSecretName(slug),
       creationPolicy: "Owner",
     },
-    data: [...keys].sort().map((key) => ({
-      secretKey: key,
-      remoteRef: { key: bucketFor(env, slug, key), property: key },
-    })),
+    dataFrom: [{ extract: { key: `${env}/${slug}` } }],
+    // An empty `data` is omitted, not sent: the API server may drop it, and then no read would match.
+    ...(migration
+      ? {
+          data: [
+            {
+              secretKey: MIGRATION_KEY,
+              remoteRef: {
+                key: bucketFor(env, slug, MIGRATION_KEY),
+                property: MIGRATION_KEY,
+              },
+            },
+          ],
+        }
+      : {}),
   };
 }
 
@@ -186,7 +202,7 @@ export class EsoNodeRuntimeSecrets implements NodeRuntimeSecretsPort {
         `keys may not be delivered to an off-cluster workload: ${denied.join(", ")}`,
         denied
       );
-    await this.ensureExternalSecret(env, slug, wanted);
+    await this.ensureExternalSecret(env, slug, wanted.includes(MIGRATION_KEY));
     await this.awaitReady(slug);
     const values = await this.readTarget(slug);
 
@@ -210,12 +226,11 @@ export class EsoNodeRuntimeSecrets implements NodeRuntimeSecretsPort {
   private async ensureExternalSecret(
     env: string,
     slug: string,
-    keys: readonly string[]
+    wantsMigration: boolean
   ): Promise<void> {
     const name = nodeEnvSecretName(slug);
-    const spec = desiredSpec(env, slug, keys);
     const ns = this.deps.namespace;
-    const body = (resourceVersion?: string) => ({
+    const body = (spec: unknown, resourceVersion?: string) => ({
       apiVersion: `${GROUP}/${VERSION}`,
       kind: "ExternalSecret",
       metadata: {
@@ -238,40 +253,37 @@ export class EsoNodeRuntimeSecrets implements NodeRuntimeSecretsPort {
             VERSION,
             ns,
             PLURAL,
-            body()
+            body(desiredSpec(env, slug, wantsMigration))
           );
         } catch (error) {
           if (statusCode(error) !== 409) throw error; // a racing creator won: reconcile below next read
         }
         return;
       }
-      const actual = existing.spec as { dataFrom?: unknown[] } | undefined;
-      // `dataFrom` must be gone: a leftover `extract` would render the WHOLE bucket again.
-      if (!covers(existing.spec, spec) || (actual?.dataFrom?.length ?? 0) > 0) {
-        // One ExternalSecret serves every workload of the node (app, canary, test envs). Workloads at
-        // different SHAs can want different key sets, so a rewrite only ever ADDS keys: shrinking it
-        // would strip a key a sibling still needs (story.5159: a te lane removed the app's key).
-        const kept = (
-          (existing.spec as { data?: { secretKey?: unknown }[] } | undefined)
-            ?.data ?? []
-        )
-          .map((d) => d.secretKey)
-          .filter(
-            (k): k is string =>
-              typeof k === "string" &&
-              ENV_NAME.test(k) &&
-              isOffClusterWorkloadSecretKey(k)
-          );
-        const merged = desiredSpec(env, slug, [...new Set([...keys, ...kept])]);
+      // The migration entry is the one key a release can add; it stays once added, so an app (which
+      // asks for it) and a worker (which does not) never flip the object between two specs.
+      const actualData =
+        (existing.spec as { data?: { secretKey?: unknown }[] } | undefined)
+          ?.data ?? [];
+      const spec = desiredSpec(
+        env,
+        slug,
+        wantsMigration || actualData.some((d) => d.secretKey === MIGRATION_KEY)
+      );
+      // `covers` ignores fields the desired spec does not set, so compare `data` length too: a legacy
+      // per-key list must be dropped, not kept beside the extract.
+      if (
+        !covers(existing.spec, spec) ||
+        actualData.length !== (spec.data?.length ?? 0)
+      )
         await this.custom.replaceNamespacedCustomObject(
           GROUP,
           VERSION,
           ns,
           PLURAL,
           name,
-          { ...body(existing.metadata?.resourceVersion), spec: merged }
+          body(spec, existing.metadata?.resourceVersion)
         );
-      }
     } catch (error) {
       throw new NodeRuntimeSecretsError(
         "unavailable",

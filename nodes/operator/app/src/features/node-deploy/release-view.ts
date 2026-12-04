@@ -93,12 +93,10 @@ export function toAttemptView(a: AttemptRow): DeployAttemptView {
  * release's own attempts are selected here, the whole set is needed for the `closing` rule.
  */
 export function deriveReleaseTimeline(input: {
-  readonly release: Pick<
-    ReleaseRow,
-    "id" | "sourceSha" | "admissionRefusal"
-  > & {
-    readonly createdAt?: Date | undefined;
-  };
+  readonly release: Pick<ReleaseRow, "id" | "sourceSha" | "admissionRefusal"> &
+    Partial<Pick<ReleaseRow, "dependencyWait">> & {
+      readonly createdAt?: Date | undefined;
+    };
   readonly currentReleaseId: string | undefined;
   readonly attemptsNewestFirst: readonly AttemptRow[];
   readonly maxFailedAttempts?: number;
@@ -159,7 +157,16 @@ export function deriveReleaseTimeline(input: {
   const done = (
     releaseState: DeployReleaseState,
     parkedReason: string | null = null
-  ): DeployReleaseTimeline => ({ ...base, releaseState, parkedReason });
+  ): DeployReleaseTimeline => ({
+    ...base,
+    releaseState,
+    parkedReason,
+    // Only a queued release is waiting; once an attempt exists its own steps say what happens.
+    waitReason:
+      releaseState === "queued"
+        ? (input.release.dependencyWait?.reason ?? null)
+        : null,
+  });
 
   if (!current) return done("superseded");
   if (servingAttempt) return done("active");
@@ -203,6 +210,7 @@ export function buildWorkloadView(input: {
           sourceSha: release.sourceSha,
           createdAt: release.createdAt,
           admissionRefusal: release.admissionRefusal,
+          dependencyWait: release.dependencyWait,
         },
         currentReleaseId: desired.releaseId,
         attemptsNewestFirst,
@@ -217,6 +225,7 @@ export function buildWorkloadView(input: {
       sourceSha: release?.sourceSha,
       releaseState: t?.releaseState ?? "failed",
       parkedReason: t?.parkedReason ?? null,
+      waitReason: t?.waitReason ?? null,
       admissionRefusal: t?.admissionRefusal ?? null,
       admissionRefusedAt: t?.admissionRefusedAt ?? null,
       recordedAt: t?.recordedAt ?? null,

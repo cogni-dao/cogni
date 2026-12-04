@@ -189,7 +189,7 @@ describe("node-deploy sequencer ExternalSecret admission policy (task.5405)", ()
     ).toContain("admission-policy.yaml");
   });
 
-  it("pins the store, forbids dataFrom and per-entry sourceRef, scopes keys to the namespace env and requires an nd- target", () => {
+  it("pins the store, admits dataFrom only as one extract of the target's own bucket, forbids per-entry sourceRef, scopes keys to the namespace env and requires an nd- target", () => {
     if (!policy) throw new Error("policy missing");
     const text = cel(policy);
     expect(text).toContain(
@@ -198,7 +198,14 @@ describe("node-deploy sequencer ExternalSecret admission policy (task.5405)", ()
     expect(text).toContain(
       "object.spec.secretStoreRef.name == 'openbao-backend'"
     );
-    expect(text).toContain("!has(object.spec.dataFrom)");
+    // bug.5682: one extract, bound to the target's own `<env>/<slug>`, with no other source shape.
+    expect(text).toContain("size(object.spec.dataFrom) == 1");
+    expect(text).toContain("f.extract.key == variables.ownBucket");
+    for (const field of ["find", "rewrite", "sourceRef"])
+      expect(text).toContain(`!has(f.${field})`);
+    expect(text).toContain(
+      "variables.env + '/' + object.spec.target.name.substring(3, size(object.spec.target.name) - 4)"
+    );
     expect(text).toContain("!has(d.sourceRef)");
     expect(text).toContain(
       "object.metadata.namespace.replace('cogni-node-deploy-', '')"

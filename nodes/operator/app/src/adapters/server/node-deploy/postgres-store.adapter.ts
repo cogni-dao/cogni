@@ -98,14 +98,22 @@ const admissionRefusalSchema = z
     at: z.string().datetime(),
   })
   .strict();
+const dependencyWaitSchema = z
+  .object({
+    reason: z.string().min(1).max(600),
+    at: z.string().datetime(),
+  })
+  .strict();
 const storedReleaseSchema = z
   .object({
     _admissionRefusal: admissionRefusalSchema.optional(),
+    _dependencyWait: dependencyWaitSchema.optional().catch(undefined),
   })
   .passthrough();
 
 function toRelease(r: ReleaseDb): ReleaseRow {
-  const { _admissionRefusal, ...spec } = storedReleaseSchema.parse(r.spec);
+  const { _admissionRefusal, _dependencyWait, ...spec } =
+    storedReleaseSchema.parse(r.spec);
   return {
     id: r.id,
     nodeId: r.nodeId,
@@ -117,6 +125,7 @@ function toRelease(r: ReleaseDb): ReleaseRow {
       r.resolvedImage ?? undefined
     ),
     admissionRefusal: _admissionRefusal,
+    dependencyWait: _dependencyWait,
     resolvedImage: r.resolvedImage ?? undefined,
     createdBy: r.createdBy,
     createdAt: r.createdAt,
@@ -308,6 +317,20 @@ export class PostgresNodeDeployStore implements StorePort {
     if (!release?.admissionRefusal)
       throw new Error("admission refusal not confirmed");
     return release;
+  }
+
+  async noteDependencyWait(
+    releaseId: string,
+    wait: NonNullable<ReleaseRow["dependencyWait"]>
+  ): Promise<void> {
+    const note = dependencyWaitSchema.parse(wait);
+    // One row-level atomic JSON set, beside `_admissionRefusal`: the sealed artifacts are untouched.
+    await this.db
+      .update(nodeWorkloadReleases)
+      .set({
+        spec: sql`jsonb_set(${nodeWorkloadReleases.spec}, '{_dependencyWait}', ${JSON.stringify(note)}::jsonb)`,
+      })
+      .where(eq(nodeWorkloadReleases.id, releaseId));
   }
 
   async acceptedBundle(release: ReleaseRow): Promise<string | undefined> {
