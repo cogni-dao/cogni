@@ -38,7 +38,6 @@
  * @internal
  */
 
-import { createFleetTrainLagCalculator } from "@cogni/fleet-metrics-source/fleet-train-lag";
 import {
   createGoalProgressReader,
   createGoalSource,
@@ -117,9 +116,10 @@ export function createGoalMetrics(deps: {
   return createPublishedGoalMetrics({
     ...rest,
     node: getNodeId(),
+    // bug.5681: `http.requests@1` reads the operator's own http_requests_total; the package adds the node and env
+    // matchers, and the operator scrape stamps `node` (alloy-config.metrics.alloy). Absent reads unknown.
+    ...(prometheus ? { prometheus: { query: prometheus } } : {}),
     nodeCalculators: [
-      // task.5503: retire this injection with the source alias when the engine owns this family.
-      createFleetTrainLagCalculator(),
       // story.0061: the read-miss KPI over this node's own `knowledge_read_daily` (`knowledge.usage@1`).
       createKnowledgeUsageCalculator(rest.observationsSql),
       ...createDeliveryCalculators(deliverySource, { controlHost, snapshots }),
