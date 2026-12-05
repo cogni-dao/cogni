@@ -161,7 +161,11 @@ export type MetricTemplate =
   | "error_rate"
   | "latency_p50"
   | "latency_p95"
-  | "latency_p99";
+  | "latency_p99"
+  | "vm_memory_headroom"
+  | "vm_disk_headroom"
+  | "vm_io_pressure"
+  | "vm_swap_in";
 
 /**
  * Time window for metric queries.
@@ -177,7 +181,7 @@ export interface TemplateQueryParams {
   /** Service name (must be in allowlist) */
   service: string;
   /** Deployment environment (must match Alloy DEPLOY_ENVIRONMENT values) */
-  environment: "local" | "preview" | "production";
+  environment: "local" | "candidate-a" | "preview" | "production";
   /** Time window for the query */
   window: MetricWindow;
 }
