@@ -3,23 +3,21 @@
 
 /**
  * Module: `@features/nodes/wizard/types`
- * Purpose: Shared prop contracts for the single-shell node setup wizard.
- * Scope: Pure types. `WizardNode` is the server-projected row + precomputed external URLs
- *   the client steps need; `WizardStepProps` is the uniform step contract.
- * Invariants: Steps are status-driven and stateless across reloads — the server row is the
- *   single resume point; no client-held step cursor.
+ * Purpose: Shared prop contracts for the node page's setup steps.
+ * Scope: Pure types. `WizardNode` is the server-projected row + precomputed external URLs the client steps
+ *   need; `WizardStepProps` is the uniform step contract.
+ * Invariants: Steps never read `nodes.status` (SPEC_FACTS_NOT_STATUS, task.5504). What a step may do comes
+ *   from the setup facts the page passes in; the server row is the single resume point.
  * Side-effects: none
- * Links: src/features/nodes/state-machine.ts, src/features/nodes/wizard/step-registry.tsx
+ * Links: src/features/nodes/setup-facts.ts, src/features/nodes/setup/NodeSetupPanel.tsx
  * @public
  */
 
 import type { FC } from "react";
-import type { NodeStatus } from "@/shared/db/nodes";
 
 export interface WizardNode {
   readonly id: string;
   readonly slug: string;
-  readonly status: NodeStatus;
   readonly daoAddress: string | null;
   readonly chainId: number | null;
   readonly operatorWalletAddress: string | null;
@@ -34,14 +32,22 @@ export interface WizardNode {
   readonly daoUrl: string | null;
   /** Direct GitHub link to the node's own `.cogni/repo-spec.yaml` — provenance for activation. */
   readonly repoSpecUrl: string | null;
+  /** The payment activation PR on the node's repo, when the row has a wallet and a Split recorded. */
   readonly paymentActivation: {
     readonly repoSpecActive: boolean;
-    readonly sourceSha: string | null;
     readonly activationPrUrl: string | null;
     readonly activationPrState: "open" | "merged" | null;
-    readonly productionBuildSha: string | null;
-    readonly productionMatchesSource: boolean;
   } | null;
+}
+
+/** What the Setup checklist knows about Payments; the only status-free input of `PaymentActivationStep`. */
+export interface PaymentsSetupFacts {
+  /** The Payments item state. `done` means the spec declares payments AND production serves that build. */
+  readonly state: "open" | "in_spec_deploying" | "done" | "unknown";
+  /** The node repo-spec on `main` declares `payments_in.credits_topup`. */
+  readonly paymentsInSpec: boolean;
+  /** The node repo-spec on `main` declares `operator_wallet.address` (it may precede the row copy). */
+  readonly walletInSpec: boolean;
 }
 
 export interface WizardStepProps {

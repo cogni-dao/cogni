@@ -25,6 +25,9 @@
  *     columns. `operator_wallet_address` stays written by payment-prereqs, from the repo-spec on main.
  *   - NEVER_OVERWRITE: a row with `operator_wallet_address`, or a repo-spec on main that names
  *     `operator_wallet.address`, is 409 `already_has_wallet`.
+ *   - SPEC_FACTS_NOT_STATUS (task.5504): the gate is the node page's Repo item (the node's repo-spec on main names
+ *     this node, else 409 `repo_not_ready`), never the row's `status`. The wallet PR writes the repo-root spec, so
+ *     a spec under a path prefix is 409 `unsupported_repo_spec_path`.
  *   - FAIL_CLOSED: Privy, GitHub App, mint-owner or deploy-environment config missing -> 503, no write.
  *   - ONE_TERMINAL_EVENT: exactly one `node.wallet_create.complete` per call.
  * Side-effects: IO (Postgres, Privy REST, GitHub REST)
@@ -46,11 +49,18 @@ import {
   parseOwnerPublicKey,
   requestPublicOrigin,
 } from "@/features/nodes/node-wallet";
-import { resolveNodeSpecLocation } from "@/features/nodes/payment-prereqs";
+import {
+  isInRepoNode,
+  isRootSpecLocation,
+  resolveNodeSpecLocation,
+} from "@/features/nodes/setup-facts";
 import { getServerSessionUser } from "@/lib/auth/server";
 import { nodes } from "@/shared/db/nodes";
 import { serverEnv } from "@/shared/env";
-import { specNamesOperatorWallet } from "@/shared/node-app-scaffold/gens";
+import {
+  readSpecNodeId,
+  specNamesOperatorWallet,
+} from "@/shared/node-app-scaffold/gens";
 import {
   createRequestContext,
   EVENT_NAMES,
@@ -207,12 +217,6 @@ async function handleNodeWallet(
     if (node.operatorWalletAddress) {
       return refuse(409, "already_has_wallet", { source: "registry" });
     }
-    if (node.status !== "published") {
-      return refuse(409, "invalid_state", {
-        reason: "a node wallet can only be created once the node is published",
-        currentStatus: node.status,
-      });
-    }
 
     // FAIL_CLOSED: every dependency is checked before the first write.
     const provisioner = createNodeWalletProvisioner(env);
@@ -237,6 +241,13 @@ async function handleNodeWallet(
     if (!location) {
       return refuse(503, "mint_owner_unconfigured", {
         reason: "NODE_MINT_OWNER required (env-scoped node-repo owner)",
+      });
+    }
+    // The writer edits `.cogni/repo-spec.yaml` at the repo root; an in-repo node's spec lives under a prefix.
+    if (!isRootSpecLocation(location)) {
+      return refuse(409, "unsupported_repo_spec_path", {
+        reason:
+          "the node wallet PR writes the repo-root .cogni/repo-spec.yaml; this node's spec lives under a path prefix",
       });
     }
     const writer = createNodeRepoWriter(env);
@@ -265,6 +276,14 @@ async function handleNodeWallet(
     }
     if (specNamesOperatorWallet(specText)) {
       return refuse(409, "already_has_wallet", { source: "repo-spec" });
+    }
+    // SPEC_FACTS_NOT_STATUS (task.5504): the Repo setup item is done when the node's own repo-spec on main
+    // names this node. The row's `status` gates nothing.
+    if (!isInRepoNode(node) && readSpecNodeId(specText) !== node.id) {
+      return refuse(409, "repo_not_ready", {
+        reason:
+          "a node wallet can only be created once the node repo exists with its repo-spec on main",
+      });
     }
 
     // ONE_WALLET_PER_NODE_AND_LANE: pin the owner-key hash once.

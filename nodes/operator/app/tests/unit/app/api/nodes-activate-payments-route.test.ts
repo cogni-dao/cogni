@@ -118,6 +118,74 @@ describe("POST /api/v1/nodes/[id]/activate-payments wallet gate", () => {
     expect(mockOpenPr).toHaveBeenCalledTimes(1);
   });
 
+  // SPEC_FACTS_NOT_STATUS (task.5504): the row status gates nothing.
+  it.each([
+    "dao_formed",
+    "published",
+    "wallet_ready",
+    "payments_ready",
+    "active",
+  ])("opens the PR for a %s row that has a wallet and a Split", async (statusValue) => {
+    dbState.current = { ...dbState.current, status: statusValue };
+    const { status, body } = await call();
+
+    expect(status).toBe(200);
+    expect(body.activation.status).toBe("pr_opened");
+    expect(mockOpenPr).toHaveBeenCalledTimes(1);
+  });
+
+  it("alreadyActive comes only from the repo-spec, never from an active row status", async () => {
+    dbState.current = { ...dbState.current, status: "active" };
+    const { body } = await call();
+    expect(body.alreadyActive).toBeUndefined();
+    expect(mockOpenPr).toHaveBeenCalledTimes(1);
+
+    mockOpenPr.mockClear();
+    dbState.current = { ...dbState.current, status: "wallet_ready" };
+    mockFetchFileText.mockResolvedValue(
+      `${spec(WALLET)}payments_in:\n  credits_topup:\n    provider: cogni-usdc-backend-v1\n    receiving_address: "${SPLIT}"\n`
+    );
+    const done = await call();
+    expect(done.status).toBe(200);
+    expect(done.body.alreadyActive).toBe(true);
+    expect(mockOpenPr).not.toHaveBeenCalled();
+  });
+
+  it("writes to the row's projected repo, the same location it read", async () => {
+    dbState.current = {
+      ...dbState.current,
+      repoOwner: "cogni-dao",
+      repoName: "node-template",
+      repoSpecPath: ".cogni/repo-spec.yaml",
+    };
+    await call();
+
+    expect(mockFetchFileText).toHaveBeenCalledWith({
+      owner: "cogni-dao",
+      repo: "node-template",
+      path: ".cogni/repo-spec.yaml",
+      ref: "main",
+    });
+    expect(mockOpenPr).toHaveBeenCalledWith(
+      expect.objectContaining({ owner: "cogni-dao", repo: "node-template" })
+    );
+  });
+
+  it("409s for an in-repo node whose spec lives under a path prefix, reading and writing nothing", async () => {
+    dbState.current = {
+      ...dbState.current,
+      repoOwner: "cogni-dao",
+      repoName: "cogni",
+      repoSpecPath: "nodes/operator/.cogni/repo-spec.yaml",
+    };
+    const { status, body } = await call();
+
+    expect(status).toBe(409);
+    expect(body.error).toBe("unsupported_repo_spec_path");
+    expect(mockFetchFileText).not.toHaveBeenCalled();
+    expect(mockOpenPr).not.toHaveBeenCalled();
+  });
+
   it("409 wallet_mismatch when repo-spec operator_wallet differs, no PR", async () => {
     mockFetchFileText.mockResolvedValue(
       spec("0x4444444444444444444444444444444444444444")
