@@ -1905,6 +1905,8 @@ describe("private release companions", () => {
 
   it.each([
     ["qualify", 421, "http", "status"],
+    // NODE_SEES_ITS_OWN_FAILURE (bug.5653): the app's own bounded snake_case code is kept.
+    ["qualify", 503, "http", "paper_helper_unreachable"],
     ["qualify", 0, "transport", "DEPTH_ZERO_SELF_SIGNED_CERT"],
     ["readback", 503, "http", "status"],
     ["readback", 200, "validate", "evidence_json"],
@@ -1943,7 +1945,12 @@ describe("private release companions", () => {
         };
       return {
         status,
-        body: status === 200 ? "<html>secret-body</html>" : "secret-body",
+        body:
+          status === 200
+            ? "<html>secret-body</html>"
+            : code === "status"
+              ? "secret-body"
+              : JSON.stringify({ error: code }),
         ms: 7,
       };
     };
@@ -1982,9 +1989,7 @@ describe("private release companions", () => {
     ).toContain(`${failMode} qualification ${stage} ${code}`);
     // The stored failure reason is the bounded message only.
     expect(green?.error).toBe(
-      failMode === "qualify"
-        ? "qualification_failed"
-        : `cutover_failed: qualification ${stage} ${code}${status > 0 ? ` http=${status}` : ""}`
+      `${failMode === "qualify" ? "qualification_failed" : "cutover_failed"}: qualification ${stage} ${code}${status > 0 ? ` http=${status}` : ""}`
     );
     const recorded = JSON.stringify([h.log.lines, h.store.attempts]);
     expect(recorded).not.toContain("secret-body");

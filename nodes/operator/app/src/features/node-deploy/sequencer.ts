@@ -169,6 +169,7 @@ import {
   placementConflictMessage,
 } from "./node-catalog-policy";
 import {
+  appErrorCode,
   asQualificationFailure,
   checkQualification,
   QualificationFailure,
@@ -2005,7 +2006,7 @@ export class NodeDeploySequencer {
                 key,
                 release,
                 attempt,
-                "qualification_failed"
+                `qualification_failed: ${asQualificationFailure(error).message}`
               );
             }
             const next = await this.d.store.updateAttempt(attempt.id, {
@@ -2378,7 +2379,7 @@ export class NodeDeploySequencer {
         sent
       );
     if (result.status < 200 || result.status >= 300)
-      throw new QualificationFailure("http", "status", {
+      throw new QualificationFailure("http", appErrorCode(result.body), {
         ...sent,
         status: result.status,
       });
