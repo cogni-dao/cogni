@@ -179,7 +179,7 @@ describe("deriveReleaseTimeline STATE_TABLE", () => {
     expect(t.releaseState).toBe("failed");
   });
 
-  it("parked: 3 consecutive failures plus the sequencer's verdict; the reason names the count and the last error", () => {
+  it("parked: 3 consecutive failures plus the sequencer's verdict; the reason names the count, the last error and the first cause", () => {
     const verdict = {
       step: "alert",
       outcome: "release_parked",
@@ -195,8 +195,49 @@ describe("deriveReleaseTimeline STATE_TABLE", () => {
     ]);
     expect(t.releaseState).toBe("parked");
     expect(t.parkedReason).toBe(
-      "3 consecutive failed attempts; last: proof_timeout: version 502"
+      "3 consecutive failed attempts; last: proof_timeout: version 502; first: lease_not_ready"
     );
+  });
+
+  it("parked: when the first failure differs from the last, the reason names the first cause too (bug.5653)", () => {
+    const verdict = {
+      step: "alert",
+      outcome: "release_parked",
+      at: "2026-11-02T10:10:00.000Z",
+    };
+    const t = derive([
+      attempt(R1, 3, "failed", {
+        error:
+          "create refused: provider_rejected: none passed provider screening",
+        steps: [verdict],
+      }),
+      attempt(R1, 2, "failed", {
+        error:
+          "create refused: provider_rejected: none passed provider screening",
+      }),
+      attempt(R1, 1, "failed", {
+        error:
+          "qualification_failed: qualification http paper_helper_unreachable http=503",
+      }),
+    ]);
+    expect(t.parkedReason).toBe(
+      "3 consecutive failed attempts; last: create refused: provider_rejected: none passed provider screening; first: qualification_failed: qualification http paper_helper_unreachable http=503"
+    );
+  });
+
+  it("parked: a long last error still leaves the first cause visible within 600 characters", () => {
+    const verdict = {
+      step: "alert",
+      outcome: "release_parked",
+      at: "2026-11-02T10:10:00.000Z",
+    };
+    const t = derive([
+      attempt(R1, 3, "failed", { error: "x".repeat(2000), steps: [verdict] }),
+      attempt(R1, 2, "failed", { error: "y" }),
+      attempt(R1, 1, "failed", { error: "qualification_failed: cause" }),
+    ]);
+    expect(t.parkedReason?.length).toBeLessThanOrEqual(600);
+    expect(t.parkedReason).toMatch(/; first: qualification_failed: cause$/);
   });
 
   it("parked: the sequencer's own park verdict wins over a third attempt that is still closing", () => {

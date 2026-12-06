@@ -126,6 +126,22 @@ export function validationCode(error: unknown): string {
   return "evidence_invalid";
 }
 
+/**
+ * NODE_SEES_ITS_OWN_FAILURE (bug.5653): the node app's own bounded code from a non-2xx qualification
+ * answer (`{"error":"<snake_case>"}`), so the node reads why ITS app refused, not an operator symptom.
+ * Only a snake_case code of at most 64 characters is kept; any other body is `status`.
+ */
+export function appErrorCode(body: string): string {
+  try {
+    const error: unknown = (JSON.parse(body) as { error?: unknown })?.error;
+    if (typeof error === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(error))
+      return error;
+  } catch {
+    // Not JSON (a provider ingress page): no app code.
+  }
+  return "status";
+}
+
 /** Any thrown value as a QualificationFailure; an unknown error keeps no text. */
 export function asQualificationFailure(error: unknown): QualificationFailure {
   return error instanceof QualificationFailure

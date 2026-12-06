@@ -181,9 +181,16 @@ export function deriveReleaseTimeline(input: {
   // writes that step on the tick after the limit, so until then a count alone is `failed`.
   if (parkedByStep) {
     const last = ofRelease[0]?.error ?? "no error recorded";
+    // FIRST_CAUSE_NAMED (bug.5653): later attempts often fail only because the first one excluded
+    // its provider (provider_rejected); the first failure is the cause the node must read.
+    const first = ofRelease
+      .slice(0, Math.max(failures, 1))
+      .findLast((a) => a.error)?.error;
+    const cause =
+      first && first !== last ? `; first: ${first.slice(0, 200)}` : "";
     return done(
       "parked",
-      `${Math.max(failures, max)} consecutive failed attempts; last: ${last}`.slice(
+      `${Math.max(failures, max)} consecutive failed attempts; last: ${last.slice(0, 600 - 60 - cause.length)}${cause}`.slice(
         0,
         600
       )
