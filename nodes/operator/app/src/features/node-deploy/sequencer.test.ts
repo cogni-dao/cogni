@@ -2307,9 +2307,9 @@ describe("blue keeps serving when blue's provider is the only screened bidder (b
 });
 
 describe("a release waits for the lane's own retiring lease instead of parking (bug.5653)", () => {
-  const PLACED = {
+  const PLACED: Partial<NodeWorkloadSpec> = {
     placement: { requiredCountryCodes: ["FI", "PT"] },
-  } as const;
+  };
   const noBidder = (req: {
     excludeProviders?: readonly string[] | undefined;
   }) =>
