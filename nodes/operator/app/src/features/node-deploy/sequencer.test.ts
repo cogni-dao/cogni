@@ -14,6 +14,7 @@ import type { NodeWorkloadSpec } from "@/ports";
 import { PayerError } from "@/ports";
 import { EdgeRouter } from "./edge";
 import {
+  accountUnfundedMarker,
   accountUnfundedSince,
   DEFAULT_SEQUENCER_CONFIG,
   NodeDeploySequencer,
@@ -1811,7 +1812,15 @@ describe("an unfunded Akash account waits without using an attempt (bug.5685)", 
     expect(h.payer.createRequests).toHaveLength(5);
     const waiting = await h.store.attemptsFor(DB);
     expect(waiting.map((a) => [a.attempt, a.phase])).toEqual([[1, "planned"]]);
-    expect(waiting[0]?.error).toBe(`unpaid: account_unfunded@${since}`);
+    // M2: the marker carries the first refusal AND the latest check; a peer that never reached the payer
+    // carries the fleet's latest check too
+    const last = since + 4 * 60_000;
+    expect(waiting[0]?.error).toBe(
+      `unpaid: account_unfunded@${since};last@${last}`
+    );
+    expect((await h.store.attemptsFor(DB2))[0]?.error).toBe(
+      `unpaid: account_unfunded@${since};last@${last}`
+    );
     expect(await attemptsOf(h, DB2)).toEqual([[1, "planned"]]);
     expect(h.log.steps().some((s) => s.startsWith("attempt_failed:"))).toBe(
       false
@@ -1874,7 +1883,7 @@ describe("an unfunded Akash account waits without using an attempt (bug.5685)", 
     const restarted = h.restart(); // the in-memory latch is gone; the durable marker is not
     await restarted.step(DB);
     expect((await h.store.attemptsFor(DB))[0]?.error).toBe(
-      `unpaid: account_unfunded@${since}`
+      `unpaid: account_unfunded@${since};last@${since + 3 * 60_000}`
     );
     expect(fundingAlerts(h)).toHaveLength(2);
     h.clock.advance(60_000);
@@ -1902,7 +1911,7 @@ describe("an unfunded Akash account waits without using an attempt (bug.5685)", 
     const [newest, old] = await h.store.attemptsFor(APP);
     expect(newest?.phase).toBe("planned");
     expect(newest?.releaseId).not.toBe(old?.releaseId);
-    expect(newest?.error).toMatch(/^unpaid: account_unfunded@\d+$/);
+    expect(newest?.error).toMatch(/^unpaid: account_unfunded@\d+;last@\d+$/);
     expect(old?.phase).toBe("failed");
     // a superseded failure belongs to the OLD release: the new one starts with zero failures
     expect(h.log.alerts()).not.toContain("release_parked");
@@ -1912,10 +1921,74 @@ describe("an unfunded Akash account waits without using an attempt (bug.5685)", 
     expect((await h.store.attemptsFor(APP))[0]?.phase).toBe("active");
   });
 
+  it("M1: a busy-wallet reply to a probe keeps the fleet latch: no extra probe within 60 s and no fresh first-refusal page", async () => {
+    const h = harness();
+    let mode: "funds" | "wallet" | "ok" = "funds";
+    h.payer.createFault = () =>
+      mode === "funds"
+        ? unfunded()
+        : mode === "wallet"
+          ? new PayerError("wallet_allocation_blocked", "busy", false)
+          : undefined;
+    await h.release(canaryDb(), SHA_1);
+    await h.release(db2(), SHA_1);
+    await tick(h, [DB, DB2]); // the first refusal latches and pages once
+    expect(h.payer.createRequests).toHaveLength(1);
+    expect(fundingAlerts(h)).toHaveLength(1);
+    mode = "wallet"; // the next probe meets a busy wallet slot, not an answer about funds
+    await h.seq.step(DB);
+    await h.seq.step(DB2); // the peer, same tick: must NOT become a second probe
+    expect(h.payer.createRequests).toHaveLength(2);
+    h.clock.advance(30_000);
+    await h.seq.step(DB);
+    await h.seq.step(DB2);
+    expect(h.payer.createRequests).toHaveLength(2); // no probe burst inside the 60 s interval
+    mode = "funds";
+    h.clock.advance(30_000);
+    await h.seq.step(DB);
+    expect(h.payer.createRequests).toHaveLength(3);
+    expect(fundingAlerts(h)).toHaveLength(1); // still the one first-refusal page
+    expect(await attemptsOf(h, DB)).toEqual([[1, "planned"]]);
+    expect(h.log.alerts()).not.toContain("release_parked");
+    mode = "ok";
+    h.clock.advance(60_000);
+    await h.seq.step(DB);
+    expect(await attemptsOf(h, DB)).toEqual([[1, "active"]]);
+  });
+
+  it("M2: `last@` is refreshed by an actual probe, not rewritten on every skipped tick", async () => {
+    const h = harness();
+    h.payer.createFault = () => unfunded();
+    await h.release(canaryDb(), SHA_1);
+    const since = h.clock.now();
+    const marker = async () => (await h.store.attemptsFor(DB))[0]?.error;
+    await h.seq.step(DB);
+    expect(await marker()).toBe(
+      `unpaid: account_unfunded@${since};last@${since}`
+    );
+    for (let i = 0; i < 11; i++) {
+      h.clock.advance(5_000);
+      await h.seq.step(DB); // skipped: the account is not asked, the marker is untouched
+    }
+    expect(await marker()).toBe(
+      `unpaid: account_unfunded@${since};last@${since}`
+    );
+    h.clock.advance(5_000); // t = 60 s: the probe
+    await h.seq.step(DB);
+    expect(await marker()).toBe(
+      `unpaid: account_unfunded@${since};last@${since + 60_000}`
+    );
+  });
+
   it("the marker never collides with the wallet-busy or ambiguous markers, in either direction", async () => {
     expect(
       [
         "unpaid: account_unfunded@5",
+        "unpaid: account_unfunded@5;last@9",
+        "unpaid: account_unfunded@5;last@",
+        "unpaid: account_unfunded@5;last@9x",
+        "unpaid: account_unfunded@5;last@9;last@10",
+        "unpaid: account_unfunded@5;",
         "unpaid: wallet_busy@5",
         "ambiguous: network@5",
         "unpaid: account_unfunded@5x",
@@ -1923,15 +1996,13 @@ describe("an unfunded Akash account waits without using an attempt (bug.5685)", 
         "create refused: unpaid: account_unfunded@5",
         null,
       ].map((error) => accountUnfundedSince({ error }))
-    ).toEqual([
-      5,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-    ]);
+    ).toEqual([5, 5, ...Array.from({ length: 10 }, () => undefined)]);
+    expect(
+      accountUnfundedMarker({ error: "unpaid: account_unfunded@5;last@9" })
+    ).toEqual({ since: 5, last: 9 });
+    expect(
+      accountUnfundedMarker({ error: "unpaid: account_unfunded@5" })
+    ).toEqual({ since: 5, last: undefined });
 
     const h = harness();
     let mode: "funds" | "wallet" | "ok" = "funds";
@@ -1945,7 +2016,9 @@ describe("an unfunded Akash account waits without using an attempt (bug.5685)", 
     const marker = async () => (await h.store.attemptsFor(DB))[0]?.error;
     const first = h.clock.now();
     await h.seq.step(DB);
-    expect(await marker()).toBe(`unpaid: account_unfunded@${first}`);
+    expect(await marker()).toBe(
+      `unpaid: account_unfunded@${first};last@${first}`
+    );
     h.clock.advance(60_000);
     mode = "wallet";
     await h.seq.step(DB);
@@ -1953,7 +2026,9 @@ describe("an unfunded Akash account waits without using an attempt (bug.5685)", 
     h.clock.advance(60_000);
     mode = "funds";
     await h.seq.step(DB);
-    expect(await marker()).toBe(`unpaid: account_unfunded@${h.clock.now()}`);
+    expect(await marker()).toBe(
+      `unpaid: account_unfunded@${h.clock.now()};last@${h.clock.now()}`
+    );
     mode = "ok";
     h.clock.advance(60_000);
     await h.seq.step(DB);

@@ -54,7 +54,7 @@ import {
   type ReleaseRow,
   type StorePort,
 } from "@/ports";
-import { accountUnfundedSince, DEFAULT_SEQUENCER_CONFIG } from "./sequencer";
+import { accountUnfundedMarker, DEFAULT_SEQUENCER_CONFIG } from "./sequencer";
 
 /** How many recent attempts the workload list carries (unchanged from the pre-timeline read). */
 export const RECENT_ATTEMPTS = 10;
@@ -156,14 +156,18 @@ export function deriveReleaseTimeline(input: {
 
   // ACCOUNT_UNFUNDED_IS_NOT_AN_ATTEMPT (bug.5685): the newest attempt is planned and carries the marker.
   const waitingAttempt = ofRelease[0];
-  const unfundedSince =
+  const unfunded =
     waitingAttempt?.phase === "planned"
-      ? accountUnfundedSince(waitingAttempt)
+      ? accountUnfundedMarker(waitingAttempt)
       : undefined;
   const unfundedReason =
-    unfundedSince === undefined
+    unfunded === undefined
       ? null
-      : `Akash account unfunded since ${new Date(unfundedSince).toISOString()}`;
+      : `Akash account unfunded since ${new Date(unfunded.since).toISOString()}${
+          unfunded.last === undefined
+            ? ""
+            : ` (last checked ${new Date(unfunded.last).toISOString()})`
+        }`;
 
   const done = (
     releaseState: DeployReleaseState,

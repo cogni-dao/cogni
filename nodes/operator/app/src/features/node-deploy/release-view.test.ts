@@ -79,6 +79,18 @@ describe("waitReason of an attempt waiting for funds (bug.5685)", () => {
     );
   });
 
+  it("M2: also shows when the account was last checked", () => {
+    const last = since + 7 * 60_000;
+    const t = derive([
+      attempt(R1, 1, "planned", {
+        error: `unpaid: account_unfunded@${since};last@${last}`,
+      }),
+    ]);
+    expect(t.waitReason).toBe(
+      "Akash account unfunded since 2026-11-02T10:05:00.000Z (last checked 2026-11-02T10:12:00.000Z)"
+    );
+  });
+
   it("is absent for a busy-wallet wait, a plain planned attempt, a non-newest marker and a settled attempt", () => {
     for (const error of [
       `unpaid: wallet_busy@${since}`,

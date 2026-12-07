@@ -25,11 +25,12 @@
  *   - ACCOUNT_UNFUNDED_IS_NOT_AN_ATTEMPT (bug.5685): a create refused `account_unfunded` (the Console account
  *     cannot fund a deployment: HTTP 402 at the deployment POST, with the payer's `nothingBilling` proof)
  *     opened nothing and is the same for every node. It takes the same wait as a busy wallet: the attempt
- *     stays `planned` and unpaid (marker `unpaid: account_unfunded@<ms>`, the first refusal), emits
+ *     stays `planned` and unpaid (marker `unpaid: account_unfunded@<since>;last@<ms>`: the first refusal and the latest check), emits
  *     `create/account_unfunded`, never fails, strikes or parks, and lands on the same attempt after the
  *     top-up. ONE fleet latch pages `alert/account_unfunded` on the FIRST refusal (with the affected
  *     workloads, repeated every 10 min) and, while set, lets only one create per 60 s probe the account;
- *     the rest wait without paying a call. Without that page the fix would remove the only one
+ *     the rest wait without paying a call. Only a returned lease clears the latch; a busy wallet or a network
+ *     or ledger error keeps it. Without that page the fix would remove the only one
  *     (`release_parked`). A refusal without the proof is ambiguous and is resolved through observe.
  *   - SELF_HOLD_IS_NOT_AN_ATTEMPT (bug.5653): on a placement-constrained lane (the release declares
  *     placement countries for this env), a new app create would exclude the lane's OWN holds (blue by
@@ -508,15 +509,19 @@ export class NodeDeploySequencer {
   private readonly lastAlertAt = new Map<string, number>();
   /**
    * ACCOUNT_UNFUNDED_IS_NOT_AN_ATTEMPT (bug.5685): the ONE fleet-scope latch (the Console account is one
-   * wallet for every workload this sequencer drives). Set by the first funding refusal; cleared by any
-   * create the account accepted or answered otherwise. In memory: a restart re-latches on the next refusal
-   * and pages again, which only repeats a page. The durable truth is each attempt's own marker.
+   * wallet for every workload this sequencer drives). Set by the first funding refusal; cleared ONLY by a
+   * create the account accepted (a returned lease). Any other answer (a busy wallet, a network or ledger
+   * error, another refusal) proves nothing about funds, so it keeps the latch: no probe burst, no new
+   * first-refusal page. In memory: a restart re-latches on the next refusal and pages again, which only
+   * repeats a page. The durable truth is each attempt's own marker.
    */
   private accountUnfunded:
     | {
         readonly since: number;
         /** The last time a create was let through (the probe), or refused. */
         lastProbeAt: number;
+        /** The last time the account itself refused a create (shown as `last checked`). */
+        lastRefusedAt: number;
         lastAlertAt: number | undefined;
         /** workload -> last tick it waited on the account. */
         readonly workloads: Map<string, number>;
@@ -1783,7 +1788,8 @@ export class NodeDeploySequencer {
           release,
           attempt,
           unfundedSince ?? latch.since,
-          "account unfunded: waiting for the next probe"
+          "account unfunded: waiting for the next probe",
+          latch.lastRefusedAt
         );
       latch.lastProbeAt = now; // this create is the probe: set before the await so peers wait
     }
@@ -1810,7 +1816,7 @@ export class NodeDeploySequencer {
         ...(excludeProviders.length > 0 ? { excludeProviders } : {}),
         ...(allowProviders.length > 0 ? { allowProviders } : {}),
       });
-      this.accountUnfunded = undefined; // the account funded a deployment
+      this.accountUnfunded = undefined; // the account funded a deployment: the ONLY clear
       return this.bindLease(key, release, attempt, resource);
     } catch (error) {
       if (
@@ -1824,10 +1830,11 @@ export class NodeDeploySequencer {
           release,
           attempt,
           unfundedSince ?? this.d.clock.now(),
-          error.message
+          error.message,
+          this.d.clock.now()
         );
-      // Any other answer to the probe means the account no longer refuses for funds.
-      this.accountUnfunded = undefined;
+      // Any other answer (a busy wallet, network, ledger, another refusal) proves nothing about funds:
+      // the fleet latch stays, so a peer's reply cannot cause a probe burst or a fresh first-refusal page.
       if (error instanceof PayerError) {
         if (error.code === "wallet_allocation_blocked") {
           // WALLET_WAIT_IS_NOT_AN_ATTEMPT: the slot was busy and this key claimed nothing. The attempt
@@ -1889,10 +1896,13 @@ export class NodeDeploySequencer {
     release: ReleaseRow,
     attempt: AttemptRow,
     since: number,
-    reason: string
+    reason: string,
+    /** When the account last refused a create: now for a probe's own refusal, else the latch's last one. */
+    refusedAt: number
   ): Promise<AttemptRow> {
     const now = this.d.clock.now();
-    const marker = `${ACCOUNT_UNFUNDED_PREFIX}${since}`;
+    // `last@` refreshes only when the account is actually asked (once per probe interval), never per tick.
+    const marker = `${ACCOUNT_UNFUNDED_PREFIX}${since};last@${refusedAt}`;
     const waiting =
       attempt.error === marker
         ? attempt
@@ -1903,11 +1913,13 @@ export class NodeDeploySequencer {
       latch = {
         since: now,
         lastProbeAt: now,
+        lastRefusedAt: now,
         lastAlertAt: undefined,
         workloads: new Map(),
       };
       this.accountUnfunded = latch;
     }
+    latch.lastRefusedAt = Math.max(latch.lastRefusedAt, refusedAt);
     latch.workloads.set(`${key.nodeId}/${key.workload}`, now);
     const waitedMs = now - since;
     await this.emitGrace(key, release, waiting, "create", "account_unfunded", {
@@ -4544,14 +4556,29 @@ function walletBusySince(attempt: AttemptRow): number | undefined {
 }
 
 /**
- * When this attempt first met an unfunded Console account (its marker stamp); undefined when it is not
- * waiting for funds. Strict: it never matches the wallet-busy or an ambiguous marker, and vice versa.
+ * When this attempt first met an unfunded Console account (`since`) and when the account last refused a
+ * create (`last`, absent on a marker written before it existed); undefined when it is not waiting for
+ * funds. Strict: it never matches the wallet-busy or an ambiguous marker, and vice versa.
  */
+export function accountUnfundedMarker(attempt: {
+  readonly error?: string | null | undefined;
+}): { readonly since: number; readonly last: number | undefined } | undefined {
+  const m = /^unpaid: account_unfunded@(\d+)(?:;last@(\d+))?$/u.exec(
+    attempt.error ?? ""
+  );
+  return m
+    ? {
+        since: Number(m[1]),
+        last: m[2] === undefined ? undefined : Number(m[2]),
+      }
+    : undefined;
+}
+
+/** The first-refusal stamp of `accountUnfundedMarker`. */
 export function accountUnfundedSince(attempt: {
   readonly error?: string | null | undefined;
 }): number | undefined {
-  const m = /^unpaid: account_unfunded@(\d+)$/u.exec(attempt.error ?? "");
-  return m ? Number(m[1]) : undefined;
+  return accountUnfundedMarker(attempt)?.since;
 }
 
 /** When a create entered native IO or failed in transit (stamp, else legacy createdAt). */
