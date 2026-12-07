@@ -1864,6 +1864,73 @@ describe("AkashComputeAdapter failure containment", () => {
   });
 });
 
+describe("AkashComputeAdapter funding refusal (bug.5685)", () => {
+  const withBody = (body: string, status: number) =>
+    vi.fn<typeof fetch>(async () => new Response(body, { status }));
+  const refusal = async (body: string, status: number) =>
+    (await makeAdapter(withBody(body, status))
+      .balances()
+      .catch((e: unknown) => e)) as AkashComputeError;
+
+  it("takes a structured providerCode ONLY from an allowlisted code on a 402, never from the message", async () => {
+    for (const code of ["insufficient_balance", "payment_required"])
+      expect(
+        (await refusal(JSON.stringify({ code, message: "x" }), 402))
+          .providerCode
+      ).toBe(code);
+    // another code, no code, prose in the message only: no providerCode
+    expect(
+      (await refusal('{"code":"card_declined"}', 402)).providerCode
+    ).toBeUndefined();
+    expect(
+      (await refusal('{"message":"insufficient_balance"}', 402)).providerCode
+    ).toBeUndefined();
+    expect((await refusal("not json", 402)).providerCode).toBeUndefined();
+    // the same code on any other status is not a funding refusal
+    expect(
+      (await refusal('{"code":"insufficient_balance"}', 422)).providerCode
+    ).toBeUndefined();
+    expect(
+      (await refusal('{"code":"insufficient_balance"}', 500)).providerCode
+    ).toBeUndefined();
+  });
+
+  it("a 402 at the DEPLOYMENT POST surfaces providerCode with no rollback (nothing opened)", async () => {
+    const h = harness({ providers: [providerEntry("akash1zen")] });
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) =>
+      String(url) === `${BASE}/v1/deployments` && init?.method === "POST"
+        ? jsonResponse({ code: "insufficient_balance" }, 402)
+        : h.fetchImpl(url, init)
+    );
+    const err = (await makeAdapter(fetchImpl)
+      .allocateAndLease({ spec: SPEC })
+      .catch((e: unknown) => e)) as AkashComputeError;
+    expect(err).toBeInstanceOf(AkashComputeError);
+    expect(err.httpStatus).toBe(402);
+    expect(err.providerCode).toBe("insufficient_balance");
+    expect(err.rolledBackDseq).toBeUndefined();
+    expect(h.deletes).toEqual([]);
+  });
+
+  it("a 402 at the LEASE POST is wrapped by the verified close: no providerCode, rolledBackDseq set", async () => {
+    const h = harness({
+      providers: [providerEntry("akash1zen")],
+      bids: (dseq) => [bidEntry(dseq, "akash1zen", "100")],
+    });
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) =>
+      String(url) === `${BASE}/v1/leases` && init?.method === "POST"
+        ? jsonResponse({ code: "insufficient_balance" }, 402)
+        : h.fetchImpl(url, init)
+    );
+    const err = (await makeAdapter(fetchImpl)
+      .allocateAndLease({ spec: SPEC })
+      .catch((e: unknown) => e)) as AkashComputeError;
+    expect(err.httpStatus).toBe(402);
+    expect(err.providerCode).toBeUndefined();
+    expect(err.rolledBackDseq).toBe("1");
+  });
+});
+
 describe("AkashComputeAdapter transaction boundary (task.5095)", () => {
   it("allocates, publishes the handle before leasing, and returns without waiting for boot", async () => {
     const h = harness({

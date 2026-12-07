@@ -343,16 +343,38 @@ const PROVIDER_DETAIL_VALUE_KEYS = ["code", "error", "type", "reason"] as const;
 const PROVIDER_DETAIL_MAX_CHARS = 200;
 const PROVIDER_BODY_MAX_CHARS = 2000;
 
-async function readProviderDetail(
-  response: Response
-): Promise<string | undefined> {
+/**
+ * ACCOUNT_UNFUNDED_IS_NOT_AN_ATTEMPT (bug.5685): the ONLY Console `code` values taken as structured
+ * data, never parsed out of a message. A 402 carrying one of them means the managed-wallet account
+ * cannot fund a deployment: a funding refusal, the same for every node and provider.
+ */
+const ACCOUNT_UNFUNDED_CODES: ReadonlySet<string> = new Set([
+  "insufficient_balance",
+  "payment_required",
+]);
+
+/** The bounded digest of an error body plus, for a 402 only, its allowlisted funding `code`. */
+interface ProviderDetail {
+  readonly text: string | undefined;
+  readonly code: string | undefined;
+}
+
+async function readProviderDetail(response: Response): Promise<ProviderDetail> {
+  const none: ProviderDetail = { text: undefined, code: undefined };
   try {
     const text = (await response.text()).slice(0, PROVIDER_BODY_MAX_CHARS);
     const parsed: unknown = JSON.parse(text);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return undefined;
+      return none;
     }
     const record = parsed as Record<string, unknown>;
+    const rawCode = record.code;
+    const code =
+      response.status === 402 &&
+      typeof rawCode === "string" &&
+      ACCOUNT_UNFUNDED_CODES.has(rawCode)
+        ? rawCode
+        : undefined;
     const keys = Object.keys(record).sort();
     const parts = keys.length > 0 ? [`keys=${keys.join(",")}`] : [];
     for (const key of PROVIDER_DETAIL_VALUE_KEYS) {
@@ -369,12 +391,14 @@ async function readProviderDetail(
       }
     }
     const joined = parts.join(" ");
-    return joined === ""
-      ? undefined
-      : joined.slice(0, PROVIDER_DETAIL_MAX_CHARS);
+    return {
+      text:
+        joined === "" ? undefined : joined.slice(0, PROVIDER_DETAIL_MAX_CHARS),
+      code,
+    };
   } catch {
     // Unreadable or non-JSON body. Never a reason to fail the request path.
-    return undefined;
+    return none;
   }
 }
 
@@ -1681,9 +1705,13 @@ export class AkashComputeAdapter
         throw new AkashComputeError(
           "HTTP_ERROR",
           `Console request failed with HTTP ${response.status}${
-            detail ? ` (${detail})` : ""
+            detail.text ? ` (${detail.text})` : ""
           }`,
-          response.status
+          response.status,
+          undefined,
+          undefined,
+          // Structured, never parsed from the message; set only on a 402 (readProviderDetail).
+          detail.code
         );
       }
       const json = (await response.json().catch(() => undefined)) as
@@ -1754,7 +1782,13 @@ export class AkashComputeError extends Error {
      * applies verbatim here. Callers use it to settle a durable receipt, so a false positive
      * would strand a paid lease; absent is always the safe answer.
      */
-    public readonly rolledBackDseq?: string
+    public readonly rolledBackDseq?: string,
+    /**
+     * ACCOUNT_UNFUNDED_IS_NOT_AN_ATTEMPT (bug.5685): the allowlisted Console `code`
+     * (`insufficient_balance` | `payment_required`) of a 402 response, structured and bounded. Set ONLY
+     * when `httpStatus` is 402; absent on every other failure and on wrapped (rolled-back) errors.
+     */
+    public readonly providerCode?: string
   ) {
     super(message);
     this.name = "AkashComputeError";

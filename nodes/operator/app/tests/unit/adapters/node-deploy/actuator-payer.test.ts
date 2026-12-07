@@ -437,6 +437,48 @@ describe("ActuatorPayer error classification", () => {
     expect(observed.definitive).toBe(false);
   });
 
+  it("bug.5685: account_unfunded is a definitive wait ONLY with the actuator's nothingBilling proof, otherwise it is ambiguous", async () => {
+    const unfunded = async (extra: Record<string, unknown>) => {
+      const { fetchImpl } = recorder(() => ({
+        status: 409,
+        body: {
+          code: "account_unfunded",
+          message:
+            "Console request failed with HTTP 402 (code=insufficient_balance)",
+          ...extra,
+        },
+      }));
+      return (await payerWith(fetchImpl)
+        .create(request())
+        .catch((e: unknown) => e)) as PayerError;
+    };
+    expect(await unfunded({ nothingBilling: true })).toMatchObject({
+      code: "account_unfunded",
+      ambiguous: false,
+      definitive: true,
+    });
+    // No proof (or a non-literal one): a deployment may exist, so it is ambiguous and goes through observe.
+    for (const extra of [
+      {},
+      { nothingBilling: false },
+      { nothingBilling: "true" },
+    ])
+      expect(await unfunded(extra)).toMatchObject({
+        code: "account_unfunded",
+        ambiguous: true,
+        definitive: false,
+      });
+    // observe is never a create: it is neither ambiguous nor definitive.
+    const { fetchImpl } = recorder(() => ({
+      status: 409,
+      body: { code: "account_unfunded", message: "m", nothingBilling: true },
+    }));
+    const observed = (await payerWith(fetchImpl)
+      .observe({ cogniKey: "k" })
+      .catch((e: unknown) => e)) as PayerError;
+    expect(observed).toMatchObject({ ambiguous: false, definitive: false });
+  });
+
   it("an unknown 5xx is provider_unavailable (ambiguous); an unknown 4xx is invalid_request", async () => {
     expect((await codeCase(500, "weird")).ambiguous).toBe(true);
     expect((await codeCase(418, "weird")).code).toBe("invalid_request");

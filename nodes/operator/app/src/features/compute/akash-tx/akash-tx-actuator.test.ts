@@ -2129,6 +2129,111 @@ describe("AkashTxActuator.create", () => {
     expect(api.allocateCalls).toBe(0);
   });
 
+  describe("bug.5685: an unfunded Console account is a wait, not a rejection", () => {
+    const call = {
+      cogniKey: "k1",
+      environment: "candidate-a",
+      identity: IDENTITY,
+      spec: SPEC,
+    };
+    /** The adapter's 402: structured `providerCode`, set only on a 402 (readProviderDetail). */
+    const payment = (providerCode?: string, httpStatus = 402) =>
+      Object.assign(consoleError("HTTP_ERROR", httpStatus), {
+        ...(providerCode ? { providerCode } : {}),
+      });
+
+    it.each([
+      "insufficient_balance",
+      "payment_required",
+    ])("a 402 %s at the DEPLOYMENT POST maps to account_unfunded (nothingBilling), settles the receipt `failed` so peers are not wallet_busy, and the SAME key lands after the top-up", async (providerCode) => {
+      const { actuator, ledger, api } = build({
+        allocateError: payment(providerCode),
+      });
+      const error = (await actuator
+        .create(call)
+        .catch((e: unknown) => e)) as AkashTxError;
+      expect(error).toMatchObject({
+        code: "account_unfunded",
+        nothingBilling: true,
+      });
+      // the actuator settled its own receipt: no `preparing` row holds the wallet slot
+      expect(ledger.failCalls).toEqual([
+        { cogniKey: "k1", failureCode: "account_unfunded" },
+      ]);
+      expect(ledger.rows.get("k1")?.state).toBe("failed");
+      expect(
+        [...ledger.rows.values()].filter((r) => r.state === "preparing")
+      ).toEqual([]);
+      // the account is topped up: a peer is not blocked, and the SAME key re-claims a clean slot
+      delete (api as unknown as { options: FakeConsoleOptions }).options
+        .allocateError;
+      const peer = await actuator.create({
+        ...call,
+        cogniKey: "k2",
+        identity: { ...OTHER_IDENTITY, compositeUid: "uid-2" },
+      });
+      expect(peer.externalName).toBe("7001");
+      api.nextLeaseId = "7002";
+      const same = await actuator.create(call);
+      expect(same.externalName).toBe("7002");
+    });
+
+    it("a 402 with another code, or no code, is unchanged: provider_rejected 422 through mapConsoleFailure, receipt NOT settled by the unfunded path", async () => {
+      for (const providerCode of [undefined, "card_declined"]) {
+        const { actuator, ledger } = build({
+          allocateError: payment(providerCode),
+        });
+        const error = (await actuator
+          .create(call)
+          .catch((e: unknown) => e)) as AkashTxError;
+        expect(error).toMatchObject({ code: "provider_rejected" });
+        expect(
+          ledger.failCalls.some((c) => c.failureCode === "account_unfunded")
+        ).toBe(false);
+      }
+      // a non-402 4xx that carries the funding code is NOT a funding refusal either
+      const { actuator } = build({
+        allocateError: payment("insufficient_balance", 422),
+      });
+      await expect(actuator.create(call)).rejects.toMatchObject({
+        code: "provider_rejected",
+      });
+    });
+
+    it("a 402 at the LEASE POST (the deployment already opened) keeps provider_rejected with its verified close and release: it never takes the unfunded path", async () => {
+      const { actuator, ledger } = build({
+        allocateError: Object.assign(payment("insufficient_balance"), {
+          rolledBackDseq: "7001",
+        }),
+        allocateErrorAfterAllocation: true,
+        closedDseqs: ["7001"],
+      });
+      const error = (await actuator
+        .create(call)
+        .catch((e: unknown) => e)) as AkashTxError;
+      expect(error).toMatchObject({
+        code: "provider_rejected",
+        nothingBilling: true,
+      });
+      expect(ledger.rows.get("k1")).toMatchObject({
+        state: "released",
+        externalName: "7001",
+      });
+      expect(
+        ledger.failCalls.some((c) => c.failureCode === "account_unfunded")
+      ).toBe(false);
+      // and an UNVERIFIED close of the same 402 carries no proof either: it is not unfunded
+      const unverified = build({
+        allocateError: payment("insufficient_balance"),
+        allocateErrorAfterAllocation: true,
+      });
+      await expect(unverified.actuator.create(call)).rejects.toMatchObject({
+        code: "provider_rejected",
+        nothingBilling: false,
+      });
+    });
+  });
+
   describe("bug.5569: nothingBilling is set only on positive proof", () => {
     const call = {
       cogniKey: "k1",

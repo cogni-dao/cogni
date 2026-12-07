@@ -98,6 +98,34 @@ function dispatcherFor(actuator: AkashTxActuatorPort) {
   return createAkashTxDispatcher({ actuator, token: TOKEN });
 }
 
+describe("akash-tx account_unfunded wire (bug.5685)", () => {
+  it("is a retryable 409 that carries nothingBilling: true on the wire", async () => {
+    const dispatch = dispatcherFor(
+      stubActuator({
+        create: async () => {
+          throw new AkashTxError(
+            "account_unfunded",
+            "Console request failed with HTTP 402 (code=insufficient_balance)",
+            undefined,
+            true
+          );
+        },
+      })
+    );
+    const res = await dispatch({
+      method: "POST",
+      path: "/v1/akash/create",
+      authorization: AUTH,
+      body: JSON.stringify(VALID_CREATE),
+    });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({
+      code: "account_unfunded",
+      nothingBilling: true,
+    });
+  });
+});
+
 describe("akash-tx create excludeProviders (task.5400)", () => {
   const BLUE = "akash1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
   const create = async (
