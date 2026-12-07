@@ -61,6 +61,8 @@ const fetchFileText = vi.fn();
 const listDirectoryEntries = vi.fn();
 const recordRelease = vi.fn();
 const getDesired = vi.fn();
+const listDesired = vi.fn();
+const compareHeadToDefaultBranch = vi.fn();
 const ensureGeneratedKeys = vi.fn();
 
 vi.mock("@/app/_lib/auth/session", () => ({
@@ -103,11 +105,15 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/bootstrap/capabilities/node-source-resolver")
     >()),
-    createDeclarationReader: () => ({ fetchFileText, listDirectoryEntries }),
+    createDeclarationReader: () => ({
+      fetchFileText,
+      listDirectoryEntries,
+      compareHeadToDefaultBranch,
+    }),
   })
 );
 vi.mock("@/bootstrap/capabilities/node-deploy-store", () => ({
-  createNodeDeployStore: () => ({ recordRelease, getDesired }),
+  createNodeDeployStore: () => ({ recordRelease, getDesired, listDesired }),
 }));
 vi.mock("@/bootstrap/capabilities/operator-secrets-plane", () => ({
   createOperatorSecretsPlane: () => ({ ensureGeneratedKeys }),
@@ -160,7 +166,66 @@ describe("POST /api/v1/deploy/workloads: one front door, a node deploys from its
       release: { id: "11111111-1111-4111-8111-111111111111", spec: input.spec },
       desired: { state: "running" },
     }));
+    // CANDIDATE_CONTAINS_MAIN (bug.5684): a candidate-a head that contains main, no lane serving yet.
+    listDesired.mockResolvedValue([]);
+    compareHeadToDefaultBranch.mockResolvedValue({
+      kind: "compared",
+      defaultBranch: "main",
+      mainSha: "9".repeat(40),
+      status: "identical",
+      aheadBy: 0,
+      behindBy: 0,
+    });
     repoServes(CANARY_BUILT);
+  });
+
+  describe("CANDIDATE_CONTAINS_MAIN passes through the route (bug.5684)", () => {
+    it("409 head_behind_main reaches the caller with the numbers; nothing is recorded or generated", async () => {
+      compareHeadToDefaultBranch.mockResolvedValue({
+        kind: "compared",
+        defaultBranch: "main",
+        mainSha: "9".repeat(40),
+        status: "diverged",
+        aheadBy: 2,
+        behindBy: 3,
+      });
+      const res = await post();
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({
+        error: "head_behind_main",
+        defaultBranch: "main",
+        mainSha: "9".repeat(40),
+        behindBy: 3,
+        aheadBy: 2,
+      });
+      expect(recordRelease).not.toHaveBeenCalled();
+      expect(ensureGeneratedKeys).not.toHaveBeenCalled();
+    });
+
+    it("502 main_compare_failed reaches the caller without the source error", async () => {
+      compareHeadToDefaultBranch.mockRejectedValue(new Error("ghs_secret"));
+      const res = await post();
+      expect(res.status).toBe(502);
+      const text = await res.text();
+      expect(text).toContain("main_compare_failed");
+      expect(text).not.toContain("ghs_secret");
+      expect(recordRelease).not.toHaveBeenCalled();
+    });
+
+    it("404 head_not_comparable reaches the caller", async () => {
+      compareHeadToDefaultBranch.mockResolvedValue({ kind: "head_not_found" });
+      const res = await post();
+      expect(res.status).toBe(404);
+      expect(await res.json()).toMatchObject({ error: "head_not_comparable" });
+      expect(recordRelease).not.toHaveBeenCalled();
+    });
+
+    it("production is never compared", async () => {
+      compareHeadToDefaultBranch.mockResolvedValue({ kind: "head_not_found" });
+      const res = await post("production");
+      expect(res.status).toBe(200);
+      expect(compareHeadToDefaultBranch).not.toHaveBeenCalled();
+    });
   });
 
   it.each([

@@ -55,6 +55,12 @@
  *   - G4_STATE_ADMISSION: a new production `state` workload is refused 422 `state_admission_refused`
  *     until the off-provider backup debt row closes; the only exception is the operator node's own
  *     `canary-db`.
+ *   - CANDIDATE_CONTAINS_MAIN (bug.5684): on `env=candidate-a` the head must contain the node repo's default-branch
+ *     head at POST time (`behind_by == 0`), else 409 `head_behind_main` before any secret is generated or row
+ *     written. A compare that fails is 502 `main_compare_failed` (fail closed, safe to repeat); a head GitHub
+ *     cannot compare is 404 `head_not_comparable`. Exempt: test envs, database resets and a same-sha re-POST of
+ *     the lane's running sha (self-heal). The node may opt out with `deployment.candidate.allow_behind_main`,
+ *     read at the DEFAULT-BRANCH head. Preview and production are never guarded. Nothing is cached between POSTs.
  *   - NO_SOURCE_ECHO: a 502 read failure never returns the GitHub/Octokit message.
  * Side-effects: IO (image catalog file read, GitHub App or anonymous contents read, operator Postgres write)
  * Links: contracts/deploy.workloads.v1.contract.ts, features/node-deploy/declarations.ts,
@@ -72,6 +78,11 @@ import {
 import { createOperatorSecretsPlane } from "@/bootstrap/capabilities/operator-secrets-plane";
 import type { DeployWorkloadInput } from "@/contracts/deploy.workloads.v1.contract";
 import {
+  candidateMainScope,
+  decideCandidateMain,
+} from "@/features/node-deploy/candidate-main-guard";
+import {
+  allowsBehindMain,
   DeclarationError,
   declaresDatabaseReset,
   generatedSecretRecipes,
@@ -88,7 +99,11 @@ import {
   testEnvSlots,
   testEnvSpec,
 } from "@/features/node-deploy/test-env";
-import type { ResolvedNodeSource } from "@/ports";
+import type {
+  DeclarationReadPort,
+  DefaultBranchCompare,
+  ResolvedNodeSource,
+} from "@/ports";
 import { getNodeId } from "@/shared/config";
 import { serverEnv } from "@/shared/env";
 import {
@@ -106,6 +121,11 @@ const RESET_PENDING_MS = 10 * 60 * 1000;
  * holds only for the operator's OWN node (`getNodeId()`), never for another node's `canary-db`.
  */
 const G4_PRODUCTION_STATE_EXCEPTION = "canary-db";
+
+/** CANDIDATE_CONTAINS_MAIN: each GitHub request is bounded; one retry before failing closed. */
+const MAIN_COMPARE_TIMEOUT_MS = 8_000;
+const MAIN_COMPARE_ATTEMPTS = 2;
+const REPO_SPEC_PATH = ".cogni/repo-spec.yaml";
 
 export interface RecordNodeReleaseInput {
   readonly node: { readonly id: string; readonly slug: string };
@@ -160,6 +180,133 @@ const refused = (
   body: Record<string, unknown>
 ): RecordNodeReleaseResult => ({ ok: false, status, body });
 
+/**
+ * CANDIDATE_CONTAINS_MAIN (bug.5684). Returns the refusal to send, or `undefined` to carry on. Reads only;
+ * writes nothing and generates no secret, so a refusal leaves no trace but the event.
+ */
+async function guardCandidateContainsMain(args: {
+  readonly input: RecordNodeReleaseInput;
+  readonly source: ResolvedNodeSource;
+  readonly reader: DeclarationReadPort;
+  readonly store: ReturnType<typeof createNodeDeployStore>;
+}): Promise<RecordNodeReleaseResult | undefined> {
+  const { input, source, reader, store } = args;
+  const { node, env, workload, sourceSha, log } = input;
+  const emit = (
+    level: "info" | "warn",
+    fields: Record<string, unknown>
+  ): void =>
+    log[level](
+      {
+        event: EVENT_NAMES.NODE_DEPLOY_CANDIDATE_MAIN_GUARD,
+        reqId: input.reqId,
+        nodeId: node.id,
+        env,
+        workload,
+        sourceSha,
+        ...fields,
+      },
+      EVENT_NAMES.NODE_DEPLOY_CANDIDATE_MAIN_GUARD
+    );
+
+  // The lane's own running sha is a self-heal re-POST. Only looked up where it could matter.
+  let servingSameSha = false;
+  if (env === "candidate-a" && !input.testEnv && !input.databaseReset) {
+    const running = (await store.listDesired(env)).filter(
+      (d) => d.nodeId === node.id && d.state === "running"
+    );
+    for (const row of running) {
+      const release = await store.getRelease(row.releaseId);
+      if (release?.sourceSha.toLowerCase() === sourceSha.toLowerCase()) {
+        servingSameSha = true;
+        break;
+      }
+    }
+  }
+  const scope = candidateMainScope({
+    env,
+    testEnv: input.testEnv !== undefined,
+    databaseReset: input.databaseReset === true,
+    servingSameSha,
+  });
+  if (!scope.guarded) {
+    if (scope.outcome !== "out_of_scope")
+      emit("info", { outcome: scope.outcome });
+    return undefined;
+  }
+
+  let compare: DefaultBranchCompare | undefined;
+  let failure = "unknown";
+  for (
+    let attempt = 0;
+    attempt < MAIN_COMPARE_ATTEMPTS && !compare;
+    attempt++
+  ) {
+    try {
+      compare = await reader.compareHeadToDefaultBranch({
+        owner: source.owner,
+        repo: source.repo,
+        head: sourceSha,
+        timeoutMs: MAIN_COMPARE_TIMEOUT_MS,
+      });
+    } catch (error) {
+      // NO_SOURCE_ECHO: logged for the operator, never returned.
+      failure =
+        error instanceof Error ? error.message.slice(0, 300) : "unknown";
+    }
+  }
+  if (!compare) {
+    emit("warn", { outcome: "compare_failed", err: failure });
+    return refused(502, {
+      error: "main_compare_failed",
+      message:
+        "could not compare this head to the default branch; nothing was recorded, retry the call",
+    });
+  }
+  // An opt-out is the node's own, read at the default-branch head so a stale head cannot waive itself.
+  let optedOut = false;
+  if (compare.kind === "compared" && compare.behindBy > 0) {
+    try {
+      const specText = await reader.fetchFileText({
+        owner: source.owner,
+        repo: source.repo,
+        path: REPO_SPEC_PATH,
+        ref: compare.mainSha,
+      });
+      optedOut = specText !== null && allowsBehindMain(specText);
+    } catch {
+      optedOut = false; // an unreadable spec enforces
+    }
+  }
+  const decision = decideCandidateMain({ compare, optedOut });
+  if (decision.outcome === "head_not_comparable") {
+    emit("warn", { outcome: "head_not_comparable" });
+    return refused(404, {
+      error: "head_not_comparable",
+      message: "GitHub cannot compare this sha to the default branch",
+    });
+  }
+  const facts = {
+    outcome: decision.outcome,
+    mainSha: decision.mainSha,
+    behindBy: decision.behindBy,
+    aheadBy: decision.aheadBy,
+  };
+  if (decision.outcome === "refused") {
+    emit("warn", facts);
+    return refused(409, {
+      error: "head_behind_main",
+      defaultBranch: decision.defaultBranch,
+      mainSha: decision.mainSha,
+      behindBy: decision.behindBy,
+      aheadBy: decision.aheadBy,
+      message: `this head lacks ${decision.behindBy} commit(s) of ${decision.defaultBranch}; rebase onto ${decision.defaultBranch} and flight again`,
+    });
+  }
+  emit("info", facts);
+  return undefined;
+}
+
 export async function recordNodeRelease(
   input: RecordNodeReleaseInput
 ): Promise<RecordNodeReleaseResult> {
@@ -183,6 +330,7 @@ export async function recordNodeRelease(
 
   let source: ResolvedNodeSource;
   let read: WorkloadDeclarationsRead;
+  const reader = createDeclarationReader(envConfig);
   try {
     source = await createNodeSourceResolver().resolveNodeSource({
       nodeId: node.id,
@@ -191,7 +339,7 @@ export async function recordNodeRelease(
     });
     if (source.owner.toLowerCase() !== workloadZone.fleetOwner)
       return refused(409, { error: "node_not_in_fleet" });
-    read = await readWorkloadDeclarations(createDeclarationReader(envConfig), {
+    read = await readWorkloadDeclarations(reader, {
       owner: source.owner,
       repo: source.repo,
       sourceSha,
@@ -265,6 +413,16 @@ export async function recordNodeRelease(
       });
   }
 
+  // CANDIDATE_CONTAINS_MAIN: before the reset flag, secrets and the row, so a refusal writes nothing.
+  const store = createNodeDeployStore();
+  const mainRefusal = await guardCandidateContainsMain({
+    input,
+    source,
+    reader,
+    store,
+  });
+  if (mainRefusal) return mainRefusal;
+
   if (input.databaseReset) {
     if (input.testEnv || spec.kind !== "app")
       return refused(422, { error: "database_reset_requires_app" });
@@ -308,7 +466,6 @@ export async function recordNodeRelease(
         "a new production state workload is refused until off-provider backups exist (G4)",
     });
 
-  const store = createNodeDeployStore();
   if (spec.kind === "state") {
     const existing = await store.getDesired({
       nodeId: node.id,
