@@ -10,11 +10,11 @@
  * Scope: Pure. No IO, no clock. The writer (`record-node-release.server.ts`) does the reads and the refusal.
  * Invariants:
  *   - ONLY_CANDIDATE_NODE_LANES: only `env=candidate-a` is guarded. Test envs (`testEnv`, per-dev lanes) and
- *     explicit database resets are exempt, and so is a same-sha re-POST of the lane's own serving sha (the
+ *     explicit database resets are exempt, and so is a same-sha re-POST of the workload's current desired sha on the lane (the
  *     documented self-heal after `lease_lost`). Preview and production are never guarded here: preview takes
  *     merge bursts and production must be able to roll back.
  *   - STRICT_RULE: admitted only when the head contains the default-branch head (`behindBy === 0`).
- *     `behind` and `diverged` are both refused; there is no "main as of CI" or "contains serving" rule.
+ *     `behind` and `diverged` are both refused; there is no "main as of CI" or "contains what is deployed" rule.
  *   - NODE_OWNED_OPT_OUT: `deployment.candidate.allow_behind_main` is read by the writer at the DEFAULT-BRANCH
  *     head, never at the release sha, so a stale head cannot waive the rule for itself. This function only
  *     receives the resolved boolean.
@@ -38,20 +38,21 @@ export type CandidateMainScope =
   | { readonly guarded: false; readonly outcome: CandidateMainExemption };
 
 /**
- * Whether this POST is subject to the guard (the writer must compare only when `guarded`). `servingSameSha`
- * is true when the node's own running desired row on this env already serves `sourceSha`.
+ * Whether this POST is subject to the guard (the writer must compare only when `guarded`). `desiredSameSha`
+ * is true when this workload's running desired row on the lane already carries `sourceSha` (desired, not
+ * necessarily serving).
  */
 export function candidateMainScope(input: {
   readonly env: string;
   readonly testEnv: boolean;
   readonly databaseReset: boolean;
-  readonly servingSameSha: boolean;
+  readonly desiredSameSha: boolean;
 }): CandidateMainScope {
   if (input.env !== "candidate-a")
     return { guarded: false, outcome: "out_of_scope" };
   if (input.testEnv) return { guarded: false, outcome: "exempt_test_env" };
   if (input.databaseReset) return { guarded: false, outcome: "exempt_reset" };
-  if (input.servingSameSha)
+  if (input.desiredSameSha)
     return { guarded: false, outcome: "exempt_same_sha" };
   return { guarded: true };
 }

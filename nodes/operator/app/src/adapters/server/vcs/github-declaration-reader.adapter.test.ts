@@ -166,6 +166,11 @@ describe("GitHubPublicReader.compareHeadToDefaultBranch (bug.5684)", () => {
     ).resolves.toEqual({ kind: "head_not_found" });
     await expect(
       serve(
+        new Response("", { status: 422 })
+      ).reader.compareHeadToDefaultBranch(input)
+    ).resolves.toEqual({ kind: "head_not_found" });
+    await expect(
+      serve(
         new Response("", { status: 503 })
       ).reader.compareHeadToDefaultBranch(input)
     ).rejects.toThrow("HTTP 503");

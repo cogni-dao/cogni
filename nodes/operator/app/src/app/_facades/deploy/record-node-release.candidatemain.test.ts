@@ -274,6 +274,7 @@ describe("recordNodeRelease: CANDIDATE_CONTAINS_MAIN on candidate-a", () => {
         repo: "red",
         path: ".cogni/repo-spec.yaml",
         ref: MAIN,
+        timeoutMs: 8000,
       });
       expect(guardEvents()).toEqual([
         expect.objectContaining({ outcome: "opted_out", behindBy: 5 }),
@@ -383,6 +384,46 @@ describe("recordNodeRelease: CANDIDATE_CONTAINS_MAIN on candidate-a", () => {
         ok: false,
         status: 409,
       });
+    });
+
+    it("a test env at the stale sha does not exempt a POST for `app` at that sha", async () => {
+      await store.recordRelease({
+        nodeId: NODE_ID,
+        env: ENV,
+        workload: "teqwkzmx",
+        sourceSha: SHA,
+        spec: app(),
+        createdBy: "t",
+      });
+      const result = await record();
+      expect(result).toMatchObject({
+        ok: false,
+        status: 409,
+        body: { error: "head_behind_main", behindBy: 9 },
+      });
+      expect(compare).toHaveBeenCalledTimes(1);
+      expect(store.releases.size).toBe(1);
+      expect(ensureGeneratedKeys).not.toHaveBeenCalled();
+    });
+
+    it("a sibling workload at the stale sha does not exempt this workload", async () => {
+      await store.recordRelease({
+        nodeId: NODE_ID,
+        env: ENV,
+        workload: "worker",
+        sourceSha: SHA,
+        spec: app(),
+        createdBy: "t",
+      });
+      const result = await record();
+      expect(result).toMatchObject({
+        ok: false,
+        status: 409,
+        body: { error: "head_behind_main", behindBy: 9 },
+      });
+      expect(compare).toHaveBeenCalledTimes(1);
+      expect(store.releases.size).toBe(1);
+      expect(ensureGeneratedKeys).not.toHaveBeenCalled();
     });
 
     it("a stopped lane does not exempt its old sha", async () => {

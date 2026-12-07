@@ -59,7 +59,7 @@
  *     head at POST time (`behind_by == 0`), else 409 `head_behind_main` before any secret is generated or row
  *     written. A compare that fails is 502 `main_compare_failed` (fail closed, safe to repeat); a head GitHub
  *     cannot compare is 404 `head_not_comparable`. Exempt: test envs, database resets and a same-sha re-POST of
- *     the lane's running sha (self-heal). The node may opt out with `deployment.candidate.allow_behind_main`,
+ *     this workload's current desired sha on the lane (self-heal). The node may opt out with `deployment.candidate.allow_behind_main`,
  *     read at the DEFAULT-BRANCH head. Preview and production are never guarded. Nothing is cached between POSTs.
  *   - NO_SOURCE_ECHO: a 502 read failure never returns the GitHub/Octokit message.
  * Side-effects: IO (image catalog file read, GitHub App or anonymous contents read, operator Postgres write)
@@ -104,6 +104,7 @@ import type {
   DefaultBranchCompare,
   ResolvedNodeSource,
 } from "@/ports";
+import { isTestEnvKey } from "@/ports";
 import { getNodeId } from "@/shared/config";
 import { serverEnv } from "@/shared/env";
 import {
@@ -209,25 +210,28 @@ async function guardCandidateContainsMain(args: {
       EVENT_NAMES.NODE_DEPLOY_CANDIDATE_MAIN_GUARD
     );
 
-  // The lane's own running sha is a self-heal re-POST. Only looked up where it could matter.
-  let servingSameSha = false;
-  if (env === "candidate-a" && !input.testEnv && !input.databaseReset) {
-    const running = (await store.listDesired(env)).filter(
-      (d) => d.nodeId === node.id && d.state === "running"
-    );
-    for (const row of running) {
-      const release = await store.getRelease(row.releaseId);
-      if (release?.sourceSha.toLowerCase() === sourceSha.toLowerCase()) {
-        servingSameSha = true;
-        break;
-      }
+  // DESIRED, not serving: the lane's current desired sha for THIS workload. A re-POST of it is the documented
+  // self-heal after `lease_lost`. Never another workload's row and never a test env's (`te*`) row. Only looked
+  // up where it could matter.
+  let desiredSameSha = false;
+  if (
+    env === "candidate-a" &&
+    !input.testEnv &&
+    !input.databaseReset &&
+    !isTestEnvKey(workload)
+  ) {
+    const desired = await store.getDesired({ nodeId: node.id, env, workload });
+    if (desired?.state === "running") {
+      const release = await store.getRelease(desired.releaseId);
+      desiredSameSha =
+        release?.sourceSha.toLowerCase() === sourceSha.toLowerCase();
     }
   }
   const scope = candidateMainScope({
     env,
     testEnv: input.testEnv !== undefined,
     databaseReset: input.databaseReset === true,
-    servingSameSha,
+    desiredSameSha,
   });
   if (!scope.guarded) {
     if (scope.outcome !== "out_of_scope")
@@ -272,6 +276,7 @@ async function guardCandidateContainsMain(args: {
         repo: source.repo,
         path: REPO_SPEC_PATH,
         ref: compare.mainSha,
+        timeoutMs: MAIN_COMPARE_TIMEOUT_MS,
       });
       optedOut = specText !== null && allowsBehindMain(specText);
     } catch {

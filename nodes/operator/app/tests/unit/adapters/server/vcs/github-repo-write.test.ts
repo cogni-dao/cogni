@@ -1520,6 +1520,18 @@ describe("GitHubRepoWriter.compareHeadToDefaultBranch (bug.5684)", () => {
     expect(seen).toEqual([`trunk...${"a".repeat(40)}`]);
   });
 
+  it("a compare 422 (GitHub cannot compare the ref) is head_not_found like a 404", async () => {
+    routeHandlers = {
+      "GET /repos/{owner}/{repo}": () => ({ default_branch: "main" }),
+      "GET /repos/{owner}/{repo}/compare/{basehead}": () => {
+        throw statusError(422, "unprocessable");
+      },
+    };
+    await expect(
+      makeWriter().compareHeadToDefaultBranch(input)
+    ).resolves.toEqual({ kind: "head_not_found" });
+  });
+
   it("an uncomparable head (404) is head_not_found; any other compare failure throws", async () => {
     routeHandlers = {
       "GET /repos/{owner}/{repo}": () => ({ default_branch: "main" }),

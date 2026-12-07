@@ -1842,6 +1842,10 @@ export class GitHubRepoWriter implements DeployPlanePort {
     base: string;
     head: string;
     timeoutMs?: number;
+    /** Reuse an already-minted client (one installation token per guard call). */
+    octokit?: Octokit;
+    /** bug.5684: GitHub answers 422 for a ref it cannot compare; read it as `missing` like a 404. */
+    unprocessableIsMissing?: boolean;
   }): Promise<
     | "missing"
     | {
@@ -1851,7 +1855,8 @@ export class GitHubRepoWriter implements DeployPlanePort {
         baseSha: string | undefined;
       }
   > {
-    const octokit = await this.getOctokit(input.owner, input.repo);
+    const octokit =
+      input.octokit ?? (await this.getOctokit(input.owner, input.repo));
     let data: unknown;
     try {
       const response = await octokit.request(
@@ -1867,7 +1872,9 @@ export class GitHubRepoWriter implements DeployPlanePort {
       );
       data = response.data;
     } catch (error) {
-      if ((error as { status?: unknown }).status === 404) return "missing";
+      const status = (error as { status?: unknown }).status;
+      if (status === 404 || (input.unprocessableIsMissing && status === 422))
+        return "missing";
       throw error;
     }
     const body = data as {
@@ -1946,6 +1953,8 @@ export class GitHubRepoWriter implements DeployPlanePort {
       repo: input.repo,
       base: defaultBranch,
       head: input.head,
+      octokit,
+      unprocessableIsMissing: true,
       ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
     });
     if (detail === "missing") return { kind: "head_not_found" };
@@ -2808,6 +2817,7 @@ export class GitHubRepoWriter implements DeployPlanePort {
     repo: string;
     path: string;
     ref?: string;
+    timeoutMs?: number;
   }): Promise<string | null> {
     const octokit = await this.getOctokit(input.owner, input.repo);
     try {
@@ -2818,6 +2828,9 @@ export class GitHubRepoWriter implements DeployPlanePort {
           repo: input.repo,
           path: input.path,
           ref: input.ref ?? "main",
+          ...(input.timeoutMs
+            ? { request: { signal: AbortSignal.timeout(input.timeoutMs) } }
+            : {}),
         }
       );
       if (Array.isArray(data) || data.type !== "file") return null;

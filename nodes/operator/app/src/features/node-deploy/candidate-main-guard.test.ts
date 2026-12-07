@@ -19,7 +19,7 @@ const guardedInput = {
   env: "candidate-a",
   testEnv: false,
   databaseReset: false,
-  servingSameSha: false,
+  desiredSameSha: false,
 };
 
 const compared = (
@@ -59,7 +59,7 @@ describe("candidateMainScope", () => {
       candidateMainScope({ ...guardedInput, databaseReset: true })
     ).toEqual({ guarded: false, outcome: "exempt_reset" });
     expect(
-      candidateMainScope({ ...guardedInput, servingSameSha: true })
+      candidateMainScope({ ...guardedInput, desiredSameSha: true })
     ).toEqual({ guarded: false, outcome: "exempt_same_sha" });
   });
 

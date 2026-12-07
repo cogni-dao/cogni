@@ -401,6 +401,8 @@ export interface DeployPlanePort {
     repo: string;
     path: string;
     ref?: string;
+    /** Optional per-request bound (bug.5684: the opt-out read shares the guard's 8 s). */
+    timeoutMs?: number;
   }): Promise<string | null>;
 
   /**

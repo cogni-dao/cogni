@@ -65,13 +65,14 @@ export class GitHubPublicReader implements DeclarationReadPort {
     repo: string;
     path: string;
     ref?: string;
+    timeoutMs?: number;
   }): Promise<string | null> {
     this.check(input);
     const path = input.path.split("/").map(encodeURIComponent).join("/");
     const ref = (input.ref ?? "main").split("/").map(encodeURIComponent);
     const response = await this.fetchImpl(
       `https://raw.githubusercontent.com/${input.owner}/${input.repo}/${ref.join("/")}/${path}`,
-      { signal: AbortSignal.timeout(this.timeoutMs) }
+      { signal: AbortSignal.timeout(input.timeoutMs ?? this.timeoutMs) }
     );
     if (response.status === 404) return null;
     if (!response.ok)
@@ -161,7 +162,9 @@ export class GitHubPublicReader implements DeclarationReadPort {
       `https://api.github.com/repos/${input.owner}/${input.repo}/compare/${encodedBranch}...${encodeURIComponent(input.head)}`,
       { headers, signal: AbortSignal.timeout(timeoutMs) }
     );
-    if (response.status === 404) return { kind: "head_not_found" };
+    // 404 (unknown sha) and 422 (no common ancestor, unprocessable ref) are an uncomparable head.
+    if (response.status === 404 || response.status === 422)
+      return { kind: "head_not_found" };
     if (!response.ok)
       throw new Error(`public compare failed (HTTP ${response.status})`);
     const body = (await response.json()) as {
@@ -224,6 +227,7 @@ export class AppOrPublicDeclarationReader implements DeclarationReadPort {
     repo: string;
     path: string;
     ref?: string;
+    timeoutMs?: number;
   }): Promise<string | null> {
     return this.read(input.owner, input.repo, (r) => r.fetchFileText(input));
   }
