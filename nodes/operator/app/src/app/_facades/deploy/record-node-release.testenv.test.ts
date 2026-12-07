@@ -56,7 +56,17 @@ vi.mock("@/bootstrap/capabilities/node-source-resolver", () => ({
       imageRepository: "ghcr.io/cogni-dao/red",
     }),
   }),
-  createDeclarationReader: () => ({}),
+  // The v1 candidate-a path compares to main (bug.5684); a head that contains it is admitted.
+  createDeclarationReader: () => ({
+    compareHeadToDefaultBranch: async () => ({
+      kind: "compared",
+      defaultBranch: "main",
+      mainSha: "9".repeat(40),
+      status: "identical",
+      aheadBy: 0,
+      behindBy: 0,
+    }),
+  }),
 }));
 vi.mock("@/bootstrap/capabilities/operator-secrets-plane", () => ({
   createOperatorSecretsPlane: () => ({ ensureGeneratedKeys: vi.fn() }),
