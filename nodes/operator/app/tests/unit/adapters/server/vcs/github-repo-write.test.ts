@@ -1489,6 +1489,71 @@ describe("GitHubRepoWriter.listDirectoryEntries", () => {
   });
 });
 
+describe("GitHubRepoWriter.compareHeadToDefaultBranch (bug.5684)", () => {
+  const input = { owner: "o", repo: "r", head: "a".repeat(40) };
+  const compareBody = {
+    status: "behind",
+    ahead_by: 0,
+    behind_by: 3,
+    base_commit: { sha: "b".repeat(40) },
+  };
+
+  it("reads default_branch, compares <default>...<head> with the one compare and returns the numbers", async () => {
+    const seen: string[] = [];
+    routeHandlers = {
+      "GET /repos/{owner}/{repo}": () => ({ default_branch: "trunk" }),
+      "GET /repos/{owner}/{repo}/compare/{basehead}": (params) => {
+        seen.push(String(params.basehead));
+        return compareBody;
+      },
+    };
+    await expect(
+      makeWriter().compareHeadToDefaultBranch(input)
+    ).resolves.toEqual({
+      kind: "compared",
+      defaultBranch: "trunk",
+      mainSha: "b".repeat(40),
+      status: "behind",
+      aheadBy: 0,
+      behindBy: 3,
+    });
+    expect(seen).toEqual([`trunk...${"a".repeat(40)}`]);
+  });
+
+  it("a compare 422 (GitHub cannot compare the ref) is head_not_found like a 404", async () => {
+    routeHandlers = {
+      "GET /repos/{owner}/{repo}": () => ({ default_branch: "main" }),
+      "GET /repos/{owner}/{repo}/compare/{basehead}": () => {
+        throw statusError(422, "unprocessable");
+      },
+    };
+    await expect(
+      makeWriter().compareHeadToDefaultBranch(input)
+    ).resolves.toEqual({ kind: "head_not_found" });
+  });
+
+  it("an uncomparable head (404) is head_not_found; any other compare failure throws", async () => {
+    routeHandlers = {
+      "GET /repos/{owner}/{repo}": () => ({ default_branch: "main" }),
+      "GET /repos/{owner}/{repo}/compare/{basehead}": () => {
+        throw statusError(404, "not found");
+      },
+    };
+    await expect(
+      makeWriter().compareHeadToDefaultBranch(input)
+    ).resolves.toEqual({ kind: "head_not_found" });
+    routeHandlers = {
+      "GET /repos/{owner}/{repo}": () => ({ default_branch: "main" }),
+      "GET /repos/{owner}/{repo}/compare/{basehead}": () => {
+        throw statusError(502, "bad gateway");
+      },
+    };
+    await expect(
+      makeWriter().compareHeadToDefaultBranch(input)
+    ).rejects.toThrow();
+  });
+});
+
 describe("GitHubRepoWriter.listCatalogNodes", () => {
   const encode = (value: string) =>
     Buffer.from(value, "utf-8").toString("base64");

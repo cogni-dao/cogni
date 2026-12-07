@@ -453,6 +453,23 @@ export function declaresDatabaseReset(repoSpecText: string): boolean {
 }
 
 /**
+ * Whether a repo-spec opts the node out of CANDIDATE_CONTAINS_MAIN (bug.5684):
+ * `deployment.candidate.allow_behind_main: true`. Anything else is false: an absent key, a `false`, or a
+ * repo-spec that does not parse, so an unreadable spec enforces the rule. The caller passes the text read at
+ * the DEFAULT-BRANCH head, never at the release sha.
+ */
+export function allowsBehindMain(repoSpecText: string): boolean {
+  try {
+    const spec = parseRepoSpec(
+      parseYaml(repoSpecText, { prettyErrors: false, logLevel: "error" })
+    );
+    return spec.deployment?.candidate?.allow_behind_main === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The generate recipes for a resolved release (bug.5254): every key the spec already carries (app, worker
  * or companion `secretKeys`) that the node catalog declares `source: agent` with a generator. The key SET
  * is the spec's (one derivation, CD2); the catalog only supplies each key's recipe. The inputs passed

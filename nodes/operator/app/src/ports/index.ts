@@ -214,6 +214,7 @@ export type {
   CatalogNodeDefinition,
   ClassifyEnvManagerPrInput,
   DeclarationReadPort,
+  DefaultBranchCompare,
   DeployPlanePort,
   EnvManagerPrClassificationResult,
   NodeInfraReconcileResult,

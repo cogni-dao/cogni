@@ -18,6 +18,10 @@
  *   - SAME_CHECKS_AS_APP: the directory listing maps a submodule entry exactly like the App read
  *     (`git_url` into `/git/trees/`), so the caller's entry and size checks are unchanged. A response
  *     over `MAX_FILE_BYTES` throws.
+ *   - COMPARE_FALLS_BACK_TOO (bug.5684): the default-branch compare follows the same App-first rule, so a
+ *     public repo the App is not installed on is still compared (anonymously) and CANDIDATE_CONTAINS_MAIN
+ *     holds for every node. The `notInstalled` memo lives only as long as one reader (one POST); no verdict
+ *     is cached anywhere.
  *   - BOUNDED: every request has a timeout; a transport error or a 5xx throws.
  * Side-effects: IO (HTTPS to raw.githubusercontent.com and api.github.com, anonymous)
  * Links: ports/deploy-plane.port.ts (`DeclarationReadPort`), adapters/server/vcs/github-repo-write.ts,
@@ -25,7 +29,7 @@
  * @internal
  */
 
-import type { DeclarationReadPort } from "@/ports";
+import type { DeclarationReadPort, DefaultBranchCompare } from "@/ports";
 import { GITHUB_APP_NOT_INSTALLED } from "./github-repo-write";
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -61,13 +65,14 @@ export class GitHubPublicReader implements DeclarationReadPort {
     repo: string;
     path: string;
     ref?: string;
+    timeoutMs?: number;
   }): Promise<string | null> {
     this.check(input);
     const path = input.path.split("/").map(encodeURIComponent).join("/");
     const ref = (input.ref ?? "main").split("/").map(encodeURIComponent);
     const response = await this.fetchImpl(
       `https://raw.githubusercontent.com/${input.owner}/${input.repo}/${ref.join("/")}/${path}`,
-      { signal: AbortSignal.timeout(this.timeoutMs) }
+      { signal: AbortSignal.timeout(input.timeoutMs ?? this.timeoutMs) }
     );
     if (response.status === 404) return null;
     if (!response.ok)
@@ -115,6 +120,78 @@ export class GitHubPublicReader implements DeclarationReadPort {
       size: entry.size,
     }));
   }
+
+  /**
+   * Anonymous compare of `head` against the repo's default branch (bug.5684): two REST reads
+   * (`/repos/{o}/{r}` for `default_branch`, then `/compare/<default>...<head>`). A 404 on the compare is an
+   * uncomparable head; every other non-2xx throws (the caller fails closed).
+   */
+  async compareHeadToDefaultBranch(input: {
+    owner: string;
+    repo: string;
+    head: string;
+    timeoutMs?: number;
+  }): Promise<DefaultBranchCompare> {
+    this.check({
+      owner: input.owner,
+      repo: input.repo,
+      path: "x",
+      ref: input.head,
+    });
+    const timeoutMs = input.timeoutMs ?? this.timeoutMs;
+    const headers = {
+      Accept: "application/vnd.github+json",
+      "User-Agent": "cogni-operator",
+    };
+    const repoResponse = await this.fetchImpl(
+      `https://api.github.com/repos/${input.owner}/${input.repo}`,
+      { headers, signal: AbortSignal.timeout(timeoutMs) }
+    );
+    if (!repoResponse.ok)
+      throw new Error(`public repo read failed (HTTP ${repoResponse.status})`);
+    const defaultBranch = (
+      (await repoResponse.json()) as { default_branch?: unknown }
+    ).default_branch;
+    if (typeof defaultBranch !== "string" || !REF_RE.test(defaultBranch))
+      throw new Error("public repo read returned no default branch");
+    const encodedBranch = defaultBranch
+      .split("/")
+      .map(encodeURIComponent)
+      .join("/");
+    const response = await this.fetchImpl(
+      `https://api.github.com/repos/${input.owner}/${input.repo}/compare/${encodedBranch}...${encodeURIComponent(input.head)}`,
+      { headers, signal: AbortSignal.timeout(timeoutMs) }
+    );
+    // 404 (unknown sha) and 422 (no common ancestor, unprocessable ref) are an uncomparable head.
+    if (response.status === 404 || response.status === 422)
+      return { kind: "head_not_found" };
+    if (!response.ok)
+      throw new Error(`public compare failed (HTTP ${response.status})`);
+    const body = (await response.json()) as {
+      status?: unknown;
+      ahead_by?: unknown;
+      behind_by?: unknown;
+      base_commit?: { sha?: unknown };
+    };
+    const status = body.status;
+    const mainSha = body.base_commit?.sha;
+    if (
+      (status !== "ahead" &&
+        status !== "behind" &&
+        status !== "diverged" &&
+        status !== "identical") ||
+      typeof mainSha !== "string"
+    )
+      throw new Error("public compare returned no ancestry status");
+    return {
+      kind: "compared",
+      defaultBranch,
+      mainSha,
+      status,
+      aheadBy: typeof body.ahead_by === "number" ? body.ahead_by : 0,
+      behindBy: typeof body.behind_by === "number" ? body.behind_by : 0,
+    };
+  }
 }
 
 /** The operator App read first; the anonymous public read only where the App is not installed. */
@@ -150,6 +227,7 @@ export class AppOrPublicDeclarationReader implements DeclarationReadPort {
     repo: string;
     path: string;
     ref?: string;
+    timeoutMs?: number;
   }): Promise<string | null> {
     return this.read(input.owner, input.repo, (r) => r.fetchFileText(input));
   }
@@ -162,6 +240,17 @@ export class AppOrPublicDeclarationReader implements DeclarationReadPort {
   }): Promise<readonly DirectoryEntry[] | null> {
     return this.read(input.owner, input.repo, (r) =>
       r.listDirectoryEntries(input)
+    );
+  }
+
+  compareHeadToDefaultBranch(input: {
+    owner: string;
+    repo: string;
+    head: string;
+    timeoutMs?: number;
+  }): Promise<DefaultBranchCompare> {
+    return this.read(input.owner, input.repo, (r) =>
+      r.compareHeadToDefaultBranch(input)
     );
   }
 }
