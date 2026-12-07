@@ -287,6 +287,31 @@ function unknownWhileLeaseMayExist(
  */
 const ROLLED_BACK_FAILURE_CODE = "allocation_rolled_back";
 
+/** The `failure_code` of a receipt settled because the Console account could not fund the deployment (bug.5685). */
+const ACCOUNT_UNFUNDED_FAILURE_CODE = "account_unfunded";
+
+/**
+ * ACCOUNT_UNFUNDED_IS_NOT_AN_ATTEMPT (bug.5685): true ONLY for a Console HTTP 402 whose structured,
+ * allowlisted `providerCode` names a funding refusal. Read structurally (features must not import the
+ * adapter) and never from the message text. The CALLER also requires that no deployment was opened,
+ * so a 402 at the lease POST can never take this path.
+ */
+function isAccountUnfunded(error: unknown): boolean {
+  const named = error as {
+    name?: unknown;
+    code?: unknown;
+    httpStatus?: unknown;
+    providerCode?: unknown;
+  };
+  return (
+    named?.name === "AkashComputeError" &&
+    named.code === "HTTP_ERROR" &&
+    named.httpStatus === 402 &&
+    (named.providerCode === "insufficient_balance" ||
+      named.providerCode === "payment_required")
+  );
+}
+
 /**
  * TTL for the logs-scoped provider JWT one `leaseLogSources` call returns. Long enough to
  * cover a full pump poll cycle with margin, short enough that a leaked token dies in minutes.
@@ -922,8 +947,22 @@ export class AkashTxActuator implements AkashTxActuatorPort {
         },
       });
     } catch (error) {
-      const mapped = mapConsoleFailure(error, { mutating: true });
       const rolledBackDseq = rolledBackDseqOf(error);
+      // ACCOUNT_UNFUNDED_IS_NOT_AN_ATTEMPT (bug.5685): a funding 402 at the DEPLOYMENT POST (no dseq was
+      // ever handed back, nothing was rolled back) opened nothing and claims nothing. A 402 at the lease
+      // POST has `deploymentOpened` and keeps today's provider_rejected path with its verified close.
+      const unfunded =
+        !deploymentOpened &&
+        rolledBackDseq === undefined &&
+        isAccountUnfunded(error);
+      const mapped = unfunded
+        ? new AkashTxError(
+            "account_unfunded",
+            error instanceof Error ? error.message : "account unfunded",
+            undefined,
+            true
+          )
+        : mapConsoleFailure(error, { mutating: true });
       this.log.error(
         {
           cogniKey: input.cogniKey,
@@ -946,6 +985,18 @@ export class AkashTxActuator implements AkashTxActuatorPort {
       // and the stale-allocation sweeper is the backstop for exactly that case.
       if (rolledBackDseq)
         await this.settleRollback(input.cogniKey, rolledBackDseq);
+      // The receipt this create claimed is still `preparing` with no handle, so it would hold the
+      // wallet-wide slot and make every peer read as wallet_busy. `ledger.fail` settles exactly that
+      // row; the verdict is read back and a failure to settle leaves the sweeper as the backstop.
+      if (unfunded) {
+        await this.settleRollback(
+          input.cogniKey,
+          undefined,
+          cursor,
+          ACCOUNT_UNFUNDED_FAILURE_CODE
+        );
+        throw mapped;
+      }
       // NOTHING_BILLING_IS_PROVEN (bug.5569): a refusal says "nothing bills" ONLY when no deployment
       // was ever opened (a Console 4xx on the deployment POST, an unsatisfiable pin) or the one it
       // opened was closed AND re-read closed (`rolledBackDseq`). The caller uses it ONLY to skip its
@@ -1778,7 +1829,8 @@ export class AkashTxActuator implements AkashTxActuatorPort {
   private async settleRollback(
     cogniKey: string,
     rolledBackDseq?: string,
-    allocationCursor?: string
+    allocationCursor?: string,
+    failureCode: string = ROLLED_BACK_FAILURE_CODE
   ): Promise<boolean> {
     try {
       const before = await this.ledger.read({ cogniKey });
@@ -1788,11 +1840,7 @@ export class AkashTxActuator implements AkashTxActuatorPort {
         before.externalName === rolledBackDseq
       )
         await this.ledger.markReleased({ cogniKey });
-      else
-        await this.ledger.fail({
-          cogniKey,
-          failureCode: ROLLED_BACK_FAILURE_CODE,
-        });
+      else await this.ledger.fail({ cogniKey, failureCode });
       const after = await this.ledger.read({ cogniKey });
       const settled = after?.state === "failed" || after?.state === "released";
       const fields = {

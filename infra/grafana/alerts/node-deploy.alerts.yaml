@@ -15,6 +15,7 @@
 # Source events (operator node-deploy sequencer, Loki {env,service="sequencer"}):
 #   msg="node_deploy_alert"           outcome=release_parked (re-logged every 10m while parked)
 #   msg="node_deploy_alert"           outcome=edge_restore_failed (re-logged every 10m while the restore fails)
+#   msg="node_deploy_alert"           outcome=account_unfunded (the Console account is out of funds; first refusal, then every 10m)
 #   msg="node_deploy_provider_strike" outcome=proof_timeout | same_provider_as_blue
 #   msg="node_deploy_sequencer_leader"            acquisition + a 1/min heartbeat {heartbeat:true}
 #   msg="node_deploy_sequencer_leadership_lost"   fatal; the process exits
@@ -171,6 +172,39 @@ groups:
               refId: THRESHOLD
         annotations:
           summary: "Node {{ $labels.nodeId }} workload {{ $labels.workload }} ({{ $labels.env }}): a failed cutover cannot point its public host back to blue, so the host may still serve the failed green and the lane is held. Read the node_deploy_alert line (error, reason) and the edge record for the host (duplicate/protected record, zone token, Cloudflare). Once the edge write works the sequencer restores blue and closes green on its own."
+        labels: { severity: critical, plane: node-deploy }
+        noDataState: OK
+        execErrState: Alerting
+
+      # The Akash Console account cannot fund a deployment (bug.5685): HTTP 402 insufficient_balance at the
+      # deployment POST. The refusal is the same for every node and provider, so the sequencer holds every
+      # create unpaid (attempts stay planned, nothing fails or parks) and probes the account once a minute.
+      # That removes the park, which used to be the only page, so THIS rule is the page: the account must be
+      # topped up. One fleet latch logs the first refusal at once and every 10m after, with affectedWorkloads;
+      # a 15m window keeps the rule firing until the account funds a create and resolves 15m after.
+      - uid: node-deploy-account-unfunded
+        title: Node deploy Akash account UNFUNDED — every create is held until it is topped up
+        condition: THRESHOLD
+        for: 0s
+        data:
+          - refId: COUNT
+            datasourceUid: grafanacloud-logs
+            relativeTimeRange: { from: 900, to: 0 }
+            model:
+              datasource: { type: loki, uid: grafanacloud-logs }
+              expr: 'sum(count_over_time({env="production",service="sequencer"} | json | msg="node_deploy_alert" | outcome="account_unfunded" [15m]))'
+              queryType: instant
+              refId: COUNT
+          - refId: THRESHOLD
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: COUNT
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+              refId: THRESHOLD
+        annotations:
+          summary: "The Akash Console account is out of funds: every node-deploy create is refused HTTP 402 insufficient_balance and waits unpaid (no attempt fails, no release parks). Top up the Console managed-wallet account; the held releases land by themselves on the next probe. The node_deploy_alert line carries affectedWorkloads and unfundedSince; GET /api/v1/deploy/workloads shows waitReason 'Akash account unfunded since <time>' per release."
         labels: { severity: critical, plane: node-deploy }
         noDataState: OK
         execErrState: Alerting

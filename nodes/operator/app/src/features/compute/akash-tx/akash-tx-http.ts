@@ -88,6 +88,9 @@ const STATUS_BY_CODE: Readonly<Record<AkashTxErrorCode, number>> = {
   // receipt is already settled, so the very next call with the SAME key takes a clean slot.
   // The Composition treats 409 as retryable (`Progressing`), which is exactly right here.
   allocation_rolled_back: 409,
+  // Conflict, retryable (bug.5685): the account is empty, the same for every node; the very same key
+  // retries unchanged once it is topped up. Its receipt is already settled and nothing was opened.
+  account_unfunded: 409,
   provider_rejected: 422,
   // 409: the desired placement and the live lease disagree. Retrying this UPDATE can never
   // succeed — Akash will not move a lease in place — so the caller must CREATE at a bumped

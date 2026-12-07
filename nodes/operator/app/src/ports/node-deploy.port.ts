@@ -393,6 +393,7 @@ export type PayerErrorCode =
   | "allocation_unresolved"
   | "allocation_ambiguous"
   | "allocation_rolled_back"
+  | "account_unfunded"
   | "provider_rejected"
   | "placement_violated_by_incumbent"
   | "identity_conflict"

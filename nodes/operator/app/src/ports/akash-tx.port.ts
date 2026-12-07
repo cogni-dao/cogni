@@ -87,6 +87,13 @@ export type AkashTxErrorCode =
   /** Provider refused the request terminally (screening, rejected SDL, bad handle). */
   | "provider_rejected"
   /**
+   * ACCOUNT_UNFUNDED_IS_NOT_AN_ATTEMPT (bug.5685): the Console account cannot fund a deployment (HTTP 402
+   * `insufficient_balance` | `payment_required` at the DEPLOYMENT POST). Nothing was opened, the receipt is
+   * already settled, and the refusal is the same for every node: retry later with the SAME key, unchanged,
+   * until the account is topped up. A 402 at the lease POST is NOT this code (it keeps `provider_rejected`).
+   */
+  | "account_unfunded"
+  /**
    * The live lease is on a provider whose country is NOT in the workload's required placement,
    * so re-imaging it would keep serving from a jurisdiction the node has excluded. Akash cannot
    * move a lease in place, so this is NOT retryable under the same key: it needs a fresh CREATE

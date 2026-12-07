@@ -66,6 +66,60 @@ const derive = (attemptsNewestFirst: AttemptRow[], current: string = R1) =>
     attemptsNewestFirst,
   });
 
+describe("waitReason of an attempt waiting for funds (bug.5685)", () => {
+  const since = Date.parse("2026-11-02T10:05:00.000Z");
+
+  it("names the unfunded Akash account, with its first-refusal time, while the newest attempt waits planned and unpaid", () => {
+    const t = derive([
+      attempt(R1, 1, "planned", { error: `unpaid: account_unfunded@${since}` }),
+    ]);
+    expect(t.releaseState).toBe("deploying");
+    expect(t.waitReason).toBe(
+      "Akash account unfunded since 2026-11-02T10:05:00.000Z"
+    );
+  });
+
+  it("M2: also shows when the account was last checked", () => {
+    const last = since + 7 * 60_000;
+    const t = derive([
+      attempt(R1, 1, "planned", {
+        error: `unpaid: account_unfunded@${since};last@${last}`,
+      }),
+    ]);
+    expect(t.waitReason).toBe(
+      "Akash account unfunded since 2026-11-02T10:05:00.000Z (last checked 2026-11-02T10:12:00.000Z)"
+    );
+  });
+
+  it("is absent for a busy-wallet wait, a plain planned attempt, a non-newest marker and a settled attempt", () => {
+    for (const error of [
+      `unpaid: wallet_busy@${since}`,
+      undefined,
+      "ambiguous: network@1",
+    ])
+      expect(
+        derive([attempt(R1, 1, "planned", { error })]).waitReason
+      ).toBeNull();
+    // the marker on an OLDER attempt does not speak for the newest one
+    expect(
+      derive([
+        attempt(R1, 2, "planned"),
+        attempt(R1, 1, "planned", {
+          error: `unpaid: account_unfunded@${since}`,
+        }),
+      ]).waitReason
+    ).toBeNull();
+    // a failed attempt that once waited is not waiting any more
+    expect(
+      derive([
+        attempt(R1, 1, "failed", {
+          error: `unpaid: account_unfunded@${since}`,
+        }),
+      ]).waitReason
+    ).toBeNull();
+  });
+});
+
 describe("deriveReleaseTimeline STATE_TABLE", () => {
   it.each([
     ["planned", "deploying"],

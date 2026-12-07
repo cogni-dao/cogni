@@ -14,6 +14,8 @@ import type { NodeWorkloadSpec } from "@/ports";
 import { PayerError } from "@/ports";
 import { EdgeRouter } from "./edge";
 import {
+  accountUnfundedMarker,
+  accountUnfundedSince,
   DEFAULT_SEQUENCER_CONFIG,
   NodeDeploySequencer,
   type SequencerConfig,
@@ -1771,6 +1773,320 @@ describe("a busy wallet waits without using an attempt (bug.5585)", () => {
     expect(
       (await h.store.attemptsFor(APP)).map((a) => [a.attempt, a.phase])
     ).toEqual([[1, "active"]]);
+  });
+});
+
+describe("an unfunded Akash account waits without using an attempt (bug.5685)", () => {
+  /** What ActuatorPayer throws for the wire's 409 account_unfunded with nothingBilling: true. */
+  const unfunded = () =>
+    new PayerError(
+      "account_unfunded",
+      "actuator /v1/akash/create -> HTTP 409 account_unfunded: Console request failed with HTTP 402 (code=insufficient_balance)",
+      false,
+      true
+    );
+  const DB2 = { nodeId: NODE_ID, env: ENV, workload: "canary-db-2" };
+  const db2 = () => canaryDb({ name: "canary-db-2" });
+  const fundingAlerts = (h: H) =>
+    h.log.lines.filter(
+      (l) =>
+        l.msg === "node_deploy_alert" && l.fields.outcome === "account_unfunded"
+    );
+  const attemptsOf = async (h: H, key: typeof APP) =>
+    (await h.store.attemptsFor(key)).map((a) => [a.attempt, a.phase]);
+  /** One 60 s tick over every key. */
+  const tick = async (h: H, keys: (typeof APP)[]) => {
+    for (const k of keys) await h.seq.step(k);
+    h.clock.advance(60_000);
+  };
+
+  it("five refusals across two workloads, then success: zero failed attempts, no release_parked, ONE fleet alert, and each release lands on its same first attempt", async () => {
+    const h = harness();
+    let broke = true;
+    h.payer.createFault = () => (broke ? unfunded() : undefined);
+    await h.release(canaryDb(), SHA_1);
+    await h.release(db2(), SHA_1);
+    const since = h.clock.now();
+    for (let i = 0; i < 5; i++) await tick(h, [DB, DB2]);
+    // only ONE create per probe interval reaches the payer: the fleet shares one account
+    expect(h.payer.createRequests).toHaveLength(5);
+    const waiting = await h.store.attemptsFor(DB);
+    expect(waiting.map((a) => [a.attempt, a.phase])).toEqual([[1, "planned"]]);
+    // M2: the marker carries the first refusal AND the latest check; a peer that never reached the payer
+    // carries the fleet's latest check too
+    const last = since + 4 * 60_000;
+    expect(waiting[0]?.error).toBe(
+      `unpaid: account_unfunded@${since};last@${last}`
+    );
+    expect((await h.store.attemptsFor(DB2))[0]?.error).toBe(
+      `unpaid: account_unfunded@${since};last@${last}`
+    );
+    expect(await attemptsOf(h, DB2)).toEqual([[1, "planned"]]);
+    expect(h.log.steps().some((s) => s.startsWith("attempt_failed:"))).toBe(
+      false
+    );
+    expect(h.log.alerts()).not.toContain("release_parked");
+    expect(h.log.steps()).toContain("create:account_unfunded");
+    // one page on the FIRST refusal, with the affected workloads
+    expect(fundingAlerts(h)).toHaveLength(1);
+    expect(fundingAlerts(h)[0]?.fields).toMatchObject({
+      outcome: "account_unfunded",
+      affectedWorkloads: [`${NODE_ID}/canary-db`],
+    });
+
+    broke = false; // the account is topped up
+    await tick(h, [DB, DB2]);
+    expect(await attemptsOf(h, DB)).toEqual([[1, "active"]]);
+    expect(await attemptsOf(h, DB2)).toEqual([[1, "active"]]);
+    expect(h.log.steps().some((s) => s.startsWith("attempt_failed:"))).toBe(
+      false
+    );
+    expect(h.log.alerts()).not.toContain("release_parked");
+    expect(fundingAlerts(h)).toHaveLength(1);
+  });
+
+  it("the page repeats every 10 min and then names every workload that waits", async () => {
+    const h = harness();
+    h.payer.createFault = () => unfunded();
+    await h.release(canaryDb(), SHA_1);
+    await h.release(db2(), SHA_1);
+    for (let i = 0; i < 10; i++) await tick(h, [DB, DB2]);
+    expect(fundingAlerts(h)).toHaveLength(1);
+    await tick(h, [DB, DB2]); // 10 min after the first
+    expect(fundingAlerts(h)).toHaveLength(2);
+    expect(fundingAlerts(h)[1]?.fields.affectedWorkloads).toEqual([
+      `${NODE_ID}/canary-db`,
+      `${NODE_ID}/canary-db-2`,
+    ]);
+  });
+
+  it("while the account is unfunded, a create reaches the payer once per 60 s probe interval, never once per tick", async () => {
+    const h = harness();
+    h.payer.createFault = () => unfunded();
+    await h.release(canaryDb(), SHA_1);
+    for (let i = 0; i <= 36; i++) {
+      await h.seq.step(DB); // 5 s ticks for 3 minutes
+      h.clock.advance(5_000);
+    }
+    expect(h.payer.createRequests).toHaveLength(4); // t = 0, 60, 120, 180 s
+    expect(await attemptsOf(h, DB)).toEqual([[1, "planned"]]);
+  });
+
+  it("a restart keeps the wait start; the new process pages again and the release still lands on the same attempt", async () => {
+    const h = harness();
+    let broke = true;
+    h.payer.createFault = () => (broke ? unfunded() : undefined);
+    await h.release(canaryDb(), SHA_1);
+    const since = h.clock.now();
+    for (let i = 0; i < 3; i++) await tick(h, [DB]);
+    expect(fundingAlerts(h)).toHaveLength(1);
+    const restarted = h.restart(); // the in-memory latch is gone; the durable marker is not
+    await restarted.step(DB);
+    expect((await h.store.attemptsFor(DB))[0]?.error).toBe(
+      `unpaid: account_unfunded@${since};last@${since + 3 * 60_000}`
+    );
+    expect(fundingAlerts(h)).toHaveLength(2);
+    h.clock.advance(60_000);
+    broke = false;
+    await restarted.step(DB);
+    expect(await attemptsOf(h, DB)).toEqual([[1, "active"]]);
+    expect(h.log.alerts()).not.toContain("release_parked");
+  });
+
+  it("a newer release supersedes the waiting attempt without parking; the new release waits on the same account and lands", async () => {
+    const h = harness();
+    await stateUp(h);
+    let broke = true;
+    h.payer.createFault = (_n, req) =>
+      broke && req.spec.name === "canary" ? unfunded() : undefined;
+    await deployApp(h, SHA_1);
+    for (let i = 0; i < 3; i++) await tick(h, [APP]);
+    expect((await h.store.attemptsFor(APP))[0]?.phase).toBe("planned");
+    await h.release(canaryApp(), SHA_2);
+    expect(await h.seq.step(APP)).toBe("superseded");
+    expect((await h.store.attemptsFor(APP))[0]?.phase).toBe("failed");
+    expect((await h.store.attemptsFor(APP))[0]?.error).toBe("superseded");
+    h.clock.advance(60_000);
+    expect(await h.seq.step(APP)).toBe("driven");
+    const [newest, old] = await h.store.attemptsFor(APP);
+    expect(newest?.phase).toBe("planned");
+    expect(newest?.releaseId).not.toBe(old?.releaseId);
+    expect(newest?.error).toMatch(/^unpaid: account_unfunded@\d+;last@\d+$/);
+    expect(old?.phase).toBe("failed");
+    // a superseded failure belongs to the OLD release: the new one starts with zero failures
+    expect(h.log.alerts()).not.toContain("release_parked");
+    broke = false;
+    h.clock.advance(60_000);
+    await h.seq.step(APP);
+    expect((await h.store.attemptsFor(APP))[0]?.phase).toBe("active");
+  });
+
+  it("M1: a busy-wallet reply to a probe keeps the fleet latch: no extra probe within 60 s and no fresh first-refusal page", async () => {
+    const h = harness();
+    let mode: "funds" | "wallet" | "ok" = "funds";
+    h.payer.createFault = () =>
+      mode === "funds"
+        ? unfunded()
+        : mode === "wallet"
+          ? new PayerError("wallet_allocation_blocked", "busy", false)
+          : undefined;
+    await h.release(canaryDb(), SHA_1);
+    await h.release(db2(), SHA_1);
+    await tick(h, [DB, DB2]); // the first refusal latches and pages once
+    expect(h.payer.createRequests).toHaveLength(1);
+    expect(fundingAlerts(h)).toHaveLength(1);
+    mode = "wallet"; // the next probe meets a busy wallet slot, not an answer about funds
+    await h.seq.step(DB);
+    await h.seq.step(DB2); // the peer, same tick: must NOT become a second probe
+    expect(h.payer.createRequests).toHaveLength(2);
+    h.clock.advance(30_000);
+    await h.seq.step(DB);
+    await h.seq.step(DB2);
+    expect(h.payer.createRequests).toHaveLength(2); // no probe burst inside the 60 s interval
+    mode = "funds";
+    h.clock.advance(30_000);
+    await h.seq.step(DB);
+    expect(h.payer.createRequests).toHaveLength(3);
+    expect(fundingAlerts(h)).toHaveLength(1); // still the one first-refusal page
+    expect(await attemptsOf(h, DB)).toEqual([[1, "planned"]]);
+    expect(h.log.alerts()).not.toContain("release_parked");
+    mode = "ok";
+    h.clock.advance(60_000);
+    await h.seq.step(DB);
+    expect(await attemptsOf(h, DB)).toEqual([[1, "active"]]);
+  });
+
+  it("M2: `last@` is refreshed by an actual probe, not rewritten on every skipped tick", async () => {
+    const h = harness();
+    h.payer.createFault = () => unfunded();
+    await h.release(canaryDb(), SHA_1);
+    const since = h.clock.now();
+    const marker = async () => (await h.store.attemptsFor(DB))[0]?.error;
+    await h.seq.step(DB);
+    expect(await marker()).toBe(
+      `unpaid: account_unfunded@${since};last@${since}`
+    );
+    for (let i = 0; i < 11; i++) {
+      h.clock.advance(5_000);
+      await h.seq.step(DB); // skipped: the account is not asked, the marker is untouched
+    }
+    expect(await marker()).toBe(
+      `unpaid: account_unfunded@${since};last@${since}`
+    );
+    h.clock.advance(5_000); // t = 60 s: the probe
+    await h.seq.step(DB);
+    expect(await marker()).toBe(
+      `unpaid: account_unfunded@${since};last@${since + 60_000}`
+    );
+  });
+
+  it("the marker never collides with the wallet-busy or ambiguous markers, in either direction", async () => {
+    expect(
+      [
+        "unpaid: account_unfunded@5",
+        "unpaid: account_unfunded@5;last@9",
+        "unpaid: account_unfunded@5;last@",
+        "unpaid: account_unfunded@5;last@9x",
+        "unpaid: account_unfunded@5;last@9;last@10",
+        "unpaid: account_unfunded@5;",
+        "unpaid: wallet_busy@5",
+        "ambiguous: network@5",
+        "unpaid: account_unfunded@5x",
+        "unpaid: account_unfunded@",
+        "create refused: unpaid: account_unfunded@5",
+        null,
+      ].map((error) => accountUnfundedSince({ error }))
+    ).toEqual([5, 5, ...Array.from({ length: 10 }, () => undefined)]);
+    expect(
+      accountUnfundedMarker({ error: "unpaid: account_unfunded@5;last@9" })
+    ).toEqual({ since: 5, last: 9 });
+    expect(
+      accountUnfundedMarker({ error: "unpaid: account_unfunded@5" })
+    ).toEqual({ since: 5, last: undefined });
+
+    const h = harness();
+    let mode: "funds" | "wallet" | "ok" = "funds";
+    h.payer.createFault = () =>
+      mode === "funds"
+        ? unfunded()
+        : mode === "wallet"
+          ? new PayerError("wallet_allocation_blocked", "busy", false)
+          : undefined;
+    await h.release(canaryDb(), SHA_1);
+    const marker = async () => (await h.store.attemptsFor(DB))[0]?.error;
+    const first = h.clock.now();
+    await h.seq.step(DB);
+    expect(await marker()).toBe(
+      `unpaid: account_unfunded@${first};last@${first}`
+    );
+    h.clock.advance(60_000);
+    mode = "wallet";
+    await h.seq.step(DB);
+    expect(await marker()).toBe(`unpaid: wallet_busy@${h.clock.now()}`);
+    h.clock.advance(60_000);
+    mode = "funds";
+    await h.seq.step(DB);
+    expect(await marker()).toBe(
+      `unpaid: account_unfunded@${h.clock.now()};last@${h.clock.now()}`
+    );
+    mode = "ok";
+    h.clock.advance(60_000);
+    await h.seq.step(DB);
+    expect(await attemptsOf(h, DB)).toEqual([[1, "active"]]);
+  });
+
+  it("every retry observes the same key before it creates again, and never mints a new key", async () => {
+    const h = harness();
+    const order: string[] = [];
+    const observe = h.payer.observe.bind(h.payer);
+    h.payer.observe = async (req) => {
+      order.push(`observe:${req.cogniKey}`);
+      return observe(req);
+    };
+    h.payer.createFault = (_n, req) => {
+      order.push(`create:${req.cogniKey}`);
+      return unfunded();
+    };
+    await h.release(canaryDb(), SHA_1);
+    for (let i = 0; i < 3; i++) await tick(h, [DB]);
+    const key = (await h.store.attemptsFor(DB))[0]?.cogniKey ?? "";
+    expect(key).not.toBe("");
+    expect(order).toEqual([
+      `create:${key}`, // the first create: nothing to observe yet
+      `observe:${key}`,
+      `create:${key}`,
+      `observe:${key}`,
+      `create:${key}`,
+    ]);
+    expect(await attemptsOf(h, DB)).toEqual([[1, "planned"]]);
+  });
+
+  it("a non-402 refusal is unchanged: provider_rejected still fails each attempt and parks after 3, with no funding page", async () => {
+    const h = harness();
+    h.payer.createFault = () =>
+      new PayerError("provider_rejected", "rejected", false, true);
+    await h.release(canaryDb(), SHA_1);
+    for (let i = 0; i < 5; i++) await tick(h, [DB]);
+    expect(h.payer.createRequests).toHaveLength(3);
+    expect((await h.store.attemptsFor(DB)).map((a) => a.phase)).toEqual([
+      "failed",
+      "failed",
+      "failed",
+    ]);
+    expect(h.log.alerts()).toContain("release_parked");
+    expect(fundingAlerts(h)).toHaveLength(0);
+  });
+
+  it("an account_unfunded WITHOUT the nothingBilling proof is ambiguous: it is resolved through observe and counts as an attempt", async () => {
+    const h = harness();
+    h.payer.createFault = () =>
+      new PayerError("account_unfunded", "no proof", true, false);
+    await h.release(canaryDb(), SHA_1);
+    await h.seq.step(DB);
+    const [a] = await h.store.attemptsFor(DB);
+    expect(a?.phase).toBe("failed");
+    expect(a?.error).not.toMatch(/^unpaid: account_unfunded@/);
+    expect(fundingAlerts(h)).toHaveLength(0);
   });
 });
 

@@ -52,6 +52,7 @@ const KNOWN_CODES: ReadonlySet<string> = new Set<PayerErrorCode>([
   "allocation_unresolved",
   "allocation_ambiguous",
   "allocation_rolled_back",
+  "account_unfunded",
   "provider_rejected",
   "placement_violated_by_incumbent",
   "identity_conflict",
@@ -144,6 +145,7 @@ export class ActuatorPayer implements PayerPort {
       isRecord(json) && typeof json.message === "string"
         ? json.message
         : text.slice(0, 200);
+    const nothingBilling = isRecord(json) && json.nothingBilling === true;
     const mapped: PayerErrorCode =
       code && KNOWN_CODES.has(code)
         ? (code as PayerErrorCode)
@@ -156,12 +158,15 @@ export class ActuatorPayer implements PayerPort {
         0,
         2000
       ),
-      mutating && AMBIGUOUS.has(mapped),
+      // ACCOUNT_UNFUNDED (bug.5685) is NOT in AMBIGUOUS: it waits only on the wire's positive proof
+      // (`nothingBilling: true`); without it the refusal is ambiguous and goes through observe.
+      mutating &&
+        (AMBIGUOUS.has(mapped) ||
+          (mapped === "account_unfunded" && !nothingBilling)),
       // Positive proof only, never inferred from the code or the message text (bug.5569).
       mutating &&
-        mapped === "provider_rejected" &&
-        isRecord(json) &&
-        json.nothingBilling === true
+        (mapped === "provider_rejected" || mapped === "account_unfunded") &&
+        nothingBilling
     );
   }
 

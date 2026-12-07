@@ -54,7 +54,7 @@ import {
   type ReleaseRow,
   type StorePort,
 } from "@/ports";
-import { DEFAULT_SEQUENCER_CONFIG } from "./sequencer";
+import { accountUnfundedMarker, DEFAULT_SEQUENCER_CONFIG } from "./sequencer";
 
 /** How many recent attempts the workload list carries (unchanged from the pre-timeline read). */
 export const RECENT_ATTEMPTS = 10;
@@ -154,6 +154,21 @@ export function deriveReleaseTimeline(input: {
         : null,
   };
 
+  // ACCOUNT_UNFUNDED_IS_NOT_AN_ATTEMPT (bug.5685): the newest attempt is planned and carries the marker.
+  const waitingAttempt = ofRelease[0];
+  const unfunded =
+    waitingAttempt?.phase === "planned"
+      ? accountUnfundedMarker(waitingAttempt)
+      : undefined;
+  const unfundedReason =
+    unfunded === undefined
+      ? null
+      : `Akash account unfunded since ${new Date(unfunded.since).toISOString()}${
+          unfunded.last === undefined
+            ? ""
+            : ` (last checked ${new Date(unfunded.last).toISOString()})`
+        }`;
+
   const done = (
     releaseState: DeployReleaseState,
     parkedReason: string | null = null
@@ -161,11 +176,13 @@ export function deriveReleaseTimeline(input: {
     ...base,
     releaseState,
     parkedReason,
-    // Only a queued release is waiting; once an attempt exists its own steps say what happens.
+    // A queued release is waiting on its dependency. Once an attempt exists its own steps say what
+    // happens, except the one wait no step names as a state: the newest planned attempt holding the
+    // account-unfunded marker (bug.5685), which stays `deploying` while it waits unpaid.
     waitReason:
       releaseState === "queued"
         ? (input.release.dependencyWait?.reason ?? null)
-        : null,
+        : unfundedReason,
   });
 
   if (!current) return done("superseded");
