@@ -2467,4 +2467,42 @@ describe("a release waits for the lane's own retiring lease instead of parking (
       lane.filter((a) => a.releaseId === r3.id && a.phase === "failed")
     ).toEqual([]);
   });
+
+  it("a parked release on a constrained lane keeps retainMs retention: no early close", async () => {
+    const h = await twoProviderLane();
+    const { release: r2 } = await h.release(canaryApp(PLACED), SHA_3);
+    for (let n = 1; n <= 3; n++) {
+      const a = await h.store.insertAttempt(r2.id, (i) => `past:${r2.id}:${i}`);
+      await h.store.updateAttempt(a.id, {
+        phase: "failed",
+        error: "create refused: provider_rejected",
+      });
+    }
+    h.clock.advance(200_000); // retiring lease age 320 s: past the 300 s floor, inside retainMs
+    expect(await h.seq.step(APP)).toBe("parked");
+    expect(h.payer.deleteRequests).toEqual([]);
+    expect(
+      (await h.store.attemptsFor(APP)).find((a) => a.externalName === "1002")
+        ?.phase
+    ).toBe("retiring");
+    // retention still closes it at retainMs (age 600 s)
+    h.clock.advance(300_000);
+    await h.seq.step(APP);
+    expect(
+      (await h.store.attemptsFor(APP)).find((a) => a.externalName === "1002")
+        ?.phase
+    ).toBe("retired");
+  });
+
+  it("a release already past the bound when it reaches the gate falls through without the wait alert", async () => {
+    const h = await twoProviderLane({ holdWaitMs: 60_000 });
+    await h.release(canaryApp(PLACED), SHA_3);
+    h.clock.advance(130_000); // past createdAt + holdWaitMs, retiring age 250 s: no close sent, never held
+    expect(await h.seq.step(APP)).toBe("driven");
+    expect(h.log.alerts()).not.toContain("close_unconfirmed");
+    expect(h.payer.deleteRequests).toEqual([]);
+    expect(h.payer.createRequests.at(-1)?.excludeProviders).toEqual(
+      expect.arrayContaining(["provider-2", "provider-3"])
+    );
+  });
 });

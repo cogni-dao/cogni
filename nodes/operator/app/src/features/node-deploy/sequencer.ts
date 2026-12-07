@@ -437,6 +437,9 @@ function hostHolders(
   return holdingAttempts(attempts, blue).map((a) => a.provider as string);
 }
 
+/** The release wait reason a self-hold wait writes; also how a later tick knows the gate really held. */
+const SELF_HOLD_WAIT_PREFIX = "waiting for this lane's retiring lease";
+
 /** SELF_HOLD_IS_NOT_AN_ATTEMPT (bug.5653): the one predicate the gate and the janitor share. */
 interface SelfHold {
   /** `wait`: hold and drain early. `expired`: the bound passed, fall through. `none`: today's behavior. */
@@ -624,8 +627,8 @@ export class NodeDeploySequencer {
       return "idle";
     }
 
-    await this.janitor(key, release);
-    const all = await this.d.store.attemptsFor(key);
+    await this.janitor(key);
+    let all = await this.d.store.attemptsFor(key);
 
     let inflight = all.find((a) => IN_FLIGHT_PHASES.includes(a.phase));
     // Legacy planned creates may still be running in the actuator. Fence them before
@@ -698,10 +701,16 @@ export class NodeDeploySequencer {
     }
 
     // SELF_HOLD_IS_NOT_AN_ATTEMPT (bug.5653): before the pin and before any attempt row, so a wait for
-    // the lane's own retiring lease never advances PARK_AFTER_3. The janitor (above) is the only closer.
-    const hold = await this.selfHold(key, release, all);
+    // the lane's own retiring lease never advances PARK_AFTER_3. Only here (not parked, not refused, no
+    // attempt in flight) does the janitor drain a retiring lease early: its only closer, same path.
+    let hold = await this.selfHold(key, release, all);
     if (hold.state === "wait") {
-      const reason = `waiting for this lane's retiring lease ${hold.holders
+      await this.janitor(key, release);
+      all = await this.d.store.attemptsFor(key);
+      hold = await this.selfHold(key, release, all);
+    }
+    if (hold.state === "wait") {
+      const reason = `${SELF_HOLD_WAIT_PREFIX} ${hold.holders
         .map((a) => a.externalName ?? a.cogniKey)
         .join(
           ","
@@ -713,13 +722,20 @@ export class NodeDeploySequencer {
       return "waiting_old_close";
     }
     if (hold.state === "expired") {
-      // Never assume the lease closed: say so, then create as before (never worse than today).
-      const holder = hold.holders[0];
-      await this.alert(key, release, holder, "close_unconfirmed", {
-        reason: "self_hold_wait_exceeded",
-        waitedMs: this.d.clock.now() - release.createdAt.getTime(),
-        holdWaitMs: this.d.config.holdWaitMs,
-      });
+      // Never assume the lease closed: say so, then create as before (never worse than today). Only a
+      // release that really waited (the gate held it, or a close was sent) raises it: one that reached
+      // here already past the bound after another wait falls through silently.
+      const noted =
+        this.lastWait.get(release.id) ?? release.dependencyWait?.reason;
+      const held =
+        noted?.startsWith(SELF_HOLD_WAIT_PREFIX) === true ||
+        hold.holders.some((a) => this.closeSentAt.has(a.id));
+      if (held)
+        await this.alert(key, release, hold.holders[0], "close_unconfirmed", {
+          reason: "self_hold_wait_exceeded",
+          waitedMs: this.d.clock.now() - release.createdAt.getTime(),
+          holdWaitMs: this.d.config.holdWaitMs,
+        });
     }
 
     let deployable: ReleaseRow;
