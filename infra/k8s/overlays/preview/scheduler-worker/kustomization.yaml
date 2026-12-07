@@ -10,7 +10,7 @@ resources:
 images:
   - name: ghcr.io/cogni-dao/cogni-template
     newName: ghcr.io/cogni-dao/cogni-template
-    digest: "sha256:1fc5dd772217093a2f3e3d675c9b55b9ddea795ab34a0a15d601230fcf017bac"
+    digest: "sha256:34ed0da19124d85b41d2a0830fcf319d0ec02c0439766864cebf1f1122fe4566"
 patches:
   # GENERATED sibling (render-scheduler-worker-endpoints.sh): this env's
   # PROVIDER-RESOLVED COGNI_NODE_ENDPOINTS. bug.5094 — a node placed on akash has
@@ -31,10 +31,10 @@ patches:
         value: "preview"
       - op: replace
         path: /data/IMAGE_DIGEST
-        value: "sha256:1fc5dd772217093a2f3e3d675c9b55b9ddea795ab34a0a15d601230fcf017bac"
+        value: "sha256:34ed0da19124d85b41d2a0830fcf319d0ec02c0439766864cebf1f1122fe4566"
       - op: add
         path: /data/GIT_SHA
-        value: "fe95c4e3b0d80e00cf2e981bee759362ff60c0a7"
+        value: "63539926ff3525458a3cbc917c3d7bfa024f54b0"
   # bug.0295: VM discovery via DNS (cogni-preview.vm.cognidao.org).
   # Convert base headless Services → ExternalName; delete EndpointSlices.
   - target: {kind: Service, name: temporal}
