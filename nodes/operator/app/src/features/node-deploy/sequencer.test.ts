@@ -2305,3 +2305,204 @@ describe("blue keeps serving when blue's provider is the only screened bidder (b
     ).toHaveLength(1);
   });
 });
+
+describe("a release waits for the lane's own retiring lease instead of parking (bug.5653)", () => {
+  const PLACED: Partial<NodeWorkloadSpec> = {
+    placement: { requiredCountryCodes: ["FI", "PT"] },
+  };
+  const noBidder = (req: {
+    excludeProviders?: readonly string[] | undefined;
+  }) =>
+    req.excludeProviders?.includes("provider-2") &&
+    req.excludeProviders?.includes("provider-3")
+      ? new PayerError(
+          "provider_rejected",
+          "none passed provider screening",
+          false
+        )
+      : undefined;
+
+  /**
+   * Two in-country providers: blue on provider-3, SHA_1's lease retiring on provider-2 for 2 minutes. The
+   * market has no other bidder, so a create that excludes both is refused `provider_rejected`.
+   */
+  async function twoProviderLane(cfg: Partial<SequencerConfig> = {}) {
+    const h = harness({
+      retainMs: 600_000,
+      selfHoldDrainMs: 300_000,
+      holdWaitMs: 600_000,
+      ...cfg,
+    });
+    await stateUp(h);
+    await deployApp(h, SHA_1); // provider-2
+    await deployApp(h, SHA_2); // provider-3 active, provider-2 retiring
+    const lane = await h.store.attemptsFor(APP);
+    expect(lane.find((a) => a.phase === "active")?.provider).toBe("provider-3");
+    expect(lane.find((a) => a.phase === "retiring")?.provider).toBe(
+      "provider-2"
+    );
+    h.clock.advance(120_000);
+    h.payer.createFault = (_n, req) => noBidder(req);
+    h.payer.providerFor = () => "provider-2";
+    return h;
+  }
+
+  it("holds before any attempt row, drains the retiring lease at the floor, then creates once and activates", async () => {
+    const h = await twoProviderLane();
+    const { release: r2 } = await h.release(canaryApp(PLACED), SHA_3);
+    const before = h.payer.createRequests.length;
+    const rowsBefore = (await h.store.attemptsFor(APP)).length;
+
+    // 2 minutes into the 5 minute floor: waits, no row, no create, nothing closed
+    for (let i = 0; i < 3; i++) {
+      expect(await h.seq.step(APP)).toBe("waiting_old_close");
+      h.clock.advance(30_000);
+    }
+    expect(h.payer.createRequests).toHaveLength(before);
+    expect(await h.store.attemptsFor(APP)).toHaveLength(rowsBefore);
+    expect(h.payer.deleteRequests).toEqual([]);
+
+    // past the floor (age 300 s): the janitor retires it (old_closed) and the SAME step creates
+    h.clock.advance(120_000);
+    expect(await h.seq.step(APP)).toBe("driven");
+    const lane = await h.store.attemptsFor(APP);
+    expect(lane.find((a) => a.externalName === "1002")?.phase).toBe("retired");
+    expect(h.payer.byDseq("1002").state).toBe("closed");
+    expect(h.log.steps()).toContain("old_closed:ok");
+    const ofR2 = lane.filter((a) => a.releaseId === r2.id);
+    expect(ofR2.map((a) => [a.attempt, a.provider])).toEqual([
+      [1, "provider-2"],
+    ]);
+    expect(ofR2.filter((a) => a.phase === "failed")).toEqual([]);
+    expect(h.log.alerts()).not.toContain("release_parked");
+
+    await stepUntilSettled(h);
+    expect((await h.store.attemptsFor(APP))[0]?.phase).toBe("active");
+    expect((await h.store.attemptsFor(APP))[0]?.releaseId).toBe(r2.id);
+  });
+
+  it("a close that never confirms alerts and falls through at holdWaitMs, which a restart cannot reset", async () => {
+    const h = await twoProviderLane();
+    h.payer.failDelete = true; // the close is sent, the lease stays open
+    const { release: r2 } = await h.release(canaryApp(PLACED), SHA_3);
+    const created = h.clock.now();
+    h.clock.advance(300_000); // past the drain floor, close sent and unconfirmed
+    expect(await h.seq.step(APP)).toBe("waiting_old_close");
+    expect(h.payer.deleteRequests.length).toBeGreaterThan(0);
+    h.clock.advance(250_000); // 550 s after R2 was recorded
+    expect(await h.seq.step(APP)).toBe("waiting_old_close");
+    expect(h.log.alerts()).not.toContain("close_unconfirmed");
+
+    // a fresh process (no in-memory state) must not restart the clock: the bound is createdAt + holdWaitMs
+    const fresh = h.restart();
+    h.clock.advance(60_000);
+    expect(h.clock.now() - created).toBeGreaterThanOrEqual(h.config.holdWaitMs);
+    expect(await fresh.step(APP)).toBe("driven");
+    expect(h.log.alerts()).toContain("close_unconfirmed");
+    expect(h.payer.byDseq("1002").state).toBe("active"); // never assumed closed
+    const req = h.payer.createRequests.at(-1);
+    expect(req?.excludeProviders).toEqual(
+      expect.arrayContaining(["provider-2", "provider-3"])
+    );
+    const ofR2 = (await h.store.attemptsFor(APP)).filter(
+      (a) => a.releaseId === r2.id
+    );
+    expect(ofR2).toHaveLength(1);
+    expect(ofR2[0]?.attempt).toBe(1);
+  });
+
+  it("an open-market lane (no declared countries) keeps today's create path and the retainMs retention", async () => {
+    const h = await twoProviderLane();
+    h.payer.createFault = undefined;
+    h.payer.providerFor = () => "provider-4";
+    const before = h.payer.createRequests.length;
+    await h.release(canaryApp(), SHA_3);
+    expect(await h.seq.step(APP)).not.toBe("waiting_old_close");
+    expect(h.payer.createRequests.length).toBe(before + 1);
+    expect(h.payer.createRequests.at(-1)?.excludeProviders).toEqual(
+      expect.arrayContaining(["provider-2", "provider-3"])
+    );
+    // the 2 minute old retiring lease is untouched, and the floor is not used even past it
+    h.clock.advance(200_000);
+    await h.seq.step(APP);
+    expect(
+      (await h.store.attemptsFor(APP)).find((a) => a.externalName === "1002")
+        ?.phase
+    ).toBe("retiring");
+    expect(h.payer.deleteRequests).toEqual([]);
+  });
+
+  it("a superseding release during the wait is not stuck and sends one close per closeConfirmMs", async () => {
+    const h = await twoProviderLane();
+    h.payer.failDelete = true;
+    await h.release(canaryApp(PLACED), SHA_3);
+    expect(await h.seq.step(APP)).toBe("waiting_old_close");
+    // a newer release replaces the waiting one; it creates no attempt either
+    const { release: r3 } = await h.release(canaryApp(PLACED), "4".repeat(40));
+    expect(await h.seq.step(APP)).toBe("waiting_old_close");
+    expect(
+      (await h.store.attemptsFor(APP)).map((a) => a.releaseId)
+    ).not.toContain(r3.id);
+
+    h.clock.advance(180_000); // floor reached (age 300 s): the first close goes out
+    await h.seq.step(APP);
+    const sent = () =>
+      h.payer.deleteRequests.filter((d) => d.externalName === "1002").length;
+    expect(sent()).toBe(1);
+    h.clock.advance(30_000);
+    await h.seq.step(APP);
+    expect(sent()).toBe(1); // inside closeConfirmMs: no resend
+    h.clock.advance(h.config.closeConfirmMs);
+    await h.seq.step(APP);
+    expect(sent()).toBe(2);
+
+    h.payer.failDelete = false;
+    h.clock.advance(h.config.closeConfirmMs);
+    await h.seq.step(APP);
+    await stepUntilSettled(h);
+    const lane = await h.store.attemptsFor(APP);
+    expect(lane[0]?.releaseId).toBe(r3.id);
+    expect(lane[0]?.phase).toBe("active");
+    expect(
+      lane.filter((a) => a.releaseId === r3.id && a.phase === "failed")
+    ).toEqual([]);
+  });
+
+  it("a parked release on a constrained lane keeps retainMs retention: no early close", async () => {
+    const h = await twoProviderLane();
+    const { release: r2 } = await h.release(canaryApp(PLACED), SHA_3);
+    for (let n = 1; n <= 3; n++) {
+      const a = await h.store.insertAttempt(r2.id, (i) => `past:${r2.id}:${i}`);
+      await h.store.updateAttempt(a.id, {
+        phase: "failed",
+        error: "create refused: provider_rejected",
+      });
+    }
+    h.clock.advance(200_000); // retiring lease age 320 s: past the 300 s floor, inside retainMs
+    expect(await h.seq.step(APP)).toBe("parked");
+    expect(h.payer.deleteRequests).toEqual([]);
+    expect(
+      (await h.store.attemptsFor(APP)).find((a) => a.externalName === "1002")
+        ?.phase
+    ).toBe("retiring");
+    // retention still closes it at retainMs (age 600 s)
+    h.clock.advance(300_000);
+    await h.seq.step(APP);
+    expect(
+      (await h.store.attemptsFor(APP)).find((a) => a.externalName === "1002")
+        ?.phase
+    ).toBe("retired");
+  });
+
+  it("a release already past the bound when it reaches the gate falls through without the wait alert", async () => {
+    const h = await twoProviderLane({ holdWaitMs: 60_000 });
+    await h.release(canaryApp(PLACED), SHA_3);
+    h.clock.advance(130_000); // past createdAt + holdWaitMs, retiring age 250 s: no close sent, never held
+    expect(await h.seq.step(APP)).toBe("driven");
+    expect(h.log.alerts()).not.toContain("close_unconfirmed");
+    expect(h.payer.deleteRequests).toEqual([]);
+    expect(h.payer.createRequests.at(-1)?.excludeProviders).toEqual(
+      expect.arrayContaining(["provider-2", "provider-3"])
+    );
+  });
+});

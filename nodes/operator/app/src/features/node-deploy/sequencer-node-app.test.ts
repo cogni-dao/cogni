@@ -72,6 +72,8 @@ import {
   NODE_ID as OPERATOR_NODE_ID,
   PUBLIC_HOST,
   SHA_1,
+  SHA_2,
+  SHA_3,
   WORKLOAD_ZONE,
 } from "./testing";
 
@@ -1274,6 +1276,63 @@ describe("a half env is never deployed (NO_HALF_ENV)", () => {
     });
     expect(await releaseApp(h, POLY_ID)).toBe("waiting_dependency");
     expect(appCreates(h)).toHaveLength(0);
+  });
+});
+
+describe("the self-hold gate reads the node's catalog placement cell (bug.5653)", () => {
+  /** blue active on provider-b, the old blue retiring on provider-r (age 0), then a release with NO manifest placement. */
+  async function lane(h: H) {
+    const key = h.key(POLY_ID, "canary");
+    const record = (sha: string) =>
+      h.store.recordRelease({
+        nodeId: POLY_ID,
+        env: ENV,
+        workload: "canary",
+        sourceSha: sha,
+        spec: canaryApp({
+          secretKeys: DECLARED,
+          expose: { http: { host: POLY_HOST } },
+        }),
+        createdBy: "test",
+      });
+    const seed = async (
+      sha: string,
+      phase: "retiring" | "active",
+      provider: string,
+      dseq: string
+    ) => {
+      const { release } = await record(sha);
+      const a = await h.store.insertAttempt(
+        release.id,
+        (n) => `seed:${release.id}:${n}`
+      );
+      await h.store.updateAttempt(a.id, {
+        phase,
+        provider,
+        externalName: dseq,
+      });
+    };
+    await seed(SHA_1, "retiring", "provider-r", "2001");
+    await seed(SHA_2, "active", "provider-b", "2002");
+    await record(SHA_3);
+    return key;
+  }
+
+  it("holds when the catalog cell declares countries and the spec has no placement", async () => {
+    const h = harness(); // the fake poly row declares required_placement_countries.production
+    const key = await lane(h);
+    expect(await h.seq.step(key)).toBe("waiting_old_close");
+    expect(appCreates(h)).toHaveLength(0);
+    expect((await h.store.attemptsFor(key)).map((a) => a.phase).sort()).toEqual(
+      ["active", "retiring"]
+    );
+  });
+
+  it("does not hold when the catalog declares no countries for the env", async () => {
+    const h = harness();
+    h.catalog.rows.set(POLY_ID, { slug: "poly", row: { name: "poly" } });
+    const key = await lane(h);
+    expect(await h.seq.step(key)).not.toBe("waiting_old_close");
   });
 });
 

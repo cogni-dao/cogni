@@ -22,6 +22,16 @@
  *     timed from the FIRST busy reply, stamped durably in the marker (`unpaid: wallet_busy@<ms>`); past
  *     `walletWaitMs` it raises a throttled `alert/wallet_wait_exceeded` and keeps waiting. A newer
  *     release still supersedes the waiting attempt.
+ *   - SELF_HOLD_IS_NOT_AN_ATTEMPT (bug.5653): on a placement-constrained lane (the release declares
+ *     placement countries for this env), a new app create would exclude the lane's OWN holds (blue by
+ *     HAIRPIN and every retiring lease by HOST_HOLDERS), which can be most of the in-country pool: the
+ *     actuator finds no bidder and three attempts burn in minutes. While a retiring lease holds the host,
+ *     the release therefore WAITS before any attempt row exists (`waiting_old_close`), so PARK_AFTER_3
+ *     and `consecutiveFailures` are untouched. The janitor stays the ONLY closer (CD4): while a release
+ *     waits it closes that retiring lease after `selfHoldDrainMs` instead of `retainMs`, through the same
+ *     `closeAndConfirm`. The wait is bounded by `release.createdAt + holdWaitMs` (durable: a restart
+ *     cannot reset it); then it alerts `close_unconfirmed` and falls through to today's create path.
+ *     A close is never assumed. An open-market lane (no declared countries) keeps today's behavior.
  *   - TERMINAL_ADMISSION: refusal fences every resumed phase before proof/cutover. Old paid effects
  *     keep observation/adoption and confirmed stateless cleanup; retained state keeps custody.
  *   - PROVE_BEFORE_CUTOVER: the edge never moves until the green lease serves the exact sha
@@ -219,6 +229,17 @@ export interface SequencerConfig {
   readonly publicStreak: number;
   /** How long blue is retained after cutover (design: 10 min; 2 min in tests). */
   readonly retainMs: number;
+  /**
+   * SELF_HOLD_IS_NOT_AN_ATTEMPT (bug.5653): while a release waits for the lane's own retiring lease, the
+   * janitor closes that lease after this long (from its `updatedAt`) instead of `retainMs`. Never longer
+   * than `retainMs`.
+   */
+  readonly selfHoldDrainMs: number;
+  /**
+   * SELF_HOLD_IS_NOT_AN_ATTEMPT: the wait ends this long after the RELEASE was recorded (durable, so a
+   * restart cannot reset it): `close_unconfirmed` is alerted and the create path runs as before.
+   */
+  readonly holdWaitMs: number;
   /** A close is re-sent this often while unconfirmed; unconfirmed this long = `close_unconfirmed`. */
   readonly closeConfirmMs: number;
   /** After this long unconfirmed, a close raises an alert. */
@@ -267,6 +288,8 @@ export const DEFAULT_SEQUENCER_CONFIG: Omit<
   publicMs: 300_000,
   publicStreak: 8,
   retainMs: 600_000,
+  selfHoldDrainMs: 300_000,
+  holdWaitMs: 600_000,
   closeConfirmMs: 90_000,
   closeAlertMs: 900_000,
   maxFailedAttempts: 3,
@@ -356,6 +379,7 @@ export type StepOutcome =
   | "superseded"
   | "state_protected"
   | "waiting_dependency"
+  | "waiting_old_close"
   | "close_pending"
   | "stopped"
   | "busy";
@@ -397,13 +421,30 @@ const SERVED_PHASES: readonly AttemptPhase[] = [
  * lease keeps its claim on the public host until `old_closed`, so a green on the same provider ingress
  * serves the old build, then 404s once the old lease closes, and was misread as `host_not_routed`.
  */
+function holdingAttempts(
+  attempts: readonly AttemptRow[],
+  blue: AttemptRow | undefined
+): AttemptRow[] {
+  return attempts.filter(
+    (a) => a.phase === "retiring" && a.id !== blue?.id && a.provider
+  );
+}
+
 function hostHolders(
   attempts: readonly AttemptRow[],
   blue: AttemptRow | undefined
 ): string[] {
-  return attempts
-    .filter((a) => a.phase === "retiring" && a.id !== blue?.id && a.provider)
-    .map((a) => a.provider as string);
+  return holdingAttempts(attempts, blue).map((a) => a.provider as string);
+}
+
+/** The release wait reason a self-hold wait writes; also how a later tick knows the gate really held. */
+const SELF_HOLD_WAIT_PREFIX = "waiting for this lane's retiring lease";
+
+/** SELF_HOLD_IS_NOT_AN_ATTEMPT (bug.5653): the one predicate the gate and the janitor share. */
+interface SelfHold {
+  /** `wait`: hold and drain early. `expired`: the bound passed, fall through. `none`: today's behavior. */
+  readonly state: "none" | "wait" | "expired";
+  readonly holders: readonly AttemptRow[];
 }
 
 /** The actuator wire accepts at most 16 `allowProviders`. */
@@ -587,7 +628,7 @@ export class NodeDeploySequencer {
     }
 
     await this.janitor(key);
-    const all = await this.d.store.attemptsFor(key);
+    let all = await this.d.store.attemptsFor(key);
 
     let inflight = all.find((a) => IN_FLIGHT_PHASES.includes(a.phase));
     // Legacy planned creates may still be running in the actuator. Fence them before
@@ -657,6 +698,44 @@ export class NodeDeploySequencer {
         failedAttempts: failures,
       });
       return "parked";
+    }
+
+    // SELF_HOLD_IS_NOT_AN_ATTEMPT (bug.5653): before the pin and before any attempt row, so a wait for
+    // the lane's own retiring lease never advances PARK_AFTER_3. Only here (not parked, not refused, no
+    // attempt in flight) does the janitor drain a retiring lease early: its only closer, same path.
+    let hold = await this.selfHold(key, release, all);
+    if (hold.state === "wait") {
+      await this.janitor(key, release);
+      all = await this.d.store.attemptsFor(key);
+      hold = await this.selfHold(key, release, all);
+    }
+    if (hold.state === "wait") {
+      const reason = `${SELF_HOLD_WAIT_PREFIX} ${hold.holders
+        .map((a) => a.externalName ?? a.cogniKey)
+        .join(
+          ","
+        )} to close: its provider is excluded and the placement set is small`;
+      await this.emit(key, release, undefined, "dependency", "waiting", {
+        reason,
+      });
+      await this.noteWait(key, release, reason);
+      return "waiting_old_close";
+    }
+    if (hold.state === "expired") {
+      // Never assume the lease closed: say so, then create as before (never worse than today). Only a
+      // release that really waited (the gate held it, or a close was sent) raises it: one that reached
+      // here already past the bound after another wait falls through silently.
+      const noted =
+        this.lastWait.get(release.id) ?? release.dependencyWait?.reason;
+      const held =
+        noted?.startsWith(SELF_HOLD_WAIT_PREFIX) === true ||
+        hold.holders.some((a) => this.closeSentAt.has(a.id));
+      if (held)
+        await this.alert(key, release, hold.holders[0], "close_unconfirmed", {
+          reason: "self_hold_wait_exceeded",
+          waitedMs: this.d.clock.now() - release.createdAt.getTime(),
+          holdWaitMs: this.d.config.holdWaitMs,
+        });
     }
 
     let deployable: ReleaseRow;
@@ -2716,8 +2795,57 @@ export class NodeDeploySequencer {
 
   // ---- janitor: retention + unconfirmed closes ------------------------------------------------
 
-  private async janitor(key: WorkloadKey): Promise<void> {
+  /**
+   * SELF_HOLD_IS_NOT_AN_ATTEMPT (bug.5653). Does the desired `release` have to wait for this lane's own
+   * retiring lease? Yes when it is an app not yet active, a retiring lease holds a provider its create
+   * would exclude (HOST_HOLDERS) and the lane is placement-constrained (the release's declared countries
+   * for this env, else the node's catalog cell: the set `placement_constrained` logs). The bound is
+   * anchored on the durable `release.createdAt`, never on a runner's memory.
+   */
+  private async selfHold(
+    key: WorkloadKey,
+    release: ReleaseRow,
+    all: readonly AttemptRow[]
+  ): Promise<SelfHold> {
+    const none: SelfHold = { state: "none", holders: [] };
+    if (release.spec.kind !== "app") return none;
+    const active = all.find((a) => a.phase === "active");
+    if (active?.releaseId === release.id) return none;
+    const holders = holdingAttempts(all, active);
+    if (holders.length === 0) return none;
+    if ((await this.declaredCountries(key, release)).length === 0) return none;
+    const expired =
+      this.d.clock.now() >=
+      release.createdAt.getTime() + this.d.config.holdWaitMs;
+    return { state: expired ? "expired" : "wait", holders };
+  }
+
+  /** The placement countries `release` will create under: its manifest set, else the node's catalog cell. */
+  private async declaredCountries(
+    key: WorkloadKey,
+    release: ReleaseRow
+  ): Promise<readonly string[]> {
+    const declared = release.spec.placement?.requiredCountryCodes;
+    if (declared) return declared;
+    const rt = this.d.runtime;
+    if (!rt) return [];
+    try {
+      const entry = await rt.catalog.entryFor(key.nodeId);
+      if (!entry || entry.slug === OPERATOR_NODE_SLUG) return [];
+      return nodeCatalogPolicy(entry.row, key.env).requiredCountryCodes;
+    } catch {
+      return []; // the create path reports an unreadable catalog; the gate never blocks on it
+    }
+  }
+
+  /**
+   * `waiting` is the desired release a step is converging: while it waits for the lane's own retiring
+   * lease (`selfHold`), that lease is closed after `selfHoldDrainMs` instead of `retainMs`. Absent (the
+   * stopped branch) = today's behavior.
+   */
+  private async janitor(key: WorkloadKey, waiting?: ReleaseRow): Promise<void> {
     const all = await this.d.store.attemptsFor(key);
+    let hold: SelfHold | undefined;
     for (const a of all) {
       if (a.phase === "retiring" || a.phase === "closing") {
         // task.5491: an unflagged close of retained storage is always refused by the actuator, so the
@@ -2730,7 +2858,15 @@ export class NodeDeploySequencer {
       }
       if (a.phase === "retiring") {
         const age = this.d.clock.now() - a.updatedAt.getTime();
-        if (age < this.d.config.retainMs) continue;
+        if (age < this.d.config.retainMs) {
+          const floor = Math.min(
+            this.d.config.selfHoldDrainMs,
+            this.d.config.retainMs
+          );
+          if (!waiting || age < floor) continue;
+          hold ??= await this.selfHold(key, waiting, all);
+          if (hold.state !== "wait") continue;
+        }
         const release = await this.d.store.getRelease(a.releaseId);
         if (await this.closeAndConfirm(a)) {
           const retired = await this.d.store.updateAttempt(a.id, {
