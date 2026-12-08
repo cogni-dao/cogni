@@ -304,25 +304,8 @@ export interface NodeSourceResolverPort {
  */
 export type DeclarationReadPort = Pick<
   DeployPlanePort,
-  "fetchFileText" | "listDirectoryEntries" | "compareHeadToDefaultBranch"
+  "fetchFileText" | "listDirectoryEntries"
 >;
-
-/**
- * Where a head sha stands against its repo's DEFAULT branch head (bug.5684, CANDIDATE_CONTAINS_MAIN).
- * `behindBy` is the default-branch commits the head lacks (0 = the head contains main); `aheadBy` the
- * head's own commits. `mainSha` is the default branch head the compare was made against. `head_not_found`
- * means GitHub cannot compare the sha (unknown or unreachable), never a transport failure: those throw.
- */
-export type DefaultBranchCompare =
-  | {
-      readonly kind: "compared";
-      readonly defaultBranch: string;
-      readonly mainSha: string;
-      readonly status: "ahead" | "behind" | "diverged" | "identical";
-      readonly aheadBy: number;
-      readonly behindBy: number;
-    }
-  | { readonly kind: "head_not_found" };
 
 /** Input to `classifyEnvManagerPr` — a PR addressed in the parent monorepo. */
 export interface ClassifyEnvManagerPrInput {
@@ -401,21 +384,7 @@ export interface DeployPlanePort {
     repo: string;
     path: string;
     ref?: string;
-    /** Optional per-request bound (bug.5684: the opt-out read shares the guard's 8 s). */
-    timeoutMs?: number;
   }): Promise<string | null>;
-
-  /**
-   * Compare `head` against the repo's default branch head via the operator App (bug.5684). Reads the
-   * repo's `default_branch` (never assumes `main`). `timeoutMs` bounds each GitHub request. Throws on
-   * any failure other than an uncomparable head, so the caller fails closed.
-   */
-  compareHeadToDefaultBranch(input: {
-    owner: string;
-    repo: string;
-    head: string;
-    timeoutMs?: number;
-  }): Promise<DefaultBranchCompare>;
 
   /**
    * List EVERY entry directly inside a repo directory via the operator App (contents:read): name,

@@ -35,10 +35,6 @@ export const EVENT_NAMES = {
   // bug.5254: the release facade's generated-key outcome (generated | present | skipped | failed),
   // key names + KV version only, never values.
   NODE_DEPLOY_SECRET_GENERATION: "feature.node_deploy.secret_generation",
-  // bug.5684: CANDIDATE_CONTAINS_MAIN, one event per candidate-a node-lane POST. `outcome` is admitted |
-  // refused | opted_out | exempt_same_sha | exempt_reset | exempt_test_env | head_not_comparable |
-  // compare_failed. Ids and shas only: nodeId, sourceSha, mainSha, behindBy.
-  NODE_DEPLOY_CANDIDATE_MAIN_GUARD: "feature.node_deploy.candidate_main_guard",
   NODE_PREVIEW_PROMOTE_COMPLETE: "feature.node_preview_promote.complete",
   // task.5491: audit of a destroy of retained state (`DELETE /deploy/workloads` with the confirm fields).
   // Ids and the dseq only. The durable record is `desired.stop` plus the attempt's `retained_destroy` step.

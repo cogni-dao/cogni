@@ -743,16 +743,6 @@ export type NodeWorkloadSpec = z.infer<typeof nodeWorkloadSpecSchema>;
 export const nodeDeploymentSchema = z
   .object({
     services: z.array(nodeServiceSpecSchema).min(1).max(8),
-    /**
-     * Candidate-lane policy owned by the node (bug.5684). The operator refuses a candidate-a release
-     * whose head lacks the repo's default-branch head (CANDIDATE_CONTAINS_MAIN) unless the node sets
-     * `allow_behind_main: true`. The operator reads this at the default-branch head, never at the
-     * release sha, so a stale head cannot waive the rule for itself.
-     */
-    candidate: z
-      .object({ allow_behind_main: z.boolean().optional() })
-      .strict()
-      .optional(),
   })
   .strict()
   .superRefine((deployment, ctx) => {
