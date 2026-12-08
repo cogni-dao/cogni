@@ -14,7 +14,6 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  COGNI_NODE_APP_V1_DEPLOYMENT,
   COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
   extractNodeServices,
   hasDeclaredNodeDeployment,
@@ -26,7 +25,6 @@ import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import { OFF_CLUSTER_WORKLOAD_DENIED_KEYS } from "@/shared/secrets/node-secrets-reserved.data";
 import {
-  allowsBehindMain,
   DeclarationError,
   declaresDatabaseReset,
   hostForEnv,
@@ -961,38 +959,5 @@ describe("the stored release spec's reset request flag (story.5036 slice 2)", ()
     expect(() =>
       nodeWorkloadSpecSchema.parse({ ...canaryApp(), resetRequested: false })
     ).toThrow();
-  });
-});
-
-describe("allowsBehindMain (bug.5684, the node-owned CANDIDATE_CONTAINS_MAIN opt-out)", () => {
-  const withCandidate = (candidate: unknown): string =>
-    stringify({
-      ...(parse(ROOT_SPEC) as Record<string, unknown>),
-      deployment: { ...COGNI_NODE_APP_V1_DEPLOYMENT, candidate },
-    });
-
-  it("is true only for `deployment.candidate.allow_behind_main: true`", () => {
-    expect(allowsBehindMain(withCandidate({ allow_behind_main: true }))).toBe(
-      true
-    );
-  });
-
-  it("is false for false, an absent key, an absent candidate block and an absent deployment", () => {
-    expect(allowsBehindMain(withCandidate({ allow_behind_main: false }))).toBe(
-      false
-    );
-    expect(allowsBehindMain(withCandidate({}))).toBe(false);
-    expect(allowsBehindMain(withCandidate(undefined))).toBe(false);
-    expect(allowsBehindMain(ROOT_SPEC)).toBe(false);
-  });
-
-  it("an unreadable or invalid repo-spec enforces (false), and an unknown candidate key does not parse", () => {
-    expect(allowsBehindMain("not: [valid")).toBe(false);
-    expect(allowsBehindMain(withCandidate({ allow_behind_main: "yes" }))).toBe(
-      false
-    );
-    expect(
-      allowsBehindMain(withCandidate({ allow_behind_main: true, extra: 1 }))
-    ).toBe(false);
   });
 });

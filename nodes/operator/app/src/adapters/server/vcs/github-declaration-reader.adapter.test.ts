@@ -122,93 +122,11 @@ describe("GitHubPublicReader", () => {
   });
 });
 
-describe("GitHubPublicReader.compareHeadToDefaultBranch (bug.5684)", () => {
-  const compareBody = (over: Record<string, unknown> = {}) => ({
-    status: "behind",
-    ahead_by: 0,
-    behind_by: 4,
-    base_commit: { sha: "b".repeat(40) },
-    ...over,
-  });
-  const serve = (compare: Response, repo = { default_branch: "trunk" }) => {
-    const fetchImpl = vi.fn(async (url: string) =>
-      url.includes("/compare/") ? compare : Response.json(repo)
-    );
-    return {
-      fetchImpl,
-      reader: new GitHubPublicReader(fetchImpl as unknown as typeof fetch),
-    };
-  };
-  const input = { ...target, head: SHA, timeoutMs: 8000 };
-
-  it("reads the repo's default branch (never assumes main), compares <default>...<head> and returns the numbers", async () => {
-    const { fetchImpl, reader } = serve(Response.json(compareBody()));
-    await expect(reader.compareHeadToDefaultBranch(input)).resolves.toEqual({
-      kind: "compared",
-      defaultBranch: "trunk",
-      mainSha: "b".repeat(40),
-      status: "behind",
-      aheadBy: 0,
-      behindBy: 4,
-    });
-    const urls = fetchImpl.mock.calls.map(([url]) => url);
-    expect(urls).toEqual([
-      "https://api.github.com/repos/cogni-dao/toks5",
-      `https://api.github.com/repos/cogni-dao/toks5/compare/trunk...${SHA}`,
-    ]);
-  });
-
-  it("an uncomparable head (404) is head_not_found; any other failure or a body with no status throws", async () => {
-    await expect(
-      serve(
-        new Response("", { status: 404 })
-      ).reader.compareHeadToDefaultBranch(input)
-    ).resolves.toEqual({ kind: "head_not_found" });
-    await expect(
-      serve(
-        new Response("", { status: 422 })
-      ).reader.compareHeadToDefaultBranch(input)
-    ).resolves.toEqual({ kind: "head_not_found" });
-    await expect(
-      serve(
-        new Response("", { status: 503 })
-      ).reader.compareHeadToDefaultBranch(input)
-    ).rejects.toThrow("HTTP 503");
-    await expect(
-      serve(
-        Response.json(compareBody({ status: "weird" }))
-      ).reader.compareHeadToDefaultBranch(input)
-    ).rejects.toThrow("no ancestry status");
-  });
-
-  it("a repo that does not read, or that names no default branch, throws", async () => {
-    const reader = new GitHubPublicReader(
-      (async () => new Response("", { status: 404 })) as unknown as typeof fetch
-    );
-    await expect(reader.compareHeadToDefaultBranch(input)).rejects.toThrow(
-      "HTTP 404"
-    );
-    await expect(
-      serve(Response.json(compareBody()), {
-        default_branch: undefined as never,
-      }).reader.compareHeadToDefaultBranch(input)
-    ).rejects.toThrow("no default branch");
-  });
-});
-
 describe("AppOrPublicDeclarationReader", () => {
   const readInput = { ...target, path: ".cogni/repo-spec.yaml", ref: SHA };
   const make = () => {
-    const app = {
-      fetchFileText: vi.fn(),
-      listDirectoryEntries: vi.fn(),
-      compareHeadToDefaultBranch: vi.fn(),
-    };
-    const pub = {
-      fetchFileText: vi.fn(),
-      listDirectoryEntries: vi.fn(),
-      compareHeadToDefaultBranch: vi.fn(),
-    };
+    const app = { fetchFileText: vi.fn(), listDirectoryEntries: vi.fn() };
+    const pub = { fetchFileText: vi.fn(), listDirectoryEntries: vi.fn() };
     return { app, pub, reader: new AppOrPublicDeclarationReader(app, pub) };
   };
 
@@ -251,42 +169,5 @@ describe("AppOrPublicDeclarationReader", () => {
       "Bad credentials"
     );
     expect(pub.fetchFileText).not.toHaveBeenCalled();
-  });
-
-  it("compares through the App when installed; falls back to the anonymous compare only when it is not (bug.5684)", async () => {
-    const ok = {
-      kind: "compared",
-      defaultBranch: "main",
-      mainSha: "b".repeat(40),
-      status: "identical",
-      aheadBy: 0,
-      behindBy: 0,
-    };
-    const input = { ...target, head: SHA, timeoutMs: 8000 };
-    const viaApp = make();
-    viaApp.app.compareHeadToDefaultBranch.mockResolvedValue(ok);
-    await expect(viaApp.reader.compareHeadToDefaultBranch(input)).resolves.toBe(
-      ok
-    );
-    expect(viaApp.pub.compareHeadToDefaultBranch).not.toHaveBeenCalled();
-
-    const viaPublic = make();
-    viaPublic.app.compareHeadToDefaultBranch.mockRejectedValue(notInstalled());
-    viaPublic.pub.compareHeadToDefaultBranch.mockResolvedValue(ok);
-    await expect(
-      viaPublic.reader.compareHeadToDefaultBranch(input)
-    ).resolves.toBe(ok);
-    expect(viaPublic.pub.compareHeadToDefaultBranch).toHaveBeenCalledWith(
-      input
-    );
-
-    const failing = make();
-    failing.app.compareHeadToDefaultBranch.mockRejectedValue(
-      new Error("Bad credentials")
-    );
-    await expect(
-      failing.reader.compareHeadToDefaultBranch(input)
-    ).rejects.toThrow("Bad credentials");
-    expect(failing.pub.compareHeadToDefaultBranch).not.toHaveBeenCalled();
   });
 });

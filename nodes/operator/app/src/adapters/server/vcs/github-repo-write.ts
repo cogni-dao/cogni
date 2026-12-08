@@ -55,7 +55,6 @@ import type {
   CatalogNodeDefinition,
   ClassifyEnvManagerPrInput,
   DeclarationReadPort,
-  DefaultBranchCompare,
   DeployPlanePort,
   EnvManagerPrClassificationResult,
   NodeInfraReconcileResult,
@@ -1836,27 +1835,13 @@ export class GitHubRepoWriter implements DeployPlanePort {
     return { ...source, isRemoteSource: true };
   }
 
-  private async compareDetail(input: {
+  private async compareCommits(input: {
     owner: string;
     repo: string;
     base: string;
     head: string;
-    timeoutMs?: number;
-    /** Reuse an already-minted client (one installation token per guard call). */
-    octokit?: Octokit;
-    /** bug.5684: GitHub answers 422 for a ref it cannot compare; read it as `missing` like a 404. */
-    unprocessableIsMissing?: boolean;
-  }): Promise<
-    | "missing"
-    | {
-        status: "ahead" | "behind" | "diverged" | "identical";
-        aheadBy: number;
-        behindBy: number;
-        baseSha: string | undefined;
-      }
-  > {
-    const octokit =
-      input.octokit ?? (await this.getOctokit(input.owner, input.repo));
+  }): Promise<"ahead" | "behind" | "diverged" | "identical" | "missing"> {
+    const octokit = await this.getOctokit(input.owner, input.repo);
     let data: unknown;
     try {
       const response = await octokit.request(
@@ -1865,113 +1850,27 @@ export class GitHubRepoWriter implements DeployPlanePort {
           owner: input.owner,
           repo: input.repo,
           basehead: `${input.base}...${input.head}`,
-          ...(input.timeoutMs
-            ? { request: { signal: AbortSignal.timeout(input.timeoutMs) } }
-            : {}),
         }
       );
       data = response.data;
     } catch (error) {
-      const status = (error as { status?: unknown }).status;
-      if (status === 404 || (input.unprocessableIsMissing && status === 422))
-        return "missing";
+      if ((error as { status?: unknown }).status === 404) return "missing";
       throw error;
     }
-    const body = data as {
-      status?: unknown;
-      ahead_by?: unknown;
-      behind_by?: unknown;
-      base_commit?: { sha?: unknown };
-    };
-    const status = body.status;
+    const status = (data as { status?: unknown }).status;
     if (
       status === "ahead" ||
       status === "behind" ||
       status === "diverged" ||
       status === "identical"
     ) {
-      return {
-        status,
-        aheadBy: typeof body.ahead_by === "number" ? body.ahead_by : 0,
-        behindBy: typeof body.behind_by === "number" ? body.behind_by : 0,
-        baseSha:
-          typeof body.base_commit?.sha === "string"
-            ? body.base_commit.sha
-            : undefined,
-      };
+      return status;
     }
     throw deployPlaneError(
       "compare_unavailable",
       `GitHub returned no ancestry status for ${input.owner}/${input.repo}`,
       502
     );
-  }
-
-  private async compareCommits(input: {
-    owner: string;
-    repo: string;
-    base: string;
-    head: string;
-  }): Promise<"ahead" | "behind" | "diverged" | "identical" | "missing"> {
-    const detail = await this.compareDetail(input);
-    return detail === "missing" ? "missing" : detail.status;
-  }
-
-  /**
-   * Where `head` stands against the repo's DEFAULT branch head (bug.5684, CANDIDATE_CONTAINS_MAIN): the
-   * default branch name is read from the repo (never assumed `main`), then the one compare
-   * `<default>...<head>` that `assertForwardPromotion` uses. `behindBy` is the commits the default branch
-   * has that `head` lacks; `mainSha` is the compare's base commit. A head GitHub cannot compare is
-   * `head_not_found`. Any other failure throws, so the caller fails closed.
-   */
-  async compareHeadToDefaultBranch(input: {
-    owner: string;
-    repo: string;
-    head: string;
-    timeoutMs?: number;
-  }): Promise<DefaultBranchCompare> {
-    const octokit = await this.getOctokit(input.owner, input.repo);
-    const { data: repoData } = await octokit.request(
-      "GET /repos/{owner}/{repo}",
-      {
-        owner: input.owner,
-        repo: input.repo,
-        ...(input.timeoutMs
-          ? { request: { signal: AbortSignal.timeout(input.timeoutMs) } }
-          : {}),
-      }
-    );
-    const defaultBranch = repoData.default_branch;
-    if (!defaultBranch)
-      throw deployPlaneError(
-        "compare_unavailable",
-        `GitHub returned no default branch for ${input.owner}/${input.repo}`,
-        502
-      );
-    const detail = await this.compareDetail({
-      owner: input.owner,
-      repo: input.repo,
-      base: defaultBranch,
-      head: input.head,
-      octokit,
-      unprocessableIsMissing: true,
-      ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
-    });
-    if (detail === "missing") return { kind: "head_not_found" };
-    if (!detail.baseSha)
-      throw deployPlaneError(
-        "compare_unavailable",
-        `GitHub returned no default branch head for ${input.owner}/${input.repo}`,
-        502
-      );
-    return {
-      kind: "compared",
-      defaultBranch,
-      mainSha: detail.baseSha,
-      status: detail.status,
-      aheadBy: detail.aheadBy,
-      behindBy: detail.behindBy,
-    };
   }
 
   private async assertForwardPromotion(input: {
@@ -2817,7 +2716,6 @@ export class GitHubRepoWriter implements DeployPlanePort {
     repo: string;
     path: string;
     ref?: string;
-    timeoutMs?: number;
   }): Promise<string | null> {
     const octokit = await this.getOctokit(input.owner, input.repo);
     try {
@@ -2828,9 +2726,6 @@ export class GitHubRepoWriter implements DeployPlanePort {
           repo: input.repo,
           path: input.path,
           ref: input.ref ?? "main",
-          ...(input.timeoutMs
-            ? { request: { signal: AbortSignal.timeout(input.timeoutMs) } }
-            : {}),
         }
       );
       if (Array.isArray(data) || data.type !== "file") return null;

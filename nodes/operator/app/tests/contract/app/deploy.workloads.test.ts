@@ -42,7 +42,6 @@ const CANARY = readFileSync(path.join(ROOT, CANARY_PATH), "utf8");
 const plane = vi.hoisted(() => ({
   fetchFileText: vi.fn(),
   listDirectoryEntries: vi.fn(),
-  compareHeadToDefaultBranch: vi.fn(),
 }));
 const files = vi.hoisted(() => ({ byPath: new Map<string, string>() }));
 const store = vi.hoisted(() => ({
@@ -227,16 +226,6 @@ describe("/api/v1/deploy/workloads", () => {
       { name: "canary.yaml", type: "file" },
     ]);
     store.getDesired.mockResolvedValue(undefined);
-    // CANDIDATE_CONTAINS_MAIN (bug.5684): a candidate-a head that contains main, no lane serving yet.
-    store.listDesired.mockResolvedValue([]);
-    plane.compareHeadToDefaultBranch.mockResolvedValue({
-      kind: "compared",
-      defaultBranch: "main",
-      mainSha: "9".repeat(40),
-      status: "identical",
-      aheadBy: 0,
-      behindBy: 0,
-    });
     store.recordRelease.mockImplementation(async (input) => ({
       release: { id: "6b564b98-7a28-4a7f-8b17-c65a1b3e2c96", ...input },
       desired: {
