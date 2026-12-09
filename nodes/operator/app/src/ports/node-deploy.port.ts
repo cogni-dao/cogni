@@ -326,6 +326,12 @@ export interface PayerSpec {
    * frozen `runtimeProfile`; absent means "judge as the binder".
    */
   readonly databaseBinding?: "none";
+  /**
+   * `true` (story.5176, bug.5669): a pool max in the routed env came from the node's manifest `variables`,
+   * so the actuator's cell guard runs the two-pod fit check instead of the admitted pool-equality pin. Set
+   * only by `toPayerSpec`; absent means catalog pools (or none).
+   */
+  readonly poolsDeclaredByNode?: true;
   readonly services: readonly {
     readonly name: string;
     readonly image: string;

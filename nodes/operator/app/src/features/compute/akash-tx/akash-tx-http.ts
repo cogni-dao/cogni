@@ -185,6 +185,10 @@ function toSpec(parsed: AkashTxCreateInput["spec"]): ProvisionSpec {
     ...(parsed.databaseBinding
       ? { databaseBinding: parsed.databaseBinding }
       : {}),
+    // story.5176: the cell guard reads this. Absent stays absent: it means "catalog pools, equality pin".
+    ...(parsed.poolsDeclaredByNode
+      ? { poolsDeclaredByNode: true as const }
+      : {}),
   };
 }
 

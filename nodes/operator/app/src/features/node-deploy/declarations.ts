@@ -47,6 +47,8 @@
  *     worker workload (a workload whose NAME is the service name), never both and never neither. This is
  *     the ONE place the rule is enforced: the release selection (artifact-selection.ts) only prunes to the
  *     workload's own frozen services and adds no second guard. A node whose app is plain skips the check.
+ *   - NODE_OWNS_ITS_POOLS (story.5176, bug.5669): the node app's routed container may set the three pool
+ *     maxes in `variables` (whole numbers 1..32); anywhere else, or out of range, is `db_pool_refused`.
  *   - HOST_FOLLOWS_ENV: a manifest names its PRODUCTION host; other environments get the
  *     `-test` (candidate-a) / `-preview` / `-dev` sibling of its first label, so one manifest serves
  *     every environment without a per-env copy.
@@ -81,7 +83,12 @@ import {
   isOffClusterWorkloadSecretKey,
 } from "@/shared/secrets/node-secrets-reserved.data";
 import { hostForEnv, hostOwnedBy, siblingLabel } from "./edge";
-import { isWorkerSecretKey, runtimeOwnedEnvKeys } from "./node-app-env";
+import {
+  isWorkerSecretKey,
+  NODE_APP_POOL_ENV_KEYS,
+  nodeAppPoolValueRefusal,
+  runtimeOwnedEnvKeys,
+} from "./node-app-env";
 import { hasCompanionsOrQualification } from "./spec";
 
 export { HOST_ENVS, hostForEnv } from "./edge";
@@ -92,7 +99,8 @@ export type DeclarationErrorCode =
   | "workload_not_declared"
   | "workload_manifest_refused"
   | "secret_ref_refused"
-  | "secrets_catalog_refused";
+  | "secrets_catalog_refused"
+  | "db_pool_refused";
 
 export class DeclarationError extends Error {
   constructor(
@@ -426,6 +434,7 @@ export function resolveWorkloadDeclaration(input: {
       },
     };
   }
+  checkDeclaredPools(withKeys);
   if (!("http" in withKeys.expose)) return withKeys;
   return {
     ...withKeys,
@@ -433,6 +442,34 @@ export function resolveWorkloadDeclaration(input: {
       http: { host: hostForEnv(withKeys.expose.http.host, input.env) },
     },
   };
+}
+
+/**
+ * NODE_OWNS_ITS_POOLS (story.5176, bug.5669): only the node app's routed container may set
+ * `DB_POOL_MAX`, `DB_SERVICE_POOL_MAX` or `DB_READ_POOL_MAX`, each as a whole number 1..32 in plain
+ * `variables`. A pool key on a worker, on a companion or as a state binding target is refused, so the
+ * key leaving the runtime-owned set lets no other container receive it. Refused at record time, before
+ * any paid step (`db_pool_refused`, 422).
+ */
+function checkDeclaredPools(spec: NodeWorkloadSpec): void {
+  const nodeApp = spec.kind === "app" && spec.runtimeProfile !== "worker";
+  const misplaced = [
+    ...(nodeApp ? [] : Object.keys(spec.env)),
+    ...spec.bindings.map((b) => b.env),
+    ...(spec.companions ?? []).flatMap((c) => Object.keys(c.env)),
+  ].find((k) => NODE_APP_POOL_ENV_KEYS.includes(k));
+  if (misplaced)
+    throw new DeclarationError(
+      "db_pool_refused",
+      `${misplaced} may be set only as a plain variable of the node app's routed container`
+    );
+  if (!nodeApp) return;
+  for (const key of NODE_APP_POOL_ENV_KEYS) {
+    const value = spec.env[key];
+    const why =
+      value === undefined ? undefined : nodeAppPoolValueRefusal(key, value);
+    if (why) throw new DeclarationError("db_pool_refused", why);
+  }
 }
 
 /**

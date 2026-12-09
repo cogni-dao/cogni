@@ -13,7 +13,8 @@
  * Invariants:
  *   - COMPOSITION_PARITY: the key set, the values and the precedence match the composition, in this
  *     order (later wins): HOST/HOSTNAME/PORT, APP_ENV, DEPLOY_ENVIRONMENT, COGNI_REPO_SHA, substrate
- *     topology (only with a substrate host), secrets, COGNI_NODE_ID, database pool maxes, Loki push
+ *     topology (only with a substrate host), secrets, COGNI_NODE_ID, catalog database pool maxes (a manifest
+ *     pool value still beats them, NODE_OWNS_ITS_POOLS in `toPayerSpec`), Loki push
  *     (opt-in), the derived METRICS_TOKEN (bug.5641, opt-in) with the node's own-series metrics read credentials
  *     PROMETHEUS_QUERY_URL/READ_USERNAME/READ_PASSWORD (story.5169, opt-in), then the identity block (NODE_NAME, COGNI_REPO_PATH, AUTH_TRUST_HOST, NEXTAUTH_URL,
  *     APP_BASE_URL) which wins over everything above. `node-app-env.test.ts` pins this key by key.
@@ -270,6 +271,26 @@ const POOL_FIELDS = {
   DB_SERVICE_POOL_MAX: (i: NodeAppPoolLimits) => String(i.service),
   DB_READ_POOL_MAX: (i: NodeAppPoolLimits) => String(i.read),
 };
+/**
+ * NODE_OWNS_ITS_POOLS (story.5176, bug.5669): the three pool maxes a node app may set in its routed
+ * container `variables`. They are not runtime-owned: a manifest value beats the catalog value
+ * (`toPayerSpec`), and the catalog value applies only when the manifest sets none.
+ */
+export const NODE_APP_POOL_ENV_KEYS: readonly string[] =
+  Object.keys(POOL_FIELDS);
+/** The largest pool a node may declare per pool key. */
+export const NODE_APP_POOL_MAX = 32;
+const WHOLE_POOL = /^[1-9][0-9]?$/;
+
+/** Why a declared pool value is refused, or `undefined`. Whole numbers 1..NODE_APP_POOL_MAX only. */
+export function nodeAppPoolValueRefusal(
+  key: string,
+  value: string
+): string | undefined {
+  if (WHOLE_POOL.test(value) && Number(value) <= NODE_APP_POOL_MAX)
+    return undefined;
+  return `${key} must be a whole number from 1 to ${NODE_APP_POOL_MAX}`;
+}
 const LOKI_FIELDS = {
   LOKI_PUSH_URL: (i: NodeAppLokiPush) => i.url,
   LOKI_PUSH_USER: (i: NodeAppLokiPush) => i.user,
@@ -352,7 +373,7 @@ export function runtimeOwnedEnvKeys(
           COMMON_FIELDS,
           APP_BASE_FIELDS,
           SUBSTRATE_FIELDS,
-          POOL_FIELDS,
+          // NODE_OWNS_ITS_POOLS: POOL_FIELDS are node-declarable, so they are not listed here.
           LOKI_FIELDS,
           METRICS_FIELDS,
           METRICS_READ_FIELDS,

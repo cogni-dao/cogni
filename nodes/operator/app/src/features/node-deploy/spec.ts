@@ -18,7 +18,12 @@
  *     release pins it, CD3), else, as a bridge until every node moves, its catalog row's
  *     `required_placement_countries[<env>]` (task.5405). A release with both is refused (one writer,
  *     CD4). With neither, the actuator's default screening.
- *   - INJECTED_ENV_WINS: platform-injected env overrides a same-named declared `env` key.
+ *   - INJECTED_ENV_WINS: platform-injected env overrides a same-named declared `env` key, except the
+ *     three pool maxes (NODE_OWNS_ITS_POOLS, story.5176, bug.5669): a declared `DB_POOL_MAX`,
+ *     `DB_SERVICE_POOL_MAX` or `DB_READ_POOL_MAX` beats the catalog `runtimePoolLimits` value, key by key.
+ *     With none declared, the catalog pools apply unchanged. Declaration validates the values. A spec
+ *     with any declared pool carries `poolsDeclaredByNode: true`, so the actuator fit-checks it (absent =
+ *     catalog pools, judged by the admitted pool-equality pin).
  *   - DB_CA_TRUST_FOR_NODE_APPS: a node app that receives a database DSN starts through the database CA
  *     trust wrapper (`databaseConsumerCommand`), exactly as the Crossplane lane started it.
  *   - MESH_COMPANIONS_ARE_OPERATOR_OWNED (task.5431, CD1): a mesh attempt's `cogni-mesh` and
@@ -35,6 +40,7 @@ import {
   MESH_COMPANION_NAMES,
   type MeshCompanionService,
 } from "./mesh-attempt";
+import { NODE_APP_POOL_ENV_KEYS } from "./node-app-env";
 
 /**
  * The node's "app workload with companions" test (bug.5666): a manifest with private companions or a
@@ -66,7 +72,13 @@ export function toPayerSpec(
   options: ToPayerSpecOptions = {}
 ): PayerSpec {
   const host = publicHostOf(w);
-  const env = { ...w.env, ...injectedEnv };
+  // NODE_OWNS_ITS_POOLS: the node's own pool maxes win over the catalog's; nothing else does.
+  const declaredPools = Object.fromEntries(
+    NODE_APP_POOL_ENV_KEYS.flatMap((k) =>
+      w.env[k] === undefined ? [] : [[k, w.env[k]]]
+    )
+  );
+  const env = { ...w.env, ...injectedEnv, ...declaredPools };
   const start = options.nodeApp
     ? databaseConsumerCommand({
         runtimeProfile: "cogni-node-app-v1",
@@ -94,6 +106,10 @@ export function toPayerSpec(
     // DATABASE_BINDING_IS_THE_SEQUENCERS (bug.5670): the one place that states it, from the frozen release.
     ...(w.runtimeProfile === "worker"
       ? { databaseBinding: "none" as const }
+      : {}),
+    // NODE_OWNS_ITS_POOLS: the actuator judges node-declared pools by fit, never by equality.
+    ...(Object.keys(declaredPools).length > 0
+      ? { poolsDeclaredByNode: true as const }
       : {}),
     services: [
       {

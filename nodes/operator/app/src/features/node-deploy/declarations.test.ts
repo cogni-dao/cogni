@@ -892,6 +892,84 @@ describe("poly#338 as declared (bug.5666 fixture: the real poly.yaml, sandbox.ya
       })
     );
   });
+
+  describe("node-declared database pools (story.5176, bug.5669)", () => {
+    const APP_VARS = `      COGNI_CODING_ACTOR_IDS: "4bfb4411-75c8-4cd7-830f-87e2d91ec4ac"\n`;
+    /** poly.yaml with extra lines under the app container's `variables`. */
+    const polyWith = (lines: string) => {
+      const text = read("poly.yaml");
+      expect(text).toContain(APP_VARS);
+      return [
+        {
+          path: ".cogni/workloads/poly.yaml",
+          text: text.replace(APP_VARS, `${APP_VARS}${lines}`),
+        },
+        manifests[1] as (typeof manifests)[number],
+      ];
+    };
+    const pools = (app: string, service: string, read: string) =>
+      `      DB_POOL_MAX: "${app}"\n      DB_SERVICE_POOL_MAX: "${service}"\n      DB_READ_POOL_MAX: "${read}"\n`;
+
+    it("the app's routed container carries its pool variables into the release env", () => {
+      const app = resolveReal("poly", "production", {
+        manifests: polyWith(pools("1", "32", "2")),
+      });
+      expect(app.env).toMatchObject({
+        DB_POOL_MAX: "1",
+        DB_SERVICE_POOL_MAX: "32",
+        DB_READ_POOL_MAX: "2",
+      });
+    });
+
+    it.each([
+      "0",
+      "33",
+      "2.5",
+      "-1",
+      "01",
+      "four",
+      "",
+    ])("refuses pool value %j as db_pool_refused, naming the key", (value) => {
+      expect(() =>
+        resolveReal("poly", "production", {
+          manifests: polyWith(`      DB_READ_POOL_MAX: "${value}"\n`),
+        })
+      ).toThrow(
+        expect.objectContaining({
+          code: "db_pool_refused",
+          message: "DB_READ_POOL_MAX must be a whole number from 1 to 32",
+        })
+      );
+    });
+
+    it("refuses a pool variable on a worker or a companion: only the app's routed container may set one", () => {
+      const sandbox = (manifests[1] as (typeof manifests)[number]).text.replace(
+        "      GIT_CONFIG_COUNT:",
+        '      DB_POOL_MAX: "2"\n      GIT_CONFIG_COUNT:'
+      );
+      expect(() =>
+        resolveReal("sandbox", "production", {
+          manifests: [
+            manifests[0] as (typeof manifests)[number],
+            { path: ".cogni/workloads/sandbox.yaml", text: sandbox },
+          ],
+        })
+      ).toThrow(expect.objectContaining({ code: "db_pool_refused" }));
+      const companion = read("poly.yaml").replace(
+        "        memory: 384Mi\n",
+        '        memory: 384Mi\n    variables:\n      DB_SERVICE_POOL_MAX: "2"\n'
+      );
+      expect(companion).not.toBe(read("poly.yaml"));
+      expect(() =>
+        resolveReal("poly", "candidate-a", {
+          manifests: [
+            { path: ".cogni/workloads/poly.yaml", text: companion },
+            manifests[1] as (typeof manifests)[number],
+          ],
+        })
+      ).toThrow(expect.objectContaining({ code: "db_pool_refused" }));
+    });
+  });
 });
 
 describe("declaresDatabaseReset (story.5036 slice 2, the reset capability)", () => {

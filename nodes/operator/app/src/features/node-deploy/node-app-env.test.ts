@@ -17,7 +17,9 @@ import { resolveEnvLanes } from "./env-lanes";
 import { deriveMeshPolicy, meshOwner } from "./mesh-policy";
 import {
   injectableSecrets,
+  NODE_APP_POOL_ENV_KEYS,
   nodeAppEnv,
+  nodeAppPoolValueRefusal,
   nodeAppSecretKeys,
   nodeAppSubstrateBinding,
   runtimeOwnedEnvKeys,
@@ -414,6 +416,25 @@ describe("nodeAppEnv parity with the Crossplane composition", () => {
       LOKI_PUSH_PASSWORD: "tok",
       LOKI_PUSH_SOURCE: "lease",
     });
+  });
+
+  it("the pool maxes are node-declarable: no profile treats them as runtime-owned (story.5176)", () => {
+    const app = runtimeOwnedEnvKeys("app", [
+      ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+    ]);
+    const worker = runtimeOwnedEnvKeys("worker", []);
+    for (const key of NODE_APP_POOL_ENV_KEYS) {
+      expect(app.has(key), key).toBe(false);
+      expect(worker.has(key), key).toBe(false);
+    }
+    expect([...NODE_APP_POOL_ENV_KEYS]).toEqual([
+      "DB_POOL_MAX",
+      "DB_SERVICE_POOL_MAX",
+      "DB_READ_POOL_MAX",
+    ]);
+    expect(nodeAppPoolValueRefusal("DB_POOL_MAX", "32")).toBeUndefined();
+    expect(nodeAppPoolValueRefusal("DB_POOL_MAX", "1")).toBeUndefined();
+    expect(nodeAppPoolValueRefusal("DB_POOL_MAX", "33")).toMatch(/1 to 32/);
   });
 
   it("database pools require exactly one replica", () => {
