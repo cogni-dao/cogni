@@ -67,6 +67,10 @@
  *     in this process logs the RESPONSE (bug.5416). And every observe states what the COMPOSITE
  *     decided (`akash_tx_observe_composite_verdict`) when the composition sends it: a
  *     Composition cannot log, so this process is its only telemetry terminal (bug.5416).
+ *   - POOLS_PIN_OR_FIT (story.5176, bug.5669): a production app release on an audited cell keeps the
+ *     admitted pool-equality pin when its pools equal the admitted ones; node-declared pools that
+ *     differ must fit the custody role caps for two pods (`requireDeclaredPoolsFit`), else
+ *     `db_pools_exceed_budget`. The exact-build freeze lift stays keyed on the admitted pools.
  * Side-effects: IO (Akash Console transactions via the injected client; durable allocation and
  *   receipt-linked cost writes; one bounded serving probe per observe when asked)
  * Links: @ports/akash-tx.port, adapters/server/compute/akash-compute.adapter (SDL + provider
@@ -1541,16 +1545,76 @@ export class AkashTxActuator implements AkashTxActuatorPort {
         env.DATABASE_URL !== custody.app.dsn ||
         env.DATABASE_SERVICE_URL !== custody.service.dsn ||
         !tlsMatches ||
-        env.COGNI_REPO_SHA !== input.requestedShas[0] ||
-        env.DB_POOL_MAX !== String(pools.app) ||
-        env.DB_SERVICE_POOL_MAX !== String(pools.service) ||
-        env.DB_READ_POOL_MAX !== String(pools.read)
+        env.COGNI_REPO_SHA !== input.requestedShas[0]
       )
         throw new AkashTxError(
           "identity_conflict",
           "app release changes its admitted database consumer or pool bounds"
         );
+      // CATALOG_POOLS_PINNED: pools equal to the admitted (catalog) pools pass exactly as before.
+      if (
+        env.DB_POOL_MAX === String(pools.app) &&
+        env.DB_SERVICE_POOL_MAX === String(pools.service) &&
+        env.DB_READ_POOL_MAX === String(pools.read)
+      )
+        return;
+      this.requireDeclaredPoolsFit(input, env, custody);
     }
+  }
+
+  /**
+   * MANIFEST_POOLS_FIT (story.5176, bug.5669): a release whose pools differ from the admitted ones
+   * carries the node's own manifest pools. Instead of equality they must fit the custody role caps
+   * for two pods at once (blue/green), plus one qualification connection and one spare:
+   * `2 × app + 2 ≤ app cap` and `2 × (service + read + 1) + 1 ≤ service cap` (the dedicated leader
+   * holds one service connection per pod). A pool that is absent or not a whole number keeps the
+   * admitted-bounds refusal. A pool that does not fit is refused `db_pools_exceed_budget`, logged with
+   * both needs and both caps, before any provider call.
+   */
+  private requireDeclaredPoolsFit(
+    input: { cogniKey: string; workload: string; environment: string },
+    env: Readonly<Record<string, string>>,
+    custody: DatabaseCellAppliedCustody
+  ): void {
+    const whole = (value: string | undefined): number | undefined =>
+      value !== undefined && /^[1-9][0-9]{0,3}$/.test(value)
+        ? Number(value)
+        : undefined;
+    const app = whole(env.DB_POOL_MAX);
+    const service = whole(env.DB_SERVICE_POOL_MAX);
+    const read = whole(env.DB_READ_POOL_MAX);
+    if (app === undefined || service === undefined || read === undefined)
+      throw new AkashTxError(
+        "identity_conflict",
+        "app release changes its admitted database consumer or pool bounds"
+      );
+    const cap = (role: string): number =>
+      custody.budget.roles.find((r) => r.name === role)?.connectionLimit ?? 0;
+    const appNeed = 2 * app + 2;
+    const appCap = cap(custody.appRole);
+    const serviceNeed = 2 * (service + read + 1) + 1;
+    const serviceCap = cap(custody.serviceRole);
+    const fields = {
+      cogniKey: input.cogniKey,
+      workload: input.workload,
+      environment: input.environment,
+      appNeed,
+      appCap,
+      serviceNeed,
+      serviceCap,
+    };
+    if (appNeed <= appCap && serviceNeed <= serviceCap) {
+      this.log.info(fields, "akash_tx_db_pools_fit");
+      return;
+    }
+    this.log.warn(
+      { ...fields, reason: "db_pools_exceed_budget" },
+      "akash_tx_db_pools_exceed_budget"
+    );
+    throw new AkashTxError(
+      "identity_conflict",
+      `db_pools_exceed_budget: two pods need ${appNeed} app connections (cap ${appCap}) and ${serviceNeed} service connections (cap ${serviceCap})`
+    );
   }
 
   /**
