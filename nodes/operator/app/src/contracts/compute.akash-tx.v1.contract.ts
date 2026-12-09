@@ -161,6 +161,13 @@ export const AkashTxSpecSchema = z.strictObject({
    * no guard).
    */
   databaseBinding: z.literal("none").optional(),
+  /**
+   * Operator-derived fact (story.5176, bug.5669): at least one of `DB_POOL_MAX`, `DB_SERVICE_POOL_MAX`,
+   * `DB_READ_POOL_MAX` came from the node's own manifest `variables`, not the catalog. The cell guard then
+   * always runs the two-pod fit check against custody role caps; absent keeps the admitted pool-equality
+   * pin. Only the node-deploy sequencer sends it (`toPayerSpec`), and `toSpec` must map it.
+   */
+  poolsDeclaredByNode: z.literal(true).optional(),
 });
 
 /** Caller-owned idempotency key. Must embed the caller's resource revision. */

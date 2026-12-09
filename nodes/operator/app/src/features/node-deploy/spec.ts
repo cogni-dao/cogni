@@ -21,7 +21,9 @@
  *   - INJECTED_ENV_WINS: platform-injected env overrides a same-named declared `env` key, except the
  *     three pool maxes (NODE_OWNS_ITS_POOLS, story.5176, bug.5669): a declared `DB_POOL_MAX`,
  *     `DB_SERVICE_POOL_MAX` or `DB_READ_POOL_MAX` beats the catalog `runtimePoolLimits` value, key by key.
- *     With none declared, the catalog pools apply unchanged. Declaration validates the values.
+ *     With none declared, the catalog pools apply unchanged. Declaration validates the values. A spec
+ *     with any declared pool carries `poolsDeclaredByNode: true`, so the actuator fit-checks it (absent =
+ *     catalog pools, judged by the admitted pool-equality pin).
  *   - DB_CA_TRUST_FOR_NODE_APPS: a node app that receives a database DSN starts through the database CA
  *     trust wrapper (`databaseConsumerCommand`), exactly as the Crossplane lane started it.
  *   - MESH_COMPANIONS_ARE_OPERATOR_OWNED (task.5431, CD1): a mesh attempt's `cogni-mesh` and
@@ -104,6 +106,10 @@ export function toPayerSpec(
     // DATABASE_BINDING_IS_THE_SEQUENCERS (bug.5670): the one place that states it, from the frozen release.
     ...(w.runtimeProfile === "worker"
       ? { databaseBinding: "none" as const }
+      : {}),
+    // NODE_OWNS_ITS_POOLS: the actuator judges node-declared pools by fit, never by equality.
+    ...(Object.keys(declaredPools).length > 0
+      ? { poolsDeclaredByNode: true as const }
       : {}),
     services: [
       {

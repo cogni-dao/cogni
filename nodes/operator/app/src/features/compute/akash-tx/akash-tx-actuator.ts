@@ -67,9 +67,10 @@
  *     in this process logs the RESPONSE (bug.5416). And every observe states what the COMPOSITE
  *     decided (`akash_tx_observe_composite_verdict`) when the composition sends it: a
  *     Composition cannot log, so this process is its only telemetry terminal (bug.5416).
- *   - POOLS_PIN_OR_FIT (story.5176, bug.5669): a production app release on an audited cell keeps the
- *     admitted pool-equality pin when its pools equal the admitted ones; node-declared pools that
- *     differ must fit the custody role caps for two pods (`requireDeclaredPoolsFit`), else
+ *   - POOLS_PIN_OR_FIT (story.5176, bug.5669): chosen by the pools' SOURCE, never by their values. A
+ *     production app release on an audited cell whose spec lacks `poolsDeclaredByNode` keeps the
+ *     admitted pool-equality pin exactly as before; one that carries it (node-declared pools) must
+ *     always fit the custody role caps for two pods (`requireDeclaredPoolsFit`), else
  *     `db_pools_exceed_budget`. The exact-build freeze lift stays keyed on the admitted pools.
  * Side-effects: IO (Akash Console transactions via the injected client; durable allocation and
  *   receipt-linked cost writes; one bounded serving probe per observe when asked)
@@ -1528,6 +1529,7 @@ export class AkashTxActuator implements AkashTxActuatorPort {
           : ca?.trim() ===
             custody.tls.caCertificate.replaceAll("\\n", "\n").trim();
       const currentPools = custody.runtimePoolLimits;
+      const declared = input.spec.poolsDeclaredByNode === true;
       if (
         consumers.length !== 1 ||
         !env ||
@@ -1545,25 +1547,25 @@ export class AkashTxActuator implements AkashTxActuatorPort {
         env.DATABASE_URL !== custody.app.dsn ||
         env.DATABASE_SERVICE_URL !== custody.service.dsn ||
         !tlsMatches ||
-        env.COGNI_REPO_SHA !== input.requestedShas[0]
+        env.COGNI_REPO_SHA !== input.requestedShas[0] ||
+        // CATALOG_POOLS_PINNED: catalog pools must equal the admitted pools, exactly as before.
+        (!declared &&
+          (env.DB_POOL_MAX !== String(pools.app) ||
+            env.DB_SERVICE_POOL_MAX !== String(pools.service) ||
+            env.DB_READ_POOL_MAX !== String(pools.read)))
       )
         throw new AkashTxError(
           "identity_conflict",
           "app release changes its admitted database consumer or pool bounds"
         );
-      // CATALOG_POOLS_PINNED: pools equal to the admitted (catalog) pools pass exactly as before.
-      if (
-        env.DB_POOL_MAX === String(pools.app) &&
-        env.DB_SERVICE_POOL_MAX === String(pools.service) &&
-        env.DB_READ_POOL_MAX === String(pools.read)
-      )
-        return;
-      this.requireDeclaredPoolsFit(input, env, custody);
+      // MANIFEST_POOLS_FIT: node-declared pools are judged by their source, always by fit, even when they
+      // happen to equal the admitted pools (those were sized for one pod).
+      if (declared) this.requireDeclaredPoolsFit(input, env, custody);
     }
   }
 
   /**
-   * MANIFEST_POOLS_FIT (story.5176, bug.5669): a release whose pools differ from the admitted ones
+   * MANIFEST_POOLS_FIT (story.5176, bug.5669): a release whose spec says `poolsDeclaredByNode: true`
    * carries the node's own manifest pools. Instead of equality they must fit the custody role caps
    * for two pods at once (blue/green), plus one qualification connection and one spare:
    * `2 × app + 2 ≤ app cap` and `2 × (service + read + 1) + 1 ≤ service cap` (the dedicated leader

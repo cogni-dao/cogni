@@ -1289,6 +1289,19 @@ describe("the node owns its database pool sizes (story.5176, bug.5669)", () => {
     });
   });
 
+  it("the paid spec says poolsDeclaredByNode only when a pool came from the manifest, even one equal to the catalog's", async () => {
+    const declared = harness();
+    withCatalogPools(declared);
+    await releaseWithEnv(declared, { DB_POOL_MAX: "3" });
+    expect(appCreates(declared)[0]?.spec.poolsDeclaredByNode).toBe(true);
+    const catalog = harness();
+    withCatalogPools(catalog);
+    await releaseWithEnv(catalog, {});
+    expect("poolsDeclaredByNode" in (appCreates(catalog)[0]?.spec ?? {})).toBe(
+      false
+    );
+  });
+
   it("a manifest pool never overrides another injected key, and a companion never receives the app's pools", () => {
     const spec = toPayerSpec(
       canaryApp({
