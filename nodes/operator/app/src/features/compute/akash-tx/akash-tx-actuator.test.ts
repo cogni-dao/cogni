@@ -1305,6 +1305,125 @@ describe("qualified cell app releases", () => {
     });
     expect(api.allocateCalls).toBe(0);
   });
+  describe("node-declared pools: equality pin for admitted pools, two-pod fit otherwise (story.5176, bug.5669)", () => {
+    /** Custody caps: app 8, service 12. Admitted pools 3/4/2 are what the catalog sends. */
+    const role = (name: string, connectionLimit: number) => ({
+      name,
+      connectionLimit,
+      statementTimeoutMs: 0,
+      lockTimeoutMs: 0,
+      idleInTransactionTimeoutMs: 0,
+      tempFileLimitMiB: -1,
+      workMemMiB: 4,
+    });
+    function withCaps() {
+      const context = withBoundedManualCell();
+      context.custody.value = {
+        ...context.custody.value,
+        budget: {
+          kind: "preserved-role-bounds",
+          roles: [role("app_toks9", 8), role("service_toks9", 12)],
+        },
+      };
+      return context;
+    }
+    const withPools = (pools: Record<string, string>): ProvisionSpec => {
+      const spec = boundedSpecAt(otherSha);
+      return {
+        ...spec,
+        services: spec.services.map((s) => ({
+          ...s,
+          env: { ...s.env, ...pools },
+        })),
+      };
+    };
+    const create = (
+      actuator: ReturnType<typeof withCaps>["actuator"],
+      spec: ProvisionSpec
+    ) =>
+      actuator.create({
+        cogniKey: "app",
+        environment: "production",
+        identity: IDENTITY,
+        spec,
+      });
+
+    it("pools equal to the admitted pools pass the pin with no fit check, even when they would not fit", async () => {
+      // caps of 0 would refuse any fit check: equality must not reach it
+      const { actuator, api, log } = withBoundedManualCell();
+      await create(actuator, boundedSpecAt(otherSha));
+      expect(api.allocateCalls).toBe(1);
+      expect(
+        log.lines.filter((l) => l.marker.startsWith("akash_tx_db_pools"))
+      ).toEqual([]);
+    });
+
+    it("manifest pools that fit two pods, one qualification and one spare pass (2×3+2=8≤8, 2×(2+2+1)+1=11≤12)", async () => {
+      const { actuator, api, log } = withCaps();
+      await create(
+        actuator,
+        withPools({
+          DB_POOL_MAX: "3",
+          DB_SERVICE_POOL_MAX: "2",
+          DB_READ_POOL_MAX: "2",
+        })
+      );
+      expect(api.allocateCalls).toBe(1);
+      expect(log.lines).toContainEqual(
+        expect.objectContaining({
+          marker: "akash_tx_db_pools_fit",
+          fields: expect.objectContaining({
+            appNeed: 8,
+            appCap: 8,
+            serviceNeed: 11,
+            serviceCap: 12,
+          }),
+        })
+      );
+    });
+
+    it.each([
+      [
+        "app",
+        { DB_POOL_MAX: "4", DB_SERVICE_POOL_MAX: "2", DB_READ_POOL_MAX: "2" },
+        { appNeed: 10, appCap: 8, serviceNeed: 11, serviceCap: 12 },
+      ],
+      [
+        "service",
+        { DB_POOL_MAX: "3", DB_SERVICE_POOL_MAX: "3", DB_READ_POOL_MAX: "2" },
+        { appNeed: 8, appCap: 8, serviceNeed: 13, serviceCap: 12 },
+      ],
+    ])("manifest pools over the %s cap refuse db_pools_exceed_budget before allocation, logged with both numbers", async (_role, pools, numbers) => {
+      const { actuator, api, ledger, log } = withCaps();
+      await expect(create(actuator, withPools(pools))).rejects.toMatchObject({
+        code: "identity_conflict",
+        message: expect.stringMatching(/^db_pools_exceed_budget: /),
+      });
+      expect(api.allocateCalls).toBe(0);
+      expect(ledger.rows.has("app")).toBe(false);
+      expect(log.lines).toContainEqual({
+        level: "warn",
+        marker: "akash_tx_db_pools_exceed_budget",
+        fields: expect.objectContaining({
+          reason: "db_pools_exceed_budget",
+          ...numbers,
+        }),
+      });
+    });
+
+    it("an absent or non-numeric pool keeps the admitted-bounds refusal", async () => {
+      const { actuator, api } = withCaps();
+      for (const pools of [{ DB_READ_POOL_MAX: "" }, { DB_POOL_MAX: "2.5" }])
+        await expect(
+          create(actuator, withPools({ ...pools }))
+        ).rejects.toMatchObject({
+          code: "identity_conflict",
+          message:
+            "app release changes its admitted database consumer or pool bounds",
+        });
+      expect(api.allocateCalls).toBe(0);
+    });
+  });
   it.each([
     { DB_POOL_MAX: "30" },
     { DB_SERVICE_POOL_MAX: "40" },

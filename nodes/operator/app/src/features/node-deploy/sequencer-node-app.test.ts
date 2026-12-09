@@ -1208,6 +1208,114 @@ describe("the node owns its placement countries (story.5141)", () => {
   });
 });
 
+describe("the node owns its database pool sizes (story.5176, bug.5669)", () => {
+  /** Poly prod's shape: the catalog row carries `database.production.runtimePoolLimits`. */
+  const withCatalogPools = (h: H) =>
+    h.catalog.rows.set(POLY_ID, {
+      slug: "poly",
+      row: {
+        name: "poly",
+        database: {
+          production: {
+            runtimePoolLimits: { replicaCount: 1, app: 3, service: 4, read: 2 },
+          },
+        },
+      },
+    });
+  const POOL_KEYS = [
+    "DB_POOL_MAX",
+    "DB_SERVICE_POOL_MAX",
+    "DB_READ_POOL_MAX",
+  ] as const;
+  async function releaseWithEnv(h: H, env: Record<string, string>) {
+    await h.store.recordRelease({
+      nodeId: POLY_ID,
+      env: ENV,
+      workload: "canary",
+      sourceSha: SHA_1,
+      spec: canaryApp({
+        secretKeys: DECLARED,
+        env,
+        bindings: [],
+        expose: { http: { host: POLY_HOST } },
+      }),
+      createdBy: "test",
+    });
+    expect(await h.seq.step(h.key(POLY_ID, "canary"))).toBe("driven");
+    const env0 = appCreates(h)[0]?.spec.services[0]?.env ?? {};
+    return Object.fromEntries(POOL_KEYS.map((k) => [k, env0[k]]));
+  }
+
+  it("manifest pools override catalog pools in the paid env, key by key", async () => {
+    const h = harness();
+    withCatalogPools(h);
+    expect(
+      await releaseWithEnv(h, {
+        DB_POOL_MAX: "2",
+        DB_SERVICE_POOL_MAX: "1",
+        DB_READ_POOL_MAX: "1",
+      })
+    ).toEqual({
+      DB_POOL_MAX: "2",
+      DB_SERVICE_POOL_MAX: "1",
+      DB_READ_POOL_MAX: "1",
+    });
+    const partial = harness();
+    withCatalogPools(partial);
+    expect(await releaseWithEnv(partial, { DB_POOL_MAX: "2" })).toEqual({
+      DB_POOL_MAX: "2",
+      DB_SERVICE_POOL_MAX: "4",
+      DB_READ_POOL_MAX: "2",
+    });
+  });
+
+  it("no manifest pools: the catalog pools are sent unchanged (Poly prod regression guard)", async () => {
+    const h = harness();
+    withCatalogPools(h);
+    expect(await releaseWithEnv(h, {})).toEqual({
+      DB_POOL_MAX: "3",
+      DB_SERVICE_POOL_MAX: "4",
+      DB_READ_POOL_MAX: "2",
+    });
+  });
+
+  it("neither source sends no pool env", async () => {
+    const h = harness();
+    h.catalog.rows.set(POLY_ID, { slug: "poly", row: { name: "poly" } });
+    expect(await releaseWithEnv(h, {})).toEqual({
+      DB_POOL_MAX: undefined,
+      DB_SERVICE_POOL_MAX: undefined,
+      DB_READ_POOL_MAX: undefined,
+    });
+  });
+
+  it("a manifest pool never overrides another injected key, and a companion never receives the app's pools", () => {
+    const spec = toPayerSpec(
+      canaryApp({
+        env: { DB_POOL_MAX: "2", DOMAIN: "declared.example" },
+        companions: [
+          {
+            name: "sidecar",
+            image: canaryApp().image,
+            port: 9100,
+            cpu: 0.25,
+            memoryMi: 128,
+            storageMi: 128,
+            env: {},
+            ready: "/readyz",
+          },
+        ],
+      } as Partial<NodeWorkloadSpec>),
+      { DB_POOL_MAX: "3", DOMAIN: "operator.example" }
+    );
+    expect(spec.services[0]?.env).toMatchObject({
+      DB_POOL_MAX: "2",
+      DOMAIN: "operator.example",
+    });
+    expect(spec.services[1]?.env).toEqual({});
+  });
+});
+
 describe("a half env is never deployed (NO_HALF_ENV)", () => {
   it("a missing profile key parks nothing: waiting_dependency, no attempt, no create, key NAMES only", async () => {
     const h = harness();
