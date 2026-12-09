@@ -1036,6 +1036,15 @@ describe("qualified cell app releases", () => {
       initialEscrowUsd: 0.5,
     });
   });
+  const roleBounds = (name: string, connectionLimit: number) => ({
+    name,
+    connectionLimit,
+    statementTimeoutMs: 0,
+    lockTimeoutMs: 0,
+    idleInTransactionTimeoutMs: 0,
+    tempFileLimitMiB: -1,
+    workMemMiB: 4,
+  });
   const specAt = (sha: string): ProvisionSpec => ({
     ...SPEC,
     services: SPEC.services.map((service) => ({
@@ -1066,7 +1075,11 @@ describe("qualified cell app releases", () => {
         serviceRole: "service_toks9",
         budgetProfile: "dedicated-high-throughput-v1",
         runtimePoolLimits: { replicaCount: 1, app: 3, service: 4, read: 2 },
-        budget: { kind: "preserved-role-bounds", roles: [] },
+        // Poly-like caps: the admitted 3/4/2 fit one pod (3<4, 4+2+1<8), not two.
+        budget: {
+          kind: "preserved-role-bounds",
+          roles: [roleBounds("app_toks9", 4), roleBounds("service_toks9", 8)],
+        },
         tlsCertificate: rootCertificates[0] ?? "",
         tls: { kind: "system" },
         app: {
@@ -1305,32 +1318,27 @@ describe("qualified cell app releases", () => {
     });
     expect(api.allocateCalls).toBe(0);
   });
-  describe("node-declared pools: equality pin for admitted pools, two-pod fit otherwise (story.5176, bug.5669)", () => {
-    /** Custody caps: app 8, service 12. Admitted pools 3/4/2 are what the catalog sends. */
-    const role = (name: string, connectionLimit: number) => ({
-      name,
-      connectionLimit,
-      statementTimeoutMs: 0,
-      lockTimeoutMs: 0,
-      idleInTransactionTimeoutMs: 0,
-      tempFileLimitMiB: -1,
-      workMemMiB: 4,
-    });
+  describe("pools are judged by source: catalog pools keep the equality pin, node-declared pools always fit-check (story.5176, bug.5669)", () => {
+    /** Caps of 8/12: room for node-declared pools to fit. The default fixture is Poly-like 4/8. */
     function withCaps() {
       const context = withBoundedManualCell();
       context.custody.value = {
         ...context.custody.value,
         budget: {
           kind: "preserved-role-bounds",
-          roles: [role("app_toks9", 8), role("service_toks9", 12)],
+          roles: [roleBounds("app_toks9", 8), roleBounds("service_toks9", 12)],
         },
       };
       return context;
     }
-    const withPools = (pools: Record<string, string>): ProvisionSpec => {
+    const withPools = (
+      pools: Record<string, string>,
+      declared: boolean
+    ): ProvisionSpec => {
       const spec = boundedSpecAt(otherSha);
       return {
         ...spec,
+        ...(declared ? { poolsDeclaredByNode: true as const } : {}),
         services: spec.services.map((s) => ({
           ...s,
           env: { ...s.env, ...pools },
@@ -1347,26 +1355,75 @@ describe("qualified cell app releases", () => {
         identity: IDENTITY,
         spec,
       });
+    const ADMITTED = {
+      DB_POOL_MAX: "3",
+      DB_SERVICE_POOL_MAX: "4",
+      DB_READ_POOL_MAX: "2",
+    };
+    const poolLines = (log: ReturnType<typeof withCaps>["log"]) =>
+      log.lines.filter((l) => l.marker.startsWith("akash_tx_db_pools"));
 
-    it("pools equal to the admitted pools pass the pin with no fit check, even when they would not fit", async () => {
-      // caps of 0 would refuse any fit check: equality must not reach it
+    it("catalog pools equal to the admitted pools pass the pin with no fit check, though two pods would not fit the 4/8 caps", async () => {
       const { actuator, api, log } = withBoundedManualCell();
-      await create(actuator, boundedSpecAt(otherSha));
+      await create(actuator, withPools(ADMITTED, false));
       expect(api.allocateCalls).toBe(1);
-      expect(
-        log.lines.filter((l) => l.marker.startsWith("akash_tx_db_pools"))
-      ).toEqual([]);
+      expect(poolLines(log)).toEqual([]);
     });
 
-    it("manifest pools that fit two pods, one qualification and one spare pass (2×3+2=8≤8, 2×(2+2+1)+1=11≤12)", async () => {
+    it("catalog pools that differ from the admitted pools keep the equality refusal, even when they would fit", async () => {
+      const { actuator, api, log } = withCaps();
+      await expect(
+        create(
+          actuator,
+          withPools(
+            {
+              DB_POOL_MAX: "1",
+              DB_SERVICE_POOL_MAX: "1",
+              DB_READ_POOL_MAX: "1",
+            },
+            false
+          )
+        )
+      ).rejects.toMatchObject({
+        code: "identity_conflict",
+        message:
+          "app release changes its admitted database consumer or pool bounds",
+      });
+      expect(api.allocateCalls).toBe(0);
+      expect(poolLines(log)).toEqual([]);
+    });
+
+    it("node-declared pools EQUAL to the admitted 3/4/2 at caps 4/8 refuse db_pools_exceed_budget: the source decides, not the value", async () => {
+      const { actuator, api, ledger, log } = withBoundedManualCell();
+      await expect(
+        create(actuator, withPools(ADMITTED, true))
+      ).rejects.toMatchObject({
+        code: "identity_conflict",
+        message: expect.stringMatching(/^db_pools_exceed_budget: /),
+      });
+      expect(api.allocateCalls).toBe(0);
+      expect(ledger.rows.has("app")).toBe(false);
+      expect(log.lines).toContainEqual({
+        level: "warn",
+        marker: "akash_tx_db_pools_exceed_budget",
+        fields: expect.objectContaining({
+          reason: "db_pools_exceed_budget",
+          appNeed: 8,
+          appCap: 4,
+          serviceNeed: 15,
+          serviceCap: 8,
+        }),
+      });
+    });
+
+    it("node-declared pools that fit two pods, one qualification and one spare pass (2×3+2=8≤8, 2×(2+2+1)+1=11≤12)", async () => {
       const { actuator, api, log } = withCaps();
       await create(
         actuator,
-        withPools({
-          DB_POOL_MAX: "3",
-          DB_SERVICE_POOL_MAX: "2",
-          DB_READ_POOL_MAX: "2",
-        })
+        withPools(
+          { DB_POOL_MAX: "3", DB_SERVICE_POOL_MAX: "2", DB_READ_POOL_MAX: "2" },
+          true
+        )
       );
       expect(api.allocateCalls).toBe(1);
       expect(log.lines).toContainEqual(
@@ -1393,9 +1450,11 @@ describe("qualified cell app releases", () => {
         { DB_POOL_MAX: "3", DB_SERVICE_POOL_MAX: "3", DB_READ_POOL_MAX: "2" },
         { appNeed: 8, appCap: 8, serviceNeed: 13, serviceCap: 12 },
       ],
-    ])("manifest pools over the %s cap refuse db_pools_exceed_budget before allocation, logged with both numbers", async (_role, pools, numbers) => {
+    ])("node-declared pools over the %s cap refuse db_pools_exceed_budget before allocation, logged with both numbers", async (_role, pools, numbers) => {
       const { actuator, api, ledger, log } = withCaps();
-      await expect(create(actuator, withPools(pools))).rejects.toMatchObject({
+      await expect(
+        create(actuator, withPools(pools, true))
+      ).rejects.toMatchObject({
         code: "identity_conflict",
         message: expect.stringMatching(/^db_pools_exceed_budget: /),
       });
@@ -1411,11 +1470,11 @@ describe("qualified cell app releases", () => {
       });
     });
 
-    it("an absent or non-numeric pool keeps the admitted-bounds refusal", async () => {
+    it("an absent or non-numeric node-declared pool keeps the admitted-bounds refusal", async () => {
       const { actuator, api } = withCaps();
       for (const pools of [{ DB_READ_POOL_MAX: "" }, { DB_POOL_MAX: "2.5" }])
         await expect(
-          create(actuator, withPools({ ...pools }))
+          create(actuator, withPools({ ...pools }, true))
         ).rejects.toMatchObject({
           code: "identity_conflict",
           message:
