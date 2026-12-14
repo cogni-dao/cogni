@@ -137,8 +137,8 @@ cache_is_repo_tracked() {
 }
 
 bundle_is_complete() {
-  case "$1" in *"<agent-contract"*"<status-contract"*) return 0 ;; esac
-  return 1
+  local contract_pattern='<agent-contract([[:space:]][^>]*)?>.*[^[:space:]].*</agent-contract>'
+  [[ "$1" =~ $contract_pattern ]]
 }
 
 # Codex user hook: raw stdout is the developer-context channel, and the managed

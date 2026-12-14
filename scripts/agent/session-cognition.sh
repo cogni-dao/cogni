@@ -108,10 +108,10 @@ write_file_atomic() {
   rm -f "$tmp" 2>/dev/null
 }
 
-# bundle_is_complete <text> — carries the agent-contract and its status-contract.
+# Admission checks the complete behavioral contract, independent of reporting.
 bundle_is_complete() {
-  case "$1" in *"<agent-contract"*"<status-contract"*) return 0 ;; esac
-  return 1
+  local contract_pattern='<agent-contract([[:space:]][^>]*)?>.*[^[:space:]].*</agent-contract>'
+  [[ "$1" =~ $contract_pattern ]]
 }
 
 # A cognition snapshot committed to git is not a cache: every new workspace
@@ -200,19 +200,6 @@ claude_part_of() {
     }
   '
 }
-
-# --cached-contract — the Stop-hook validator (validate-status-contract.sh):
-# print only the status-contract block of the last complete local cache. Strictly
-# read-only: never fetches, refreshes, or takes a hook lock. Prints nothing when
-# there is no admitted cache, which makes the validator a no-op.
-if [ "${1:-}" = "--cached-contract" ]; then
-  cache_is_repo_tracked && exit 0
-  [ -s "$CACHE_FILE" ] || exit 0
-  cached="$(cat "$CACHE_FILE")"
-  bundle_is_complete "$cached" || exit 0
-  printf '%s\n' "$cached" | awk '/<status-contract/ { p = 1 } p { print } /<\/status-contract>/ { p = 0 }'
-  exit 0
-fi
 
 # --refresh — workspace setup and the OpenCode plugin: a bounded foreground
 # fetch. Exits 0 only when a complete bundle was written, and never replaces a
