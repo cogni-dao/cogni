@@ -1,0 +1,11 @@
+{
+  "cogni-cognition": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "bash \"$(git rev-parse --show-toplevel 2>/dev/null || (cd .. && pwd))/scripts/agent/session-cognition.sh\" --agy",
+        "timeout": 20
+      }
+    ]
+  }
+}

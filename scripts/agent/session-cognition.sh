@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Session-start cognition loader — shared by the Claude Code (.claude/settings.json),
-# Codex (.codex/config.toml) and OpenCode (.opencode/plugin) entry points, and by
-# Conductor workspace setup. Delivers THIS node's own cognition bundle.
+# Session-start cognition loader — shared by Claude Code (.claude/settings.json),
+# Codex (.codex/config.toml), Antigravity (.agents/hooks.json), and OpenCode
+# (.opencode/plugin) entry points, and by Conductor workspace setup. Delivers THIS
+# node's own cognition bundle.
 #
 # Design: FRESH FIRST, BOUNDED, CACHE FALLBACK (story.0001). Every session start
 # fetches the bundle from the node hub with a short timeout, so each session
@@ -29,7 +30,7 @@ CLAUDE_PARTS=8
 
 # Hooks may start from a subdirectory. Resolve every repo-relative path from the
 # git root so credentials, repo-spec, and the durable cache never depend on cwd.
-REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || (cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd))"
 cd "$REPO_ROOT" || exit 0
 
 
@@ -259,6 +260,30 @@ COGNI COGNITION — the bundle needs $total parts but only $CLAUDE_PARTS are dec
     cat "$snapshot.part$part"
   fi
   rm -f "$snapshot.part$part"
+  exit 0
+fi
+
+# --agy — Antigravity App / CLI / IDE / ACP SessionStart hook (.agents/hooks.json).
+# Injects the complete session bundle (or cached fallback / recovery notice)
+# once via `injectSteps[0].systemMessage.systemMessage` before the first model
+# invocation. A short-lived per-conversation lock prevents duplicate injection
+# if a user-level ~/.gemini/config/hooks.json hook fires for the same session.
+if [ "${1:-}" = "--agy" ]; then
+  hook_input="$(cat 2>/dev/null)"
+  conversation_id="$(printf '%s' "$hook_input" | sed -n 's/.*"conversationId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | tr -cd '[:alnum:]_-')"
+  if [ -n "$conversation_id" ]; then
+    COGNI_AGY_LOCK="${TMPDIR:-/tmp}/cogni-cognition-agy-${conversation_id}.lock"
+    mkdir "$COGNI_AGY_LOCK" 2>/dev/null || { printf '{}\n'; exit 0; }
+    trap 'rmdir "$COGNI_AGY_LOCK" 2>/dev/null || true' EXIT
+  fi
+  text="$(session_bundle || recovery_notice)"
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$text" | jq -Rs '{injectSteps:[{systemMessage:{systemMessage:.}}]}'
+  elif command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$text" | python3 -c 'import json,sys; print(json.dumps({"injectSteps":[{"systemMessage":{"systemMessage":sys.stdin.read()}}]}))'
+  else
+    printf '{}\n'
+  fi
   exit 0
 fi
 
