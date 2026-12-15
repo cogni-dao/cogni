@@ -26,8 +26,8 @@ fail() {
   exit 1
 }
 
-# A complete bundle as the hub serves it: the contract and its status-contract.
-LIVE=$'live cognition\n<agent-contract>\n<status-contract>\n</status-contract>\n</agent-contract>'
+# Acquisition requires a complete behavioral contract, not a reporting format.
+LIVE=$'live cognition\n<agent-contract>\nApply governing knowledge and act within authority.\n</agent-contract>'
 CACHED=$'cached\n<agent-contract>\n<status-contract>\n</status-contract>\n</agent-contract>'
 CACHE_PATH=".cogni/.cognition-cache.md"
 FAKE_BIN="$FIXTURE_ROOT/bin"
@@ -95,17 +95,16 @@ grep -Fxq "$CACHE_PATH" "$REPO_ROOT/.gitignore" ||
 [[ -z "$(git -C "$REPO_ROOT" ls-files -- "$CACHE_PATH")" ]] ||
   fail "a cognition snapshot is tracked in git"
 
-[[ "$(jq -r '.outputStyle' "$REPO_ROOT/.claude/settings.json")" == "Cogni Contract" ]] ||
-  fail "Claude Code project settings omitted the Cogni Contract output style"
-OUTPUT_STYLE="$REPO_ROOT/.claude/output-styles/Cogni Contract.md"
-[[ -f "$OUTPUT_STYLE" ]] || fail "Claude Code Cogni Contract output style is missing"
-grep -Fq 'loaded contract' "$OUTPUT_STYLE" || grep -Fq 'delivered in the session cognition bundle' "$OUTPUT_STYLE" ||
-  fail "Claude Code output style must reinforce the loaded bundle contract, not restate it"
-STOP_VALIDATOR="$REPO_ROOT/scripts/agent/validate-status-contract.sh"
-[[ -x "$STOP_VALIDATOR" ]] || fail "Claude Code status-contract Stop hook is not executable"
-jq -e '.hooks.Stop[0].hooks[0].command | contains("validate-status-contract.sh")' \
-  "$REPO_ROOT/.claude/settings.json" >/dev/null ||
-  fail "Claude Code settings omitted the status-contract Stop hook"
+[[ "$(jq -r '.outputStyle // empty' "$REPO_ROOT/.claude/settings.json")" == "" ]] ||
+  fail "Claude Code project settings still sets an outputStyle"
+[[ "$(jq -r '.hooks.Stop // empty' "$REPO_ROOT/.claude/settings.json")" == "" ]] ||
+  fail "Claude Code project settings still wires a Stop hook"
+[[ ! -e "$REPO_ROOT/.claude/output-styles/Cogni Contract.md" ]] ||
+  fail "retired Cogni Contract output style still exists"
+[[ ! -e "$REPO_ROOT/scripts/agent/validate-status-contract.sh" ]] ||
+  fail "retired status-contract Stop hook script still exists"
+! grep -Fq -- '--cached-contract' "$LOADER" ||
+  fail "loader still carries retired --cached-contract mode"
 
 # One Claude hook per declared part, each delivering one slice.
 parts="$(sed -n 's/^CLAUDE_PARTS=\([0-9][0-9]*\)$/\1/p' "$LOADER")"
@@ -234,7 +233,7 @@ section() {
 BUNDLE="$(
   printf '# node — Cogni Session Cognition\n\n'
   section Orientation 30; printf '\n'
-  printf '## The agent-contract\n<agent-contract>\n<status-contract>\n</status-contract>\n</agent-contract>\n\n'
+  printf '## Orientation\n<agent-contract>\nApply governing knowledge and act within authority.\n</agent-contract>\n\n'
   section 'Knowledge domains' 200; printf '\n'
   section Domains 40
 )"
@@ -271,15 +270,21 @@ down_1="$(printf '%s' "$down_input" | run_loader "$repo" "" --claude-part 1)"
 [[ -z "$(printf '%s' "$down_input" | run_loader "$repo" "" --claude-part 2)" ]] ||
   fail "part 2 emitted output beside the recovery notice"
 
-# ── Loader: --cached-contract feeds the Stop validator, read-only ──────────
-repo="$(new_repo cached-contract)"
-fake_curl "$(live_json "$LIVE")"
-rm -f "$FIXTURE_ROOT/curl-urls"
-[[ -z "$(run_loader "$repo" "" --cached-contract)" ]] || fail "--cached-contract printed without a cache"
-printf '%s\n' "$LIVE" >"$repo/$CACHE_PATH"
-[[ "$(run_loader "$repo" "" --cached-contract)" == $'<status-contract>\n</status-contract>' ]] ||
-  fail "--cached-contract did not print the cached status-contract"
-[[ ! -e "$FIXTURE_ROOT/curl-urls" ]] || fail "--cached-contract touched the network"
+# ── Loader: rejects incomplete/empty/reversed contracts on project + Codex ─
+repo="$(new_repo incomplete-matrix)"
+for bad in \
+  'map only' \
+  '<agent-contract></agent-contract>' \
+  $'<agent-contract>\n   \n</agent-contract>' \
+  '<agent-contract>Apply governing knowledge.' \
+  $'</agent-contract>\n<agent-contract>Apply governing knowledge.' \
+  $'<status-contract>\n</status-contract>'; do
+  printf '%s\n' "$CACHED" >"$repo/$CACHE_PATH"
+  fake_curl "$(live_json "$bad")"
+  ! run_loader "$repo" "" --refresh || fail "--refresh admitted incomplete payload: $bad"
+  [[ "$(cat "$repo/$CACHE_PATH")" == "$CACHED" ]] ||
+    fail "incomplete payload displaced complete cache: $bad"
+done
 
 # ── Codex user hook installer reconciles idempotently ──────────────────────
 LEGACY_HOME="$FIXTURE_ROOT/legacy-codex"
@@ -335,5 +340,21 @@ installed_output="$(
   fail "installed Codex hook did not present refreshed cognition"
 [[ "$(cat "$repo/$CACHE_PATH")" == "$LIVE" ]] ||
   fail "installed user hook did not replace the tracked snapshot with live cognition"
+# Installed Codex hook preserves cache when hub returns incomplete contract.
+repo="$(new_repo installed-fallback operator)"
+printf '%s\n' "$LIVE" >"$repo/$CACHE_PATH"
+for bad in \
+  '<agent-contract></agent-contract>' \
+  '<agent-contract>truncated' \
+  $'<status-contract>\n</status-contract>'; do
+  fake_curl "$(live_json "$bad")"
+  installed_fallback="$(
+    cd "$repo"
+    PATH="$FAKE_BIN:$PATH" CODEX_THREAD_ID="" COGNI_NODE_API_KEY="test-key" \
+      CODEX_HOME="$LEGACY_HOME" bash "$LEGACY_HOOK"
+  )"
+  [[ "$installed_fallback" == "$LIVE" ]] ||
+    fail "installed Codex hook admitted bad payload instead of cache fallback: $bad"
+done
 
 echo "session-cognition-hook.test: PASS"

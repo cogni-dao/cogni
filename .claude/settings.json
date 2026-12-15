@@ -1,5 +1,4 @@
 {
-  "outputStyle": "Cogni Contract",
   "attribution": {
     "commit": "",
     "pr": ""
@@ -67,16 +66,6 @@
           {
             "type": "command",
             "command": "bash \"$(git rev-parse --show-toplevel)/scripts/agent/session-cognition.sh\" --claude-part 8"
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/agent/validate-status-contract.sh\""
           }
         ]
       }
