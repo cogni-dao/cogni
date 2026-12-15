@@ -4,9 +4,8 @@
 /**
  * Module: `@app/api/v1/cognition/route`
  * Purpose: GET /api/v1/cognition — the node's session-start cognition substrate
- *   bundle. Composes the irreducible session invariants (code-owned)
- *   with the live governing index + domain pointers from the knowledge hub,
- *   plus a markdown bundle rendered by the shared composer
+ *   bundle. Composes the live governing index + domain pointers from the
+ *   knowledge hub, plus a markdown bundle rendered by the shared composer
  *   (`@cogni/shared-knowledge-base/cognition-bundle`, via `_bundle.ts`) that a
  *   SessionStart hook echoes into agent context. The markdown lists no governing
  *   rows; the index stays in the JSON response.
@@ -22,13 +21,13 @@
  *   - INDEX_BUILT_BY_OWN_QUERY: the governing index is one
  *     `listGoverningIndex()` read, not the PER_DOMAIN_LIMIT scan, which now
  *     only discovers suffix-named orientation entries.
- *   - IRREDUCIBLE_INVARIANTS_ALWAYS_PRESENT: invariants + markdown render even
- *     when the hub is unconfigured or empty.
+ *   - NO_COGNITION_IN_CODE: rule text comes only from the hub orientation;
+ *     `toolingInvariants` is `[]` and `recallProtocol` names read paths only.
  *   - GOALS_DIRECT_READ: approved DAO goals come from one
  *     `listActiveGoals()` read, not the PER_DOMAIN_LIMIT scan.
  *   - NO_INTERNAL_BIND_ADDR: origin derived from forwarded headers first.
  * Side-effects: IO (HTTP response, Doltgres reads via container port)
- * Links: https://cognidao.org/knowledge/node-baas-substrate-model, https://node-template.cognidao.org/knowledge/knowledge-recall-path
+ * Links: https://cognidao.org/knowledge/node-baas-substrate-model, https://node-template.cognidao.org/knowledge/cognition-rule-text-retirement
  * @public
  */
 
@@ -47,7 +46,6 @@ import {
   type OrientationEntry,
   renderBundleMarkdown,
   resolveOrientation,
-  SESSION_BOOTSTRAP_INVARIANTS,
 } from "./_bundle";
 
 export const dynamic = "force-dynamic";
@@ -96,8 +94,9 @@ export const GET = wrapRouteHandlerWithLogging(
     const exactOrientationId = `${name}-agent-orientation`;
     let orientationId: string | null = null;
 
-    // Cognition is delivered live from the hub; the irreducible invariants below
-    // are the only piece that must survive an unconfigured/empty hub.
+    // Cognition is delivered live from the hub. A node-specific
+    // `<name>-agent-orientation` wins over the generic `cogni-agent-orientation`
+    // starter seed every node inherits.
     const port = container.knowledgeStorePort;
     if (port) {
       const domains = await port.listDomainsFull();
@@ -139,11 +138,11 @@ export const GET = wrapRouteHandlerWithLogging(
       ctx.log.warn({ reason: goals.reason }, "cognition.goals_unavailable");
     }
 
-    const toolingInvariants = [...SESSION_BOOTSTRAP_INVARIANTS];
+    // Rule text lives in operator-agent-orientation (task.5517); the wire field stays in the schema.
+    const toolingInvariants: string[] = [];
     const recallProtocol =
-      `RECALL both planes before writing: merged via GET ${origin}/api/v1/knowledge?domain=<domain>, ` +
-      `and your open contribution branch via GET ${origin}/api/v1/knowledge/contributions/{id}/diff. ` +
-      "Refine in place over writing new (REFINE_OVER_EXTEND).";
+      `Merged: GET ${origin}/api/v1/knowledge?domain=<domain>. ` +
+      `Your open contribution branch: GET ${origin}/api/v1/knowledge/contributions/{id}/diff.`;
 
     const markdown = renderBundleMarkdown({
       node,
@@ -152,7 +151,6 @@ export const GET = wrapRouteHandlerWithLogging(
       generatedAt,
       origin,
       buildSha,
-      toolingInvariants,
       governingIndex,
       domainPointers,
       orientation,
