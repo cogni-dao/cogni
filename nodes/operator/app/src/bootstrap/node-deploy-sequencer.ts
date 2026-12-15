@@ -166,7 +166,9 @@ const num = (
   fallback: number,
   min: number
 ): number => {
-  const n = Number(raw);
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return fallback;
+  const n = Number(trimmed);
   return Number.isFinite(n) ? Math.max(min, n) : fallback;
 };
 
@@ -317,6 +319,25 @@ const composed = await composeNodeDeployLanes({
   nodeDeploySlugs: (env, owner) => catalog.nodeDeploySlugs(env, owner),
   depsForLane: (lane) => {
     const mesh = meshFor(lane);
+    // Production never lowers its 10-minute blue retention via env override.
+    const retainMs =
+      lane.environment === "production"
+        ? lane.rolloutPolicy.retainMs
+        : num(runtimeEnv.NODE_DEPLOY_RETAIN_MS, lane.rolloutPolicy.retainMs, 0);
+    const selfHoldDrainMs = Math.min(
+      lane.rolloutPolicy.selfHoldDrainMs,
+      retainMs
+    );
+    const publicStreak = lane.rolloutPolicy.publicStreak;
+    log.info(
+      {
+        environment: lane.environment,
+        retainMs,
+        selfHoldDrainMs,
+        publicStreak,
+      },
+      "node_deploy_sequencer_lane_policy"
+    );
     return {
       store,
       payer,
@@ -351,11 +372,9 @@ const composed = await composeNodeDeployLanes({
         namespace,
         environment: lane.environment,
         ...(appProviders.length > 0 ? { appProviders } : {}),
-        retainMs: num(
-          runtimeEnv.NODE_DEPLOY_RETAIN_MS,
-          DEFAULT_SEQUENCER_CONFIG.retainMs,
-          0
-        ),
+        retainMs,
+        selfHoldDrainMs,
+        publicStreak,
       },
     };
   },

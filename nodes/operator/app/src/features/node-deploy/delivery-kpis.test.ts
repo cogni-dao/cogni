@@ -17,6 +17,7 @@ import type {
 } from "@cogni-dao/metrics/contracts";
 import { describe, expect, it } from "vitest";
 import type {
+  DeliveryDrainFacts,
   DeliveryKpiSourcePort,
   DeliveryLaneFacts,
   DeliveryProbeResult,
@@ -25,6 +26,7 @@ import type {
 import {
   classifyRelease,
   createDeliveryCalculators,
+  DRAIN_TIME_ID,
   FIRST_TRY_ID,
   LEAD_TIME_ID,
   percentile,
@@ -80,9 +82,26 @@ function lane(over: Partial<DeliveryLaneFacts>): DeliveryLaneFacts {
   };
 }
 
+function drain(over: Partial<DeliveryDrainFacts> = {}): DeliveryDrainFacts {
+  const retiredAt = over.retiredAt ?? at(MIN);
+  return {
+    attemptId: over.attemptId ?? crypto.randomUUID(),
+    releaseId: over.releaseId ?? crypto.randomUUID(),
+    nodeId: NODE,
+    env: "candidate-a",
+    workload: "app",
+    updatedAt: over.updatedAt ?? retiredAt,
+    retiringAt: new Date(retiredAt.getTime() - 30_000),
+    retiredAt,
+    stopped: false,
+    ...over,
+  };
+}
+
 function source(input: {
   releases?: DeliveryReleaseFacts[];
   lanes?: DeliveryLaneFacts[];
+  drains?: DeliveryDrainFacts[];
   probe?: (host: string, path: string) => DeliveryProbeResult;
 }): DeliveryKpiSourcePort & { probes: string[] } {
   const probes: string[] = [];
@@ -91,6 +110,11 @@ function source(input: {
     releases: async ({ maxRows }) => ({
       rows: (input.releases ?? []).slice(0, maxRows),
       truncated: (input.releases ?? []).length > maxRows,
+      asOf: new Date(NOW),
+    }),
+    retiredDrains: async ({ maxRows }) => ({
+      rows: (input.drains ?? []).slice(0, maxRows),
+      truncated: (input.drains ?? []).length > maxRows,
       asOf: new Date(NOW),
     }),
     servingLanes: async ({ maxRows }) => ({
@@ -711,5 +735,142 @@ describe(SERVING_DRIFT_ID, () => {
       controlHost: CONTROL,
     }))
       expect(c.id).toMatch(/^[a-z][a-z0-9.-]*@[1-9][0-9]*$/);
+  });
+});
+
+describe(DRAIN_TIME_ID, () => {
+  it("computes p50 and p90 blue_retiring -> old_closed duration in minutes", async () => {
+    const retired = at(5 * MIN);
+    // 10 samples from 0.2 min to 2.0 min -> p50 = 1.0 min, p90 = 1.8 min
+    const drains = [12, 24, 36, 48, 60, 72, 84, 96, 108, 120].map((secs) =>
+      drain({
+        retiringAt: new Date(retired.getTime() - secs * 1000),
+        retiredAt: retired,
+      })
+    );
+    const p50 = await run(source({ drains }), DRAIN_TIME_ID, {
+      quantile: 50,
+      days: 7,
+      env: "candidate-a",
+    });
+    expect(p50).toMatchObject({ complete: true, unit: "min", value: 1 });
+    expect(p50.evidenceRefs).toContain(
+      "deploy:drain_samples=10,untimed=0,stopped_excluded=0"
+    );
+
+    const p90 = await run(source({ drains }), DRAIN_TIME_ID, {
+      quantile: 90,
+      days: 7,
+      env: "candidate-a",
+    });
+    expect(p90).toMatchObject({ complete: true, unit: "min", value: 1.8 });
+  });
+
+  it("filters half-open [from, to) by retiredAt, excludes stopped rows, and skips rows missing retiringAt", async () => {
+    const from = new Date(NOW - 7 * DAY);
+    const to = new Date(NOW);
+    const drains = [
+      // Exact start boundary [from: included (2.0 min)
+      drain({
+        retiringAt: new Date(from.getTime() - 2 * MIN),
+        retiredAt: from,
+        updatedAt: from,
+      }),
+      // Exact end boundary to): excluded
+      drain({
+        retiringAt: new Date(to.getTime() - 10 * MIN),
+        retiredAt: to,
+        updatedAt: to,
+      }),
+      // retiredAt before window even with recent updatedAt: outside
+      drain({
+        retiringAt: new Date(from.getTime() - 5 * MIN),
+        retiredAt: new Date(from.getTime() - 1000),
+        updatedAt: at(MIN),
+      }),
+      // Stopped attempt: excluded from samples and untimed, counted in stopped_excluded
+      drain({
+        retiringAt: new Date(at(2 * MIN).getTime() - 9 * MIN),
+        retiredAt: at(2 * MIN),
+        stopped: true,
+      }),
+      drain({
+        retiringAt: at(2 * MIN),
+        retiredAt: undefined,
+        stopped: true,
+      }),
+      // Missing retiringAt (no blue_retiring step): ignored safely
+      drain({
+        retiringAt: undefined,
+        retiredAt: at(2 * MIN),
+      }),
+    ];
+    const s = await run(source({ drains }), DRAIN_TIME_ID, {
+      quantile: 50,
+      days: 7,
+    });
+    expect(s).toMatchObject({ complete: true, unit: "min", value: 2 });
+    expect(s.evidenceRefs).toContain(
+      "deploy:drain_samples=1,untimed=0,stopped_excluded=2"
+    );
+  });
+
+  it("treats missing retiredAt inside [from, to) updatedAt as untimed, ignores outside updatedAt, and goes unknown above 10%", async () => {
+    const from = new Date(NOW - 7 * DAY);
+    const timed = Array.from({ length: 9 }, () => drain({}));
+    const staleUntimedOutside = drain({
+      retiringAt: new Date(from.getTime() - 5 * MIN),
+      retiredAt: undefined,
+      updatedAt: new Date(from.getTime() - 30 * MIN),
+    });
+    const inWindowUntimed = drain({
+      retiringAt: at(10 * MIN),
+      retiredAt: undefined,
+      updatedAt: at(2 * MIN),
+    });
+
+    // 1 untimed in 10 (10%) + 1 outside-window stale untimed = tolerated (10% <= 10%)
+    const ok = await run(
+      source({ drains: [...timed, staleUntimedOutside, inWindowUntimed] }),
+      DRAIN_TIME_ID,
+      { quantile: 50, days: 7 }
+    );
+    expect(ok).toMatchObject({ complete: true, value: 0.5 });
+    expect(ok.evidenceRefs).toContain(
+      "deploy:drain_samples=9,untimed=1,stopped_excluded=0"
+    );
+
+    // 2 untimed in 11 (> 10%) = incomplete_or_invalid_source
+    const over = await run(
+      source({ drains: [...timed, inWindowUntimed, inWindowUntimed] }),
+      DRAIN_TIME_ID,
+      { quantile: 50, days: 7 }
+    );
+    expect(over).toMatchObject({
+      complete: false,
+      reason: "incomplete_or_invalid_source",
+    });
+  });
+
+  it("returns unknown on truncated source or zero samples", async () => {
+    const none = await run(source({ drains: [] }), DRAIN_TIME_ID, {
+      quantile: 50,
+      days: 7,
+    });
+    expect(none).toMatchObject({ complete: false, reason: "zero_denominator" });
+
+    const truncating = {
+      ...source({ drains: [drain({})] }),
+      retiredDrains: async () => ({
+        rows: [drain({})],
+        truncated: true,
+        asOf: new Date(NOW),
+      }),
+    };
+    const t = await run(truncating, DRAIN_TIME_ID, { quantile: 50, days: 7 });
+    expect(t).toMatchObject({
+      complete: false,
+      reason: "incomplete_or_invalid_source",
+    });
   });
 });

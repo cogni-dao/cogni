@@ -88,6 +88,19 @@ export interface DeliveryLaneFacts {
   readonly expectedSha: string | undefined;
 }
 
+/** One retired attempt row from `node_workload_attempts` for blue/green drain time (task.5518). */
+export interface DeliveryDrainFacts {
+  readonly attemptId: string;
+  readonly releaseId: string;
+  readonly nodeId: string;
+  readonly env: string;
+  readonly workload: string;
+  readonly updatedAt: Date;
+  readonly retiringAt: Date | undefined;
+  readonly retiredAt: Date | undefined;
+  readonly stopped: boolean;
+}
+
 export type DeliveryProbeResult =
   | {
       readonly kind: "response";
@@ -122,6 +135,18 @@ export interface DeliveryKpiSourcePort {
     readonly nodeAppsOnly?: boolean | undefined;
   }): Promise<{
     readonly lanes: readonly DeliveryLaneFacts[];
+    readonly truncated: boolean;
+    readonly asOf: Date;
+  }>;
+  /** Retired attempts whose `updated_at` falls near `[from, to)` for `deploy.drain-time@1`. */
+  retiredDrains(input: {
+    readonly from: Date;
+    readonly to: Date;
+    readonly scope: DeliveryScope;
+    readonly maxRows: number;
+    readonly signal: AbortSignal;
+  }): Promise<{
+    readonly rows: readonly DeliveryDrainFacts[];
     readonly truncated: boolean;
     readonly asOf: Date;
   }>;

@@ -28,6 +28,7 @@
 
 import type { PendingQuery, Row, Sql } from "postgres";
 import type {
+  DeliveryDrainFacts,
   DeliveryKpiSourcePort,
   DeliveryLaneFacts,
   DeliveryProbeResult,
@@ -183,6 +184,58 @@ export class DeliveryKpiSource implements DeliveryKpiSourcePort {
             ? undefined
             : Number(r.first_activated_attempt),
         failedBeforeActivation: r.failed_before_activation === true,
+      }));
+    return {
+      rows: facts,
+      truncated: rows.length > input.maxRows,
+      asOf: this.clock(),
+    };
+  }
+
+  async retiredDrains(input: {
+    readonly from: Date;
+    readonly to: Date;
+    readonly scope: DeliveryScope;
+    readonly maxRows: number;
+    readonly signal: AbortSignal;
+  }) {
+    const s = this.sql;
+    const fromPadded = new Date(input.from.getTime() - 3_600_000).toISOString();
+    const toPadded = new Date(input.to.getTime() + 3_600_000).toISOString();
+    const rows = await cancellable(
+      s`
+        SELECT a.id, a.release_id, r.node_id, r.env, r.workload, a.updated_at,
+          st.retiring_at, st.retired_at, st.stopped
+        FROM node_workload_attempts a
+        JOIN node_workload_releases r ON r.id = a.release_id
+        LEFT JOIN LATERAL (
+          SELECT
+            min((e ->> 'at')::timestamptz) FILTER (WHERE e ->> 'step' = 'blue_retiring' AND e ->> 'outcome' = 'ok') AS retiring_at,
+            min((e ->> 'at')::timestamptz) FILTER (WHERE e ->> 'step' = 'old_closed' AND e ->> 'outcome' = 'ok') AS retired_at,
+            coalesce(bool_or(e ->> 'step' = 'workload_stopped'), false) AS stopped
+          FROM jsonb_array_elements(coalesce(a.steps, '[]'::jsonb)) AS e
+        ) st ON true
+        WHERE a.phase = 'retired'
+          AND a.updated_at >= ${fromPadded}::timestamptz
+          AND a.updated_at < ${toPadded}::timestamptz
+          ${this.scopeSql("r", { nodeId: input.scope.nodeId, env: input.scope.env })}
+        ORDER BY a.updated_at, a.id
+        LIMIT ${input.maxRows + 1}
+      `,
+      input.signal
+    );
+    const facts: DeliveryDrainFacts[] = rows
+      .slice(0, input.maxRows)
+      .map((r) => ({
+        attemptId: String(r.id),
+        releaseId: String(r.release_id),
+        nodeId: String(r.node_id),
+        env: String(r.env),
+        workload: String(r.workload),
+        updatedAt: new Date(r.updated_at as string | Date),
+        retiringAt: date(r.retiring_at),
+        retiredAt: date(r.retired_at),
+        stopped: r.stopped === true,
       }));
     return {
       rows: facts,

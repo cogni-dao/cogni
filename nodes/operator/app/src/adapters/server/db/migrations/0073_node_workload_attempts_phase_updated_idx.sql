@@ -1,0 +1,1 @@
+CREATE INDEX "node_workload_attempts_phase_updated_idx" ON "node_workload_attempts" USING btree ("phase","updated_at");

@@ -201,6 +201,7 @@ export type {
 } from "./database-containment.port";
 export { DATABASE_CELL_METRIC_LABEL_KEYS } from "./database-containment.port";
 export type {
+  DeliveryDrainFacts,
   DeliveryKpiSourcePort,
   DeliveryLaneFacts,
   DeliveryProbeResult,

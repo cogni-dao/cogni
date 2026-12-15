@@ -107,6 +107,11 @@ function source(input: {
     probes,
     laneReads: 0,
     releases: async () => ({ rows: [], truncated: false, asOf: new Date(NOW) }),
+    retiredDrains: async () => ({
+      rows: [],
+      truncated: false,
+      asOf: new Date(NOW),
+    }),
     servingLanes: async ({ maxRows }: { maxRows: number }) => {
       src.laneReads++;
       return {

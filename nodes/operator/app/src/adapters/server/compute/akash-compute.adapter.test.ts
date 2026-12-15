@@ -1378,6 +1378,190 @@ describe("AkashComputeAdapter preferredProviders", () => {
   });
 });
 
+describe("AkashComputeAdapter bidSettleMs", () => {
+  const providers = [
+    providerEntry("akash1preferred"),
+    providerEntry("akash1stranger"),
+    providerEntry("akash1pricier"),
+  ];
+
+  it("settles a non-preferred bid after bidSettleMs instead of burning bidTimeoutMs", async () => {
+    let now = 1_000_000;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const h = harness({
+        providers,
+        bids: (dseq) => [bidEntry(dseq, "akash1stranger", "100")],
+      });
+      await makeAdapter(h.fetchImpl, {
+        bidTimeoutMs: 60_000,
+        bidSettleMs: 15_000,
+        bidPollIntervalMs: 3_000,
+        preferredProviders: ["akash1offline"],
+        sleepImpl: async (ms) => {
+          now += ms;
+        },
+      }).provision({ env: "t", spec: SPEC });
+      expect(h.leased.map((l) => l.provider)).toEqual(["akash1stranger"]);
+      expect(now - 1_000_000).toBe(15_000);
+    } finally {
+      dateSpy.mockRestore();
+    }
+  });
+
+  it("picks a cheaper non-preferred bid that arrives inside the settle window", async () => {
+    let now = 1_000_000;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const h = harness({
+        providers,
+        bids: (dseq, wave) =>
+          wave < 2
+            ? [bidEntry(dseq, "akash1pricier", "500")]
+            : [
+                bidEntry(dseq, "akash1pricier", "500"),
+                bidEntry(dseq, "akash1stranger", "100"),
+              ],
+      });
+      await makeAdapter(h.fetchImpl, {
+        bidTimeoutMs: 60_000,
+        bidSettleMs: 15_000,
+        bidPollIntervalMs: 3_000,
+        preferredProviders: ["akash1offline"],
+        sleepImpl: async (ms) => {
+          now += ms;
+        },
+      }).provision({ env: "t", spec: SPEC });
+      expect(h.leased.map((l) => l.provider)).toEqual(["akash1stranger"]);
+    } finally {
+      dateSpy.mockRestore();
+    }
+  });
+
+  it("still takes a preferred bid immediately before bidSettleMs", async () => {
+    let now = 1_000_000;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const h = harness({
+        providers,
+        bids: (dseq) => [
+          bidEntry(dseq, "akash1stranger", "100"),
+          bidEntry(dseq, "akash1preferred", "900"),
+        ],
+      });
+      await makeAdapter(h.fetchImpl, {
+        bidTimeoutMs: 60_000,
+        bidSettleMs: 15_000,
+        bidPollIntervalMs: 3_000,
+        preferredProviders: ["akash1preferred"],
+        sleepImpl: async (ms) => {
+          now += ms;
+        },
+      }).provision({ env: "t", spec: SPEC });
+      expect(h.leased.map((l) => l.provider)).toEqual(["akash1preferred"]);
+      expect(now).toBe(1_000_000);
+    } finally {
+      dateSpy.mockRestore();
+    }
+  });
+
+  it("resets the settle timer if all eligible bids vanish mid-window", async () => {
+    let now = 1_000_000;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const h = harness({
+        providers,
+        bids: (dseq, wave) => {
+          if (wave === 0) return [bidEntry(dseq, "akash1pricier", "500")];
+          if (wave === 1) return [];
+          if (wave === 2) return [bidEntry(dseq, "akash1pricier", "500")];
+          return [
+            bidEntry(dseq, "akash1pricier", "500"),
+            bidEntry(dseq, "akash1stranger", "100"),
+          ];
+        },
+      });
+      await makeAdapter(h.fetchImpl, {
+        bidTimeoutMs: 60_000,
+        bidSettleMs: 6_000,
+        bidPollIntervalMs: 3_000,
+        preferredProviders: ["akash1offline"],
+        sleepImpl: async (ms) => {
+          now += ms;
+        },
+      }).provision({ env: "t", spec: SPEC });
+      expect(h.leased.map((l) => l.provider)).toEqual(["akash1stranger"]);
+      // Reset at wave 1 (t=3000), re-armed at wave 2 (t=6000), settled at t=12000.
+      expect(now - 1_000_000).toBe(12_000);
+    } finally {
+      dateSpy.mockRestore();
+    }
+  });
+
+  it("returns an eligible bid that arrives right at the bidTimeoutMs deadline", async () => {
+    let now = 1_000_000;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const h = harness({
+        providers,
+        bids: (dseq, wave) =>
+          wave < 2 ? [] : [bidEntry(dseq, "akash1stranger", "100")],
+      });
+      await makeAdapter(h.fetchImpl, {
+        bidTimeoutMs: 6_000,
+        bidSettleMs: 15_000,
+        bidPollIntervalMs: 3_000,
+        preferredProviders: ["akash1offline"],
+        sleepImpl: async (ms) => {
+          now += ms;
+        },
+      }).provision({ env: "t", spec: SPEC });
+      expect(h.leased.map((l) => l.provider)).toEqual(["akash1stranger"]);
+    } finally {
+      dateSpy.mockRestore();
+    }
+  });
+
+  it("clamps bidSettleMs to [0, bidTimeoutMs]", async () => {
+    let now = 1_000_000;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const hNeg = harness({
+        providers,
+        bids: (dseq) => [bidEntry(dseq, "akash1stranger", "100")],
+      });
+      await makeAdapter(hNeg.fetchImpl, {
+        bidTimeoutMs: 60_000,
+        bidSettleMs: -5_000,
+        bidPollIntervalMs: 3_000,
+        preferredProviders: ["akash1offline"],
+        sleepImpl: async (ms) => {
+          now += ms;
+        },
+      }).provision({ env: "t", spec: SPEC });
+      expect(now - 1_000_000).toBe(0);
+
+      now = 2_000_000;
+      const hOver = harness({
+        providers,
+        bids: (dseq) => [bidEntry(dseq, "akash1stranger", "100")],
+      });
+      await makeAdapter(hOver.fetchImpl, {
+        bidTimeoutMs: 9_000,
+        bidSettleMs: 50_000,
+        bidPollIntervalMs: 3_000,
+        preferredProviders: ["akash1offline"],
+        sleepImpl: async (ms) => {
+          now += ms;
+        },
+      }).provision({ env: "t", spec: SPEC });
+      expect(now - 2_000_000).toBe(9_000);
+    } finally {
+      dateSpy.mockRestore();
+    }
+  });
+});
+
 describe("AkashComputeAdapter allowedProviders", () => {
   const allowed = "akash16yr3wxt97ae045a06kr3ycde9srcgpg8syjxxm";
   const stranger = "akash1froggy";
