@@ -21,6 +21,7 @@ import {
   parseSubstrateHosts,
   parseSubstrateTransports,
   resolveEnvLanes,
+  rolloutPolicyForEnv,
   secretsNamespaceFor,
 } from "./env-lanes";
 import {
@@ -76,6 +77,11 @@ describe("resolveEnvLanes", () => {
         operatorDomain: "cognidao.org",
         substrateTransport: "egress",
         meshTailnet: "production",
+        rolloutPolicy: {
+          retainMs: 600_000,
+          selfHoldDrainMs: 300_000,
+          publicStreak: 8,
+        },
       },
     ]);
   });
@@ -110,6 +116,7 @@ describe("resolveEnvLanes", () => {
             : `${env === "candidate-a" ? "test" : "preview"}.cognidao.org`,
         substrateTransport: "egress",
         meshTailnet: env,
+        rolloutPolicy: rolloutPolicyForEnv(env),
       }))
     );
   });
@@ -399,5 +406,35 @@ describe("one process, every env (story.5137)", () => {
     expect(h.payer.createRequests.map((r) => r.environment)).toEqual([
       "preview",
     ]);
+  });
+});
+
+describe("rolloutPolicyForEnv", () => {
+  it("resolves canonical rollout speed and safety bounds per environment", () => {
+    expect(rolloutPolicyForEnv("candidate-a")).toEqual({
+      retainMs: 30_000,
+      selfHoldDrainMs: 15_000,
+      publicStreak: 2,
+    });
+    expect(rolloutPolicyForEnv("preview")).toEqual({
+      retainMs: 180_000,
+      selfHoldDrainMs: 90_000,
+      publicStreak: 4,
+    });
+    expect(rolloutPolicyForEnv("production")).toEqual({
+      retainMs: 600_000,
+      selfHoldDrainMs: 300_000,
+      publicStreak: 8,
+    });
+  });
+
+  it("fails closed with EnvLaneConfigError for an unknown environment", () => {
+    expect(() => rolloutPolicyForEnv("staging")).toThrow(EnvLaneConfigError);
+    try {
+      rolloutPolicyForEnv("staging");
+    } catch (error) {
+      expect(error).toBeInstanceOf(EnvLaneConfigError);
+      expect((error as EnvLaneConfigError).code).toBe("environment_invalid");
+    }
   });
 });

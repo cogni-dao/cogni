@@ -50,6 +50,28 @@ export function secretsNamespaceFor(env: string): string {
   return `${NODE_DEPLOY_SECRETS_NAMESPACE_PREFIX}${env}`;
 }
 
+/** Per-environment rollout speed and soak bounds (task.5518). */
+export interface EnvRolloutPolicy {
+  readonly retainMs: number;
+  readonly selfHoldDrainMs: number;
+  readonly publicStreak: number;
+}
+
+const ENV_ROLLOUT_POLICIES: Readonly<Record<NodeDeployEnv, EnvRolloutPolicy>> =
+  {
+    "candidate-a": {
+      retainMs: 30_000,
+      selfHoldDrainMs: 15_000,
+      publicStreak: 2,
+    },
+    preview: { retainMs: 180_000, selfHoldDrainMs: 90_000, publicStreak: 4 },
+    production: {
+      retainMs: 600_000,
+      selfHoldDrainMs: 300_000,
+      publicStreak: 8,
+    },
+  };
+
 export interface EnvLane {
   readonly environment: string;
   /** `cogni-node-deploy-<env>`: where this env's state passwords and `nd-<slug>-env` ExternalSecrets live. */
@@ -63,6 +85,7 @@ export interface EnvLane {
   readonly meshTailnet: string;
   /** `https://mesh-<tailnet>.<zone>` (`NODE_DEPLOY_WORKLOAD_ZONE`); set only for a `mesh` lane. */
   readonly meshControlUrl?: string | undefined;
+  readonly rolloutPolicy: EnvRolloutPolicy;
 }
 
 export class EnvLaneConfigError extends Error {
@@ -104,6 +127,16 @@ export interface EnvLaneInput {
 
 function isEnv(value: string): value is NodeDeployEnv {
   return (NODE_DEPLOY_ENVS as readonly string[]).includes(value);
+}
+
+/** Resolve the rollout soak and readiness policy for one deploy environment (fail-closed on unknown). */
+export function rolloutPolicyForEnv(env: string): EnvRolloutPolicy {
+  if (!isEnv(env))
+    throw new EnvLaneConfigError(
+      "environment_invalid",
+      `environment "${env}" is not one of ${NODE_DEPLOY_ENVS.join("|")}`
+    );
+  return ENV_ROLLOUT_POLICIES[env];
 }
 
 /** Parse `env=host,env=host` (whitespace-tolerant). */
@@ -243,6 +276,7 @@ export function resolveEnvLanes(input: EnvLaneInput): EnvLane[] {
         substrateHost: hostFor(input.deployEnvironment, true),
         operatorDomain: issuerFor(input.deployEnvironment),
         ...transportFor(input.deployEnvironment),
+        rolloutPolicy: rolloutPolicyForEnv(input.deployEnvironment),
       },
     ];
   }
@@ -277,6 +311,7 @@ export function resolveEnvLanes(input: EnvLaneInput): EnvLane[] {
       substrateHost: hostFor(env, own),
       operatorDomain: issuerFor(env),
       ...transportFor(env),
+      rolloutPolicy: rolloutPolicyForEnv(env),
     });
   }
   return lanes;

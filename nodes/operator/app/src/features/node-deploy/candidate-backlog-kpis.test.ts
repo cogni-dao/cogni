@@ -128,6 +128,9 @@ function fakes(f: Fakes) {
     servingLanes: async () => {
       throw new Error("not used");
     },
+    retiredDrains: async () => {
+      throw new Error("not used");
+    },
     probe: async () => {
       throw new Error("not used");
     },

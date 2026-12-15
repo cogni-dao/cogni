@@ -512,6 +512,13 @@
       "when": 1796068906679,
       "tag": "0072_candidate_reset_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1797370453078,
+      "tag": "0073_node_workload_attempts_phase_updated_idx",
+      "breakpoints": true
     }
   ]
 }

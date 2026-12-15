@@ -220,5 +220,9 @@ export const nodeWorkloadAttempts = pgTable(
       table.attempt
     ),
     index("node_workload_attempts_phase_idx").on(table.phase),
+    index("node_workload_attempts_phase_updated_idx").on(
+      table.phase,
+      table.updatedAt
+    ),
   ]
 );

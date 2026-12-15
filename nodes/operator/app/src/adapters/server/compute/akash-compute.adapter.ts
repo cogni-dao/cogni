@@ -145,6 +145,8 @@ export interface AkashComputeAdapterConfig {
   deployDepositUsd?: number;
   /** How long to wait for provider bids before failing, in ms. */
   bidTimeoutMs?: number;
+  /** Settle delay after the first eligible non-preferred bid before leasing, in ms (default 15_000, clamped to [0, bidTimeoutMs]). */
+  bidSettleMs?: number;
   /** Bid poll interval in ms. */
   bidPollIntervalMs?: number;
   /**
@@ -411,6 +413,7 @@ export class AkashComputeAdapter
   private readonly writeTimeoutMs: number;
   private readonly deployDepositUsd: number;
   private readonly bidTimeoutMs: number;
+  private readonly bidSettleMs: number;
   private readonly bidPollIntervalMs: number;
   private readonly bootSloMs: number;
   private readonly bootPollIntervalMs: number;
@@ -465,6 +468,14 @@ export class AkashComputeAdapter
     // Recovery funding therefore needs a separately qualified policy before use.
     this.deployDepositUsd = config.deployDepositUsd ?? 0.5;
     this.bidTimeoutMs = config.bidTimeoutMs ?? 90_000;
+    const rawSettleMs = config.bidSettleMs ?? 15_000;
+    this.bidSettleMs = Math.max(
+      0,
+      Math.min(
+        this.bidTimeoutMs,
+        Number.isFinite(rawSettleMs) ? rawSettleMs : 15_000
+      )
+    );
     this.bidPollIntervalMs = config.bidPollIntervalMs ?? 3_000;
     this.bootSloMs = config.bootSloMs ?? 300_000;
     this.bootPollIntervalMs = config.bootPollIntervalMs ?? 10_000;
@@ -1343,6 +1354,7 @@ export class AkashComputeAdapter
       throw new AkashComputeError("NO_ELIGIBLE_BIDS", effective.refusal);
     const allowed = effective.pin;
     let sawAnyBid = false;
+    let firstEligibleAt: number | undefined;
     // Carried out of the loop so NO_ELIGIBLE_BIDS can name WHICH filter refused everything.
     // Three independent filters can each empty the set; a static reason list sent operators
     // hunting the wrong one for a full bid window.
@@ -1404,12 +1416,23 @@ export class AkashComputeAdapter
       lastRoster = roster;
       const best = ranked[0];
       // A preferred provider that survived screening wins immediately; anyone else
-      // waits out the window so late (often better) bids can compete.
+      // waits out bidSettleMs so late competitive bids can arrive without burning the
+      // full bidTimeoutMs when preferred providers are offline (task.5518).
       if (best && preferred.includes(best.provider)) {
         const id = byProvider.get(best.provider);
         if (id) return id;
       }
-      if (Date.now() >= deadline) {
+      const now = Date.now();
+      if (best) {
+        firstEligibleAt ??= now;
+        if (now - firstEligibleAt >= this.bidSettleMs) {
+          const id = byProvider.get(best.provider);
+          if (id) return id;
+        }
+      } else {
+        firstEligibleAt = undefined;
+      }
+      if (now >= deadline) {
         if (best) {
           const id = byProvider.get(best.provider);
           if (id) return id;

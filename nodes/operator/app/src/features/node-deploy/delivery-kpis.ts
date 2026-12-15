@@ -49,6 +49,7 @@ import type {
 } from "@cogni-dao/metrics/contracts";
 import { z } from "zod";
 import type {
+  DeliveryDrainFacts,
   DeliveryKpiSourcePort,
   DeliveryLaneFacts,
   DeliveryProbeResult,
@@ -68,6 +69,7 @@ export const SERVING_DRIFT_ID = "deploy.serving-drift@1";
 export const RELEASE_SUCCESS_ID = "deploy.release-success@1";
 export const FIRST_TRY_ID = "deploy.first-try@1";
 export const LEAD_TIME_ID = "deploy.lead-time@1";
+export const DRAIN_TIME_ID = "deploy.drain-time@1";
 
 /** Most releases one window read returns; more is a truncated (unknown) reading. */
 export const MAX_WINDOW_RELEASES = 5000;
@@ -220,6 +222,49 @@ export function summarizeReleases(
     untimedSuccess,
     leadMs,
   };
+}
+
+export interface DrainWindowSummary {
+  readonly drainMs: readonly number[];
+  readonly stoppedExcluded: number;
+  readonly withoutRetiring: number;
+  readonly untimed: number;
+  readonly outside: number;
+}
+
+export function summarizeDrains(
+  rows: readonly DeliveryDrainFacts[],
+  from: Date,
+  to: Date
+): DrainWindowSummary {
+  const drainMs: number[] = [];
+  let stoppedExcluded = 0;
+  let withoutRetiring = 0;
+  let untimed = 0;
+  let outside = 0;
+  for (const r of rows) {
+    if (r.stopped) {
+      stoppedExcluded++;
+      continue;
+    }
+    if (!r.retiringAt) {
+      withoutRetiring++;
+      continue;
+    }
+    if (r.retiredAt) {
+      if (within(r.retiredAt, from, to)) {
+        drainMs.push(
+          Math.max(0, r.retiredAt.getTime() - r.retiringAt.getTime())
+        );
+      } else {
+        outside++;
+      }
+      continue;
+    }
+    if (within(r.updatedAt, from, to)) untimed++;
+    else outside++;
+  }
+  return { drainMs, stoppedExcluded, withoutRetiring, untimed, outside };
 }
 
 /** Nearest-rank percentile (q in 1..100) of a non-empty list. */
@@ -684,5 +729,64 @@ export function createDeliveryCalculators(
     },
   };
 
-  return [servingDrift, releaseSuccess, leadTime, firstTry];
+  // ---- KPI 4: blue/green drain time (task.5518) ---------------------------------------------
+  const drainParams = z.strictObject({
+    ...scopeShape,
+    quantile: z.union([z.literal(50), z.literal(90)]),
+    days: daysSchema,
+  });
+  const drainTime: MetricCalculator = {
+    id: DRAIN_TIME_ID,
+    historicalWindows: true,
+    unit: "min",
+    display: "progress",
+    windowSeconds: (params) => drainParams.parse(params).days * 86_400,
+    paramsSchema: drainParams,
+    budget: windowBudget,
+    async compute(params, ctx) {
+      const p = drainParams.parse(params);
+      const scope = scopeOf(p);
+      const from = new Date(ctx.window.start);
+      const to = new Date(ctx.window.end);
+      const read = await ctx.read((signal, budget) =>
+        source.retiredDrains({
+          from,
+          to,
+          scope,
+          maxRows: budget.maxRows,
+          signal,
+        })
+      );
+      const s = summarizeDrains(read.rows, from, to);
+      const watermarks = [
+        { source: "node_workload_attempts", asOf: read.asOf.toISOString() },
+      ];
+      const evidence = [
+        scopeRef(scope),
+        `deploy:drain_samples=${s.drainMs.length},untimed=${s.untimed},stopped_excluded=${s.stoppedExcluded}`,
+      ];
+      const tooManyUntimedDrains =
+        s.untimed > 0 &&
+        s.untimed / (s.drainMs.length + s.untimed) > MAX_UNTIMED_SUCCESS_SHARE;
+      if (read.truncated || tooManyUntimedDrains)
+        return unknownSample(
+          "min",
+          "incomplete_or_invalid_source",
+          watermarks,
+          evidence
+        );
+      if (s.drainMs.length === 0)
+        return unknownSample("min", "zero_denominator", watermarks, evidence);
+      const minutes = percentile(s.drainMs, p.quantile) / 60_000;
+      return {
+        value: Math.round(minutes * 10) / 10,
+        unit: "min",
+        complete: true,
+        sourceWatermarks: watermarks,
+        evidenceRefs: evidence,
+      };
+    },
+  };
+
+  return [servingDrift, releaseSuccess, leadTime, firstTry, drainTime];
 }

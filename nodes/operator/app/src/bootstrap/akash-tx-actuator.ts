@@ -371,10 +371,23 @@ const allowedProviders = (runtimeEnv.AKASH_ALLOWED_PROVIDERS ?? "")
   .map((value) => value.trim())
   .filter(Boolean);
 
+const DEFAULT_BID_SETTLE_MS = 15_000;
+
+function parseBidSettleMs(raw: string | undefined): number {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return DEFAULT_BID_SETTLE_MS;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_BID_SETTLE_MS;
+  return Math.trunc(parsed);
+}
+
+const bidSettleMs = parseBidSettleMs(runtimeEnv.AKASH_BID_SETTLE_MS);
+
 const consoleClient = new AkashComputeAdapter({
   apiKey: wallet.apiKey,
   expectedCostConsumerAccountId: wallet.expectedAccountId,
   timeoutMs: 15_000,
+  bidSettleMs,
   allowedProviders,
   ...(preferredProviders.length > 0 ? { preferredProviders } : {}),
   // Provider screening keeps its memory: boot outcomes are durable in the SAME operator
@@ -821,6 +834,7 @@ server.listen(LISTEN_PORT, "0.0.0.0", () => {
       walletScope: wallet.walletScope,
       consoleKeyFingerprint,
       port: LISTEN_PORT,
+      bidSettleMs,
       allowedProviders: allowedProviders.length,
       preferredProviders: preferredProviders.length,
     },
