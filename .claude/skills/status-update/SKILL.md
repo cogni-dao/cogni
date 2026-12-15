@@ -21,14 +21,14 @@ Deliver a compact, scannable status card matching the Cogni status-update layout
 Render the card cleanly using this exact structure:
 
 ```markdown
-| 🎯 **Goal** | <approved, ≤12 words, byte for byte; `—` until design review approves it> |
-|---|---|
-| **Done when** | <approved acceptance test, byte for byte; `—` until design review approves it> |
+| 🎯 **Goal**             | <approved, ≤12 words, byte for byte; `—` until design review approves it>                                       |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------- |
+| **Done when**           | <approved acceptance test, byte for byte; `—` until design review approves it>                                  |
 | **Status · Not proven** | <emoji + the item's lifecycle status read this turn> · <the biggest claim you did not verify this turn, or `—`> |
-| **Read** | <the guides you read this session, as links you opened, or `—` if none> |
+| **Read**                | <the guides you read this session, as links you opened, or `—` if none>                                         |
 
-| item | links | status | next |
-|---|---|---|---|
+| item                                                     | links                       | status             | next                                                                          |
+| -------------------------------------------------------- | --------------------------- | ------------------ | ----------------------------------------------------------------------------- |
 | [task.N — ≤4 words](https://<node-host>/work/items/{id}) | [PR #N](url) · [inbox](url) | 🔵 needs_implement | <agent action> · 👀 [gate](url) · 👉 needs you: <intent, permission or money> |
 
 > <emoji> **Bottom line —** <the direct answer in plain words: one sentence, or two of at most 20 words each; a number carries its unit, window and source>
