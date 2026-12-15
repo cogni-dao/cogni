@@ -263,6 +263,7 @@ refresh_auth_root_main
 # already-reviewed hook instead of depending on per-worktree project trust.
 if [[ "${CONDUCTOR_IS_LOCAL:-1}" == "1" ]]; then
   bash scripts/agent/install-codex-cognition-hook.sh
+  bash scripts/agent/install-agy-cognition-hook.sh
 fi
 
 pnpm install --offline --frozen-lockfile || pnpm install --frozen-lockfile

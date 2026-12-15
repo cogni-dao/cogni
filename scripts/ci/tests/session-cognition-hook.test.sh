@@ -17,6 +17,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 LOADER="$REPO_ROOT/scripts/agent/session-cognition.sh"
 INSTALLER="$REPO_ROOT/scripts/agent/install-codex-cognition-hook.sh"
+AGY_INSTALLER="$REPO_ROOT/scripts/agent/install-agy-cognition-hook.sh"
 CONDUCTOR_SETUP="$REPO_ROOT/scripts/conductor-worktree-setup.sh"
 FIXTURE_ROOT="$(mktemp -d)"
 trap 'rm -rf "$FIXTURE_ROOT"' EXIT
@@ -82,6 +83,8 @@ grep -Fq 'model-visible before normal work' "$REPO_ROOT/AGENTS.md" ||
   fail "CLAUDE.md must own its harness-specific imports, not symlink AGENTS.md"
 grep -Fxq '@AGENTS.md' "$REPO_ROOT/CLAUDE.md" ||
   fail "CLAUDE.md omitted the universal root floor import"
+[[ "$(jq -r '."cogni-cognition".SessionStart[0].command' "$REPO_ROOT/.agents/hooks.json")" == *"scripts/agent/session-cognition.sh\" --agy"* ]] ||
+  fail ".agents/hooks.json does not wire Antigravity SessionStart --agy loader"
 # Claude's bundle arrives fresh through its hooks; importing the cache too would
 # duplicate it with an older copy (story.0001).
 ! grep -Fq '.cognition-cache.md' "$REPO_ROOT/CLAUDE.md" ||
@@ -126,9 +129,10 @@ done
 grep -Fq "if [[ \"\${CONDUCTOR_IS_LOCAL:-1}\" == \"1\" ]]; then" "$CONDUCTOR_SETUP" ||
   fail "Conductor setup does not guard user-hook installation to local workspaces"
 installer_line="$(grep -nF 'bash scripts/agent/install-codex-cognition-hook.sh' "$CONDUCTOR_SETUP" | cut -d: -f1)"
+agy_installer_line="$(grep -nF 'bash scripts/agent/install-agy-cognition-hook.sh' "$CONDUCTOR_SETUP" | cut -d: -f1)"
 dependency_line="$(grep -nF 'pnpm install --offline --frozen-lockfile || pnpm install --frozen-lockfile' "$CONDUCTOR_SETUP" | cut -d: -f1)"
-[[ -n "$installer_line" && -n "$dependency_line" && "$installer_line" -lt "$dependency_line" ]] ||
-  fail "Conductor setup does not reconcile the user hook before dependency install"
+[[ -n "$installer_line" && -n "$agy_installer_line" && -n "$dependency_line" && "$installer_line" -lt "$dependency_line" && "$agy_installer_line" -lt "$dependency_line" ]] ||
+  fail "Conductor setup does not reconcile the user hooks before dependency install"
 # Setup warms the cache after linking the key and before anything slow (bug.0018).
 link_line="$(grep -nF 'link_from_auth_root ".env.cogni"' "$CONDUCTOR_SETUP" | tail -1 | cut -d: -f1)"
 warm_line="$(grep -nxF 'warm_cognition_cache' "$CONDUCTOR_SETUP" | cut -d: -f1)"
@@ -356,5 +360,61 @@ for bad in \
   [[ "$installed_fallback" == "$LIVE" ]] ||
     fail "installed Codex hook admitted bad payload instead of cache fallback: $bad"
 done
+
+# ── Loader: Antigravity (--agy) emits valid SessionStart injectSteps JSON ──
+repo="$(new_repo agy-project operator)"
+fake_curl "$(live_json "$LIVE")"
+agy_input='{"hookEventName":"SessionStart","conversationId":"agy-conv-1","cwd":"'"$repo"'"}'
+agy_out="$(printf '%s' "$agy_input" | run_loader "$repo" "" --agy)"
+[[ "$(printf '%s' "$agy_out" | jq -r '.injectSteps[0].systemMessage.systemMessage')" == "$LIVE" ]] ||
+  fail "--agy did not emit valid SessionStart injectSteps JSON for live bundle"
+[[ "$(cat "$repo/$CACHE_PATH")" == "$LIVE" ]] ||
+  fail "--agy did not warm the cache"
+# Concurrent --agy call for the same conversationId honors the lock.
+mkdir "$FIXTURE_ROOT/cogni-cognition-agy-agy-conv-1.lock"
+agy_dup="$(printf '%s' "$agy_input" | run_loader "$repo" "" --agy)"
+[[ "$(printf '%s' "$agy_dup" | jq -c .)" == "{}" ]] ||
+  fail "--agy did not honor per-conversation lock"
+rmdir "$FIXTURE_ROOT/cogni-cognition-agy-agy-conv-1.lock"
+# Hub down -> falls back to complete cache; empty cache -> honest notice.
+fake_curl fail
+agy_cached="$(printf '%s' "$agy_input" | run_loader "$repo" "" --agy)"
+[[ "$(printf '%s' "$agy_cached" | jq -r '.injectSteps[0].systemMessage.systemMessage')" == "$LIVE" ]] ||
+  fail "--agy did not fall back to complete cache"
+rm -f "$repo/$CACHE_PATH"
+agy_notice="$(printf '%s' "$agy_input" | run_loader "$repo" "" --agy)"
+[[ "$(printf '%s' "$agy_notice" | jq -r '.injectSteps[0].systemMessage.systemMessage')" == *"could not load bundle"* ]] ||
+  fail "--agy did not emit recovery notice when cache absent"
+
+# ── Antigravity user hook installer reconciles idempotently & routes safely ─
+GEMINI_TEST_HOME="$FIXTURE_ROOT/gemini-home"
+mkdir -p "$GEMINI_TEST_HOME/config"
+printf '%s\n' '{"other-hook":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"echo ok"}]}]}}' >"$GEMINI_TEST_HOME/config/hooks.json"
+GEMINI_HOME="$GEMINI_TEST_HOME" bash "$AGY_INSTALLER" >/dev/null
+GEMINI_HOME="$GEMINI_TEST_HOME" bash "$AGY_INSTALLER" >/dev/null
+AGY_USER_HOOK="$GEMINI_TEST_HOME/hooks/cogni-session-cognition.sh"
+[[ -x "$AGY_USER_HOOK" ]] || fail "Antigravity user hook was not created"
+bash -n "$AGY_USER_HOOK"
+jq -e '."other-hook".PreToolUse and ."cogni-cognition".SessionStart[0].command' "$GEMINI_TEST_HOME/config/hooks.json" >/dev/null ||
+  fail "Antigravity hooks.json lost existing hook or omitted cogni-cognition"
+# Yields outside a Cogni repo.
+non_cogni="$FIXTURE_ROOT/non-cogni"
+mkdir -p "$non_cogni" && git -C "$non_cogni" init -q
+non_cogni_out="$(printf '{"cwd":"%s","conversationId":"nc1"}' "$non_cogni" | PATH="$FAKE_BIN:$PATH" TMPDIR="$FIXTURE_ROOT" bash "$AGY_USER_HOOK")"
+[[ "$(printf '%s' "$non_cogni_out" | jq -c .)" == "{}" ]] ||
+  fail "Antigravity user hook fired outside a Cogni repo"
+# Yields when the repo already provides .agents/hooks.json with cogni-cognition.
+repo_with_hook="$(new_repo agy-repo-hook operator)"
+mkdir -p "$repo_with_hook/.agents"
+cp "$REPO_ROOT/.agents/hooks.json" "$repo_with_hook/.agents/hooks.json"
+dup_yield="$(printf '{"cwd":"%s","conversationId":"rh1"}' "$repo_with_hook" | PATH="$FAKE_BIN:$PATH" COGNI_NODE_API_KEY="test-key" TMPDIR="$FIXTURE_ROOT" bash "$AGY_USER_HOOK")"
+[[ "$(printf '%s' "$dup_yield" | jq -c .)" == "{}" ]] ||
+  fail "Antigravity user hook did not yield to repo-level .agents/hooks.json"
+# Delivers live cognition for a Cogni repo lacking .agents/hooks.json.
+repo_no_hook="$(new_repo agy-no-hook operator)"
+fake_curl "$(live_json "$LIVE")"
+user_out="$(printf '{"cwd":"%s","conversationId":"nh1"}' "$repo_no_hook" | PATH="$FAKE_BIN:$PATH" COGNI_NODE_API_KEY="test-key" TMPDIR="$FIXTURE_ROOT" bash "$AGY_USER_HOOK")"
+[[ "$(printf '%s' "$user_out" | jq -r '.injectSteps[0].systemMessage.systemMessage')" == "$LIVE" ]] ||
+  fail "Antigravity user hook did not deliver cognition for repo without .agents/hooks.json"
 
 echo "session-cognition-hook.test: PASS"

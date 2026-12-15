@@ -14,9 +14,11 @@ bundle: an unavailable hub or incomplete response presents it instead.
 
 The contract must already be model-visible before normal work: Claude receives it as
 labelled SessionStart parts (`--claude-part`, each under its context-entry limit); Codex
-receives uncapped SessionStart context; supported OpenCode 1.x refreshes the cache in a
-plugin and loads it through `opencode.json.instructions`. Do not manually read the cache
-merely to bootstrap; a missing native delivery is a delivery failure.
+receives uncapped SessionStart context; Antigravity receives it via `.agents/hooks.json`
+(`SessionStart` running `--agy`, injecting `systemMessage`); supported OpenCode 1.x
+refreshes the cache in a plugin and loads it through `opencode.json.instructions`. Do not
+manually read the cache merely to bootstrap; a missing native delivery is a delivery
+failure.
 
 ## Recovery when no complete contract is loaded
 
