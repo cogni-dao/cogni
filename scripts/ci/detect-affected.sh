@@ -361,12 +361,13 @@ PY
         selection_reason="workflow-build-change:${path}"
         break
         ;;
-      infra/k8s/base/akash-tx-actuator/* | infra/k8s/base/database-reliability-actuator/* | infra/k8s/base/node-deploy-sequencer/* | infra/k8s/base/node-deploy-env-namespaces/*)
-        # These run inside the operator image (the Akash transaction actuator, the
-        # database reliability actuator and the node-deploy sequencer with its
-        # env-namespace RBAC). Their manifests are
-        # candidate inputs too, so build that exact source SHA rather than flighting
-        # new manifests against an older operator artifact.
+      infra/database-budget-profiles.yaml | infra/k8s/base/akash-tx-actuator/* | infra/k8s/base/database-reliability-actuator/* | infra/k8s/base/node-deploy-sequencer/* | infra/k8s/base/node-deploy-env-namespaces/*)
+        # These run inside or are copied directly into the operator image
+        # (nodes/operator/app/Dockerfile copies infra/database-budget-profiles.yaml
+        # to /app/database-cell-bootstrap/database-budget-profiles.yaml, CD10; plus
+        # the Akash transaction actuator, database reliability actuator, and the
+        # node-deploy sequencer with its env-namespace RBAC). Build and flight
+        # that exact source SHA rather than serving an older operator artifact.
         add_target operator
         selection_reason="operator-image-input:${path}"
         continue

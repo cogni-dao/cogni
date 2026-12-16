@@ -38,12 +38,12 @@ production_branch: deploy/production-poly
 # That is the property that would cost real money.
 envs: [candidate-a, preview, production]
 database:
-  candidate-a: { tier: dedicated, budget_profile: dedicated-high-throughput-v1 }
-  preview: { tier: dedicated, budget_profile: dedicated-high-throughput-v1 }
+  candidate-a: { tier: dedicated, budget_profile: shared-default-v1 }
+  preview: { tier: dedicated, budget_profile: shared-default-v1 }
   production:
     tier: dedicated
     budget_profile: dedicated-high-throughput-v1
-    # One app replica: service + read + leader = 7/8; app = 3/4. Reserve one each.
+    # One app replica: 2x blue/green overlap fits app 8 (2*3+2=8) and service 16 (2*(4+2+1)+1=15).
     runtimePoolLimits: { replicaCount: 1, app: 3, service: 4, read: 2 }
 reliability_validation:
   candidate-a: { role: dedicated-neighbor }

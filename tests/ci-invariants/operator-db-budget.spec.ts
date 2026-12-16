@@ -136,15 +136,18 @@ describe("operator database connection envelope", () => {
     );
   });
 
-  it("sizes dedicated-high-throughput-v1 for 2x blue/green release overlap (bug.5669, bug.5645)", () => {
+  it("sizes dedicated-high-throughput-v1 as a tier constant for 2x blue/green release overlap (bug.5669, bug.5645)", () => {
     const profiles = parse("infra/database-budget-profiles.yaml");
     const dedicated = profiles["dedicated-high-throughput-v1"];
-    expect(dedicated.copies).toBe(2);
+    const polyCatalog = parse("infra/catalog/poly.yaml");
+    const pools = polyCatalog.database.production.runtimePoolLimits;
+    expect(dedicated.copies).toBeUndefined();
     expect(dedicated.roles.app.connection_limit).toBe(8);
     expect(dedicated.roles.service.connection_limit).toBe(16);
-    // Poly baseline pools (3/4/2 + 1 leader) across 2 overlapping pods + qual/spare fit within caps.
-    expect(2 * 3 + 2).toBeLessThanOrEqual(dedicated.roles.app.connection_limit);
-    expect(2 * (4 + 2 + 1) + 1).toBeLessThanOrEqual(
+    expect(2 * pools.app + 2).toBeLessThanOrEqual(
+      dedicated.roles.app.connection_limit
+    );
+    expect(2 * (pools.service + pools.read + 1) + 1).toBeLessThanOrEqual(
       dedicated.roles.service.connection_limit
     );
   });
