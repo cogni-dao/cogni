@@ -302,4 +302,18 @@ for sequencer_path in \
   grep -q '^Flight targets: operator$' <<< "$sequencer_output"
 done
 
+# CD10 — nodes/operator/app/Dockerfile copies infra/database-budget-profiles.yaml into the
+# operator image (/app/database-cell-bootstrap/database-budget-profiles.yaml), so changes to
+# the profiles file must rebuild (and flight) operator.
+printf '%s\n' 'infra/database-budget-profiles.yaml' > "$tmpdir/budget-profile-paths.txt"
+budget_profile_output=$(
+  TURBO_SCM_BASE=origin/main \
+  TURBO_SCM_HEAD=HEAD \
+  CHANGED_PATHS_FILE="$tmpdir/budget-profile-paths.txt" \
+  bash scripts/ci/detect-affected.sh
+)
+grep -q 'Selection reason: operator-image-input:infra/database-budget-profiles.yaml' <<< "$budget_profile_output"
+grep -q '^Targets: operator$' <<< "$budget_profile_output"
+grep -q '^Flight targets: operator$' <<< "$budget_profile_output"
+
 echo "detect-affected.test.sh OK"

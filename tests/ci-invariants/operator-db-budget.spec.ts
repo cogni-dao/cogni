@@ -136,6 +136,22 @@ describe("operator database connection envelope", () => {
     );
   });
 
+  it("sizes dedicated-high-throughput-v1 as a tier constant for 2x blue/green release overlap (bug.5669, bug.5645)", () => {
+    const profiles = parse("infra/database-budget-profiles.yaml");
+    const dedicated = profiles["dedicated-high-throughput-v1"];
+    const polyCatalog = parse("infra/catalog/poly.yaml");
+    const pools = polyCatalog.database.production.runtimePoolLimits;
+    expect(dedicated.copies).toBeUndefined();
+    expect(dedicated.roles.app.connection_limit).toBe(8);
+    expect(dedicated.roles.service.connection_limit).toBe(16);
+    expect(2 * pools.app + 2).toBeLessThanOrEqual(
+      dedicated.roles.app.connection_limit
+    );
+    expect(2 * (pools.service + pools.read + 1) + 1).toBeLessThanOrEqual(
+      dedicated.roles.service.connection_limit
+    );
+  });
+
   it("budgets the sequencer at exactly one connection and never reserves a second", () => {
     expect(sequencer).toBe(1);
     expect(sequencerReplicas).toBe(1);

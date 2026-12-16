@@ -50,6 +50,8 @@ operator-control-v1:
 
 dedicated-high-throughput-v1:
   design_rate_per_minute: 240
+  # bug.5669 / bug.5645 — tier-constant caps for dedicated cells covering 2x blue/green release overlap:
+  # 2 * app (3) + 2 <= 8; 2 * (service (4) + read (2) + leader (1)) + 1 <= 16.
   cell_capacity:
     vcpus: 4
     memory_gib: 16
@@ -57,10 +59,10 @@ dedicated-high-throughput-v1:
     compute_class: dedicated
   roles:
     app:
-      connection_limit: 2
+      connection_limit: 8
       statement_timeout_ms: 5000
     service:
-      connection_limit: 8
+      connection_limit: 16
       statement_timeout_ms: 2000
   common:
     lock_timeout_ms: 2000

@@ -3,8 +3,8 @@
 
 /**
  * Module: `@tests/ci-invariants/shared-db-budget-sum`
- * Purpose: Keep the sum of every shared-tier node's role caps under each env's Postgres ceiling.
- * Scope: Declarative catalog + budget-profile arithmetic; mirrors reconcile-node-substrate.sh scaling. Does not read live Postgres or prove admission.
+ * Purpose: Keep the sum of every shared-Postgres-resident node's role caps under each env's Postgres ceiling.
+ * Scope: Declarative catalog + budget-profile arithmetic; mirrors reconcile-node-substrate.sh scaling and dedicatedLane() residency. Does not read live Postgres or prove admission.
  * Invariants: Caps scale by catalog `copies` / profile `copies`; per env sum <= env_max_connections[env] - reserve.
  * Side-effects: IO (reads infra/catalog and infra/database-budget-profiles.yaml)
  * Links: bug.5637, story.5159, database-expert axiom 3, noisy-neighbor-database-architecture
@@ -65,12 +65,19 @@ function scaled(
   return Math.ceil((cap * copies) / base);
 }
 
-/** Sum of every shared-tier node's role caps declared for one env. */
+/** Sum of every shared-Postgres-resident node's role caps declared for one env. */
 function roleCapSum(env: (typeof ENVS)[number]) {
   let sum = 0;
   for (const node of catalogs) {
     const placement = node.database?.[env];
-    if (!placement || placement.tier !== "shared") continue;
+    // dedicatedLane() (scripts/lib/run-node-substrate.ts) is production-only;
+    // non-production dedicated rows have no cell and reside on the lane's shared Postgres.
+    if (
+      !placement ||
+      (placement.tier === "dedicated" && env === "production")
+    ) {
+      continue;
+    }
     const profile = profiles[placement.budget_profile];
     expect(profile, `${node.name}: unknown profile`).toBeDefined();
     if (!profile) continue;
@@ -145,5 +152,26 @@ describe("shared database budget sum (bug.5637)", () => {
       const c = catalogs.find((n) => n.name === name);
       expect(c?.database?.["candidate-a"]?.copies, name).toBe(7);
     }
+  });
+
+  it("includes non-production cell-less dedicated rows in shared Postgres sums and excludes production dedicated cells", () => {
+    const poly = catalogs.find((c) => c.name === "poly");
+    expect(poly?.database?.["candidate-a"]?.tier).toBe("dedicated");
+    expect(poly?.database?.["candidate-a"]?.budget_profile).toBe(
+      "shared-default-v1"
+    );
+    expect(poly?.database?.preview?.budget_profile).toBe("shared-default-v1");
+    expect(poly?.database?.production?.budget_profile).toBe(
+      "dedicated-high-throughput-v1"
+    );
+    expect(roleCapSum("candidate-a")).toBe(171);
+    expect(roleCapSum("candidate-a")).toBeLessThanOrEqual(
+      (envMaxConnections["candidate-a"] ?? 0) - RESERVE
+    );
+    expect(roleCapSum("preview")).toBe(41);
+    expect(roleCapSum("preview")).toBeLessThanOrEqual(
+      (envMaxConnections.preview ?? 0) - RESERVE
+    );
+    expect(roleCapSum("production")).toBe(65);
   });
 });
