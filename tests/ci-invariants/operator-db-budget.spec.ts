@@ -136,6 +136,19 @@ describe("operator database connection envelope", () => {
     );
   });
 
+  it("sizes dedicated-high-throughput-v1 for 2x blue/green release overlap (bug.5669, bug.5645)", () => {
+    const profiles = parse("infra/database-budget-profiles.yaml");
+    const dedicated = profiles["dedicated-high-throughput-v1"];
+    expect(dedicated.copies).toBe(2);
+    expect(dedicated.roles.app.connection_limit).toBe(8);
+    expect(dedicated.roles.service.connection_limit).toBe(16);
+    // Poly baseline pools (3/4/2 + 1 leader) across 2 overlapping pods + qual/spare fit within caps.
+    expect(2 * 3 + 2).toBeLessThanOrEqual(dedicated.roles.app.connection_limit);
+    expect(2 * (4 + 2 + 1) + 1).toBeLessThanOrEqual(
+      dedicated.roles.service.connection_limit
+    );
+  });
+
   it("budgets the sequencer at exactly one connection and never reserves a second", () => {
     expect(sequencer).toBe(1);
     expect(sequencerReplicas).toBe(1);
