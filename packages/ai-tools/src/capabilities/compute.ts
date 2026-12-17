@@ -134,6 +134,12 @@ export interface ProvisionSpec {
    * Absent means the release is judged as the cell binder (fail closed).
    */
   readonly databaseBinding?: "none";
+  /**
+   * Actuator-wire policy field (story.5176, bug.5669), not a provider concept. `true`: a pool max in
+   * the env came from the node's own manifest, so the cell guard always runs the two-pod fit check.
+   * Only the node-deploy sequencer may set it. Absent keeps the admitted pool-equality pin.
+   */
+  readonly poolsDeclaredByNode?: true;
 }
 
 /** Lifecycle state of a provisioned workload, uniform across providers. */

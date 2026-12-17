@@ -249,6 +249,27 @@ describe("akash-tx spec.databaseBinding (bug.5670)", () => {
       expect(received).toHaveLength(0);
     }
   });
+
+  it.each([
+    "create",
+    "update",
+  ] as const)("%s: poolsDeclaredByNode survives toSpec when present, and absent stays absent (story.5176)", async (route) => {
+    const declared = await send(route, { poolsDeclaredByNode: true });
+    expect(declared.status).toBe(200);
+    expect(declared.received[0]?.poolsDeclaredByNode).toBe(true);
+    const absent = await send(route, {});
+    expect("poolsDeclaredByNode" in (absent.received[0] ?? {})).toBe(false);
+  });
+
+  it("any poolsDeclaredByNode value but true is a 400 and nothing reaches the actuator", async () => {
+    for (const bad of [false, "true", 1, null]) {
+      const { status, received } = await send("create", {
+        poolsDeclaredByNode: bad,
+      });
+      expect(status).toBe(400);
+      expect(received).toHaveLength(0);
+    }
+  });
 });
 
 describe("akash-tx create allowProviders (task.5405)", () => {
