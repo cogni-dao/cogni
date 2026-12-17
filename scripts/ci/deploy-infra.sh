@@ -864,6 +864,61 @@ log_fatal() {
     exit 1
 }
 
+step25_disk_headroom_gate() {
+  if [[ "${K8S_SECRETS_ONLY:-false}" == "true" ]]; then
+    return 0
+  fi
+
+  local AVAIL_GB USED_PCT
+  AVAIL_GB=$(df -BG / | tail -1 | awk '{print $4}' | tr -d G)
+  USED_PCT=$(df / | tail -1 | awk '{print $5}' | tr -d %)
+
+  log_info "Disk: ${AVAIL_GB}GB free, ${USED_PCT}% used"
+
+  if [ "$AVAIL_GB" -lt 7 ] || [ "$USED_PCT" -gt 70 ]; then
+    log_warn "Low disk space (${AVAIL_GB}GB free, ${USED_PCT}% used). Running cleanup..."
+
+    local meminfo_path="${DEPLOY_MEMINFO_PATH:-/proc/meminfo}"
+    local swap_total_kb=0 swap_free_kb=0 swap_used_kb=0
+    if [[ -r "$meminfo_path" ]]; then
+      swap_total_kb="$(awk '/^SwapTotal:/ {print $2; exit}' "$meminfo_path" 2>/dev/null || true)"
+      swap_free_kb="$(awk '/^SwapFree:/ {print $2; exit}' "$meminfo_path" 2>/dev/null || true)"
+    fi
+    if [[ "${swap_total_kb:-}" =~ ^[0-9]+$ ]] && [[ "${swap_free_kb:-}" =~ ^[0-9]+$ ]] && [ "$swap_total_kb" -gt 0 ]; then
+      if [ "$swap_total_kb" -ge "$swap_free_kb" ]; then
+        swap_used_kb=$((swap_total_kb - swap_free_kb))
+      fi
+    fi
+
+    if [ "$swap_used_kb" -gt 524288 ]; then
+      log_warn "Host swap usage ($((swap_used_kb / 1024)) MiB > 512 MiB); skipping Docker and k3s image pruning"
+      journalctl --vacuum-time=3d || true
+    else
+      local docker_rc=0
+      docker system prune -af || docker_rc=$?
+      if [ "$docker_rc" -ne 0 ]; then
+        log_warn "docker system prune failed (exited ${docker_rc}; ignored)"
+      fi
+      journalctl --vacuum-time=3d || true
+      if command -v k3s >/dev/null 2>&1; then
+        local k3s_rc=0
+        timeout 120 k3s crictl rmi --prune || k3s_rc=$?
+        if [ "$k3s_rc" -ne 0 ]; then
+          log_warn "k3s crictl rmi --prune exited ${k3s_rc} (continuing to headroom check)"
+        fi
+      fi
+    fi
+
+    AVAIL_GB=$(df -BG / | tail -1 | awk '{print $4}' | tr -d G)
+    log_info "Free space after cleanup: ${AVAIL_GB}GB"
+
+    if [ "$AVAIL_GB" -lt 5 ]; then
+      log_error "Insufficient disk after cleanup (${AVAIL_GB}GB free)."
+      exit 1
+    fi
+  fi
+}
+
 # Emit deployment event to Grafana Cloud Loki (remote script)
 emit_deployment_event() {
   local event="$1"
@@ -1478,11 +1533,13 @@ printf '%s=%s\n' COGNI_DEFAULT_NODE_ID "${COGNI_DEFAULT_NODE_ID:?COGNI_DEFAULT_N
 # Multi-node DB provisioning
 append_env_if_set "$RUNTIME_ENV" COGNI_NODE_DBS "${COGNI_NODE_DBS-}"
 append_env_if_set "$RUNTIME_ENV" POSTGRES_MAX_CONNECTIONS "${POSTGRES_MAX_CONNECTIONS-}"
-# Database backup cadence. A systemd timer runs the Compose db-backup profile as
-# a one-shot container; defaults avoid requiring new GitHub Environment secrets.
-printf '%s=%s\n' DB_BACKUP_INTERVAL_SECONDS "${DB_BACKUP_INTERVAL_SECONDS:-86400}" >> "$RUNTIME_ENV"
-printf '%s=%s\n' DB_BACKUP_RETENTION_DAYS "${DB_BACKUP_RETENTION_DAYS:-14}" >> "$RUNTIME_ENV"
-printf '%s=%s\n' DB_BACKUP_OBSERVABILITY_GRACE_SECONDS "${DB_BACKUP_OBSERVABILITY_GRACE_SECONDS:-90}" >> "$RUNTIME_ENV"
+# Database backup settings. Compose and backup.sh own the defaults; forward
+# explicit overrides into runtime .env when provided.
+append_env_if_set "$RUNTIME_ENV" DB_BACKUP_INTERVAL_SECONDS "${DB_BACKUP_INTERVAL_SECONDS:-}"
+append_env_if_set "$RUNTIME_ENV" DB_BACKUP_RETENTION_DAYS "${DB_BACKUP_RETENTION_DAYS:-}"
+append_env_if_set "$RUNTIME_ENV" DB_BACKUP_MIN_FREE_MB "${DB_BACKUP_MIN_FREE_MB:-}"
+append_env_if_set "$RUNTIME_ENV" DB_BACKUP_MIN_KEEP "${DB_BACKUP_MIN_KEEP:-}"
+append_env_if_set "$RUNTIME_ENV" DB_BACKUP_OBSERVABILITY_GRACE_SECONDS "${DB_BACKUP_OBSERVABILITY_GRACE_SECONDS:-}"
 
 # ── Derived database credentials ─────────────────────────────────────────
 # Derived deterministically from POSTGRES_ROOT_PASSWORD + salt so no new GitHub
@@ -1556,23 +1613,8 @@ HASH_DIR="/var/lib/cogni" \
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # Step 2.5: Disk cleanup gate (before any image pulls)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-AVAIL_GB=$(df -BG / | tail -1 | awk '{print $4}' | tr -d G)
-USED_PCT=$(df / | tail -1 | awk '{print $5}' | tr -d %)
-
-log_info "Disk: ${AVAIL_GB}GB free, ${USED_PCT}% used"
-
-if [ "$AVAIL_GB" -lt 7 ] || [ "$USED_PCT" -gt 70 ]; then
-  log_warn "Low disk space (${AVAIL_GB}GB free, ${USED_PCT}% used). Running cleanup..."
-  docker system prune -af || true
-  journalctl --vacuum-time=3d || true
-
-  AVAIL_GB=$(df -BG / | tail -1 | awk '{print $4}' | tr -d G)
-  log_info "Free space after cleanup: ${AVAIL_GB}GB"
-
-  if [ "$AVAIL_GB" -lt 5 ]; then
-    log_error "Insufficient disk after cleanup (${AVAIL_GB}GB free)."
-    exit 1
-  fi
+if [[ "${K8S_SECRETS_ONLY:-false}" != "true" ]]; then
+  step25_disk_headroom_gate
 fi
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -2948,6 +2990,8 @@ REMOTE_ENV_VARS=(
   PRIVY_USER_WALLETS_APP_SECRET PRIVY_USER_WALLETS_SIGNING_KEY
   POLY_WALLET_AEAD_KEY_HEX POLY_WALLET_AEAD_KEY_ID POLY_CLOB_GEO_BLOCK_TOKEN
   CONNECTIONS_ENCRYPTION_KEY COGNI_NODE_DBS NODE_APP_TARGETS NODE_DB_PROVISION_CONFIG POSTGRES_MAX_CONNECTIONS EDGE_ENV_LINES
+  DB_BACKUP_INTERVAL_SECONDS DB_BACKUP_RETENTION_DAYS DB_BACKUP_MIN_FREE_MB
+  DB_BACKUP_MIN_KEEP DB_BACKUP_OBSERVABILITY_GRACE_SECONDS
   LITELLM_NODE_ENDPOINTS COGNI_DEFAULT_NODE_ID ACTIONS_AUTOMATION_BOT_PAT
   LITELLM_IMAGE OPENFGA_IMAGE COMMIT_SHA DEPLOY_ACTOR K8S_SECRETS_ONLY
   OPERATOR_DATABASE_SERVICE_URL REMOTE_HARDEN_SCRIPT REMOTE_COMPUTE_EGRESS_ALLOWLIST
