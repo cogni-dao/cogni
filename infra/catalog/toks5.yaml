@@ -18,7 +18,7 @@ production_branch: deploy/production-toks5
 # environment, including its transient candidate proof slot, uses the production
 # sponsor account through its production custodian. The test account remains
 # reserved for operator-platform self-tests on cogni-test-org throwaway nodes.
-envs: [candidate-a, preview, production]
+envs: [candidate-a, production]
 database:
   candidate-a: { tier: shared, budget_profile: shared-default-v1, copies: 7 }
   preview: { tier: shared, budget_profile: shared-default-v1 }
@@ -27,14 +27,12 @@ database:
 # fallback that exists for rows minted before decentralized compute did.
 deployment_provider:
   candidate-a: akash
-  preview: akash
   production: akash
 # story.5137 / task.5411 (CD4 ONE_WRITER_PER_NODE_LANE) — every environment of this node is
 # deployed ONLY by the node-deploy sequencer (POST /api/v1/deploy/workloads). The legacy
 # and crossplane authorities and their per-node AppSets were deleted (CD9).
 compute_api:
   candidate-a: node-deploy
-  preview: node-deploy
   production: node-deploy
 # story.5025 — birth authority is PRODUCTION, the only environment that receives Git
 # webhooks (ACTIVITY_FOLLOWS_INGEST, bug.5079). Born here it is immutable for life: a
