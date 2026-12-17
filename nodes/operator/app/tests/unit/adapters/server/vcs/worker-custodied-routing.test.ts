@@ -380,14 +380,12 @@ describe("canonical pair validation and promotion selection", () => {
   ])("denies invalid identity/address pair: %s", (csv) =>
     expect(() => candidateAliases(csv)).toThrow());
   it("denies duplicate namespaces, duplicate YAML keys and wrong resource identity", () => {
-    expect(() =>
-      readWorkerPatch(
-        canonical.replace(
-          '"cogni-preview":',
-          '"cogni-candidate-a":"", "cogni-preview":'
-        )
-      )
-    ).toThrow();
+    const duplicateNamespace = canonical.replace(
+      '"cogni-candidate-a":',
+      '"cogni-candidate-a":"", "cogni-candidate-a":'
+    );
+    expect(duplicateNamespace).not.toBe(canonical);
+    expect(() => readWorkerPatch(duplicateNamespace)).toThrow(/duplicate/i);
     expect(() => readWorkerPatch(`${canonical}kind: ConfigMap\n`)).toThrow();
     expect(() =>
       readWorkerPatch(
