@@ -27,7 +27,7 @@ The matrix below separates them because their tradeoffs, speeds, and fix pattern
 | **Docs**        | `pnpm check:docs`        | AGENTS.md headers, metadata, work-item index             | Fix the frontmatter                         |
 | **Root layout** | `pnpm check:root-layout` | Project root structure invariants                        | Move the misplaced file                     |
 
-All of the above run in `ci.yaml`. **`pnpm check` / `check:fast` / `check:fast:fix` are resource-heavy and default to NO — clarify permission first (AGENTS.md, Local execution safety).** Default to the single enforcement command for your touched surface (`pnpm lint` / `biome check <path>`, `pnpm typecheck`) and let CI run the full bundle. Run the aggregate `check:fast:fix` → `check:fast` → `check` sequence only when the human explicitly asks you to verify locally this session — worth asking for when the change is complex and your confidence in clean CI is low (and a heavy run can crash a device that is also running sibling agents).
+All of the above run in `ci.yaml`. **`pnpm check` / `check:fast` / `check:fast:fix` are resource-heavy and default to NO — clarify permission first (AGENTS.md, Local execution safety).** Default to fast touched-path lint/format (`biome check <path>` / touched-path ESLint, `pnpm check:docs` on doc edits) plus TypeScript LSP/code inspection, then push and let CI (or configured `.husky/pre-push`) run workspace `pnpm typecheck` and suites. Run the aggregate `check:fast:fix` → `check:fast` → `check` sequence only when the human explicitly asks you to verify locally this session — worth asking for when the change is complex and your confidence in clean CI is low (and a heavy run can crash a device that is also running sibling agents).
 
 ## Test layer matrix (vitest + Playwright)
 
@@ -70,16 +70,23 @@ The full token-distribution loop has a **proven, product-code e2e** most agents 
 
 For ~90% of agent sessions, infra-gated lanes are out of reach. Use this split:
 
-**Always available, lightweight (no infra — run freely):**
+**Run before every push (fast, ms–sec):**
 
-- `pnpm typecheck`, `pnpm lint` / `biome check <path>`, `pnpm arch:check`, `pnpm check:docs`
-- 1–2 specific test files: `pnpm test:app <path/to/file.test.ts>` (operator) or `pnpm test <path>` (root `tests/`, `packages/`, `services/`), `test:meta`, `test:contract`, `test:arch`
+- Touched-path lint/format (`biome check <path>` / ESLint on touched paths, `pnpm check:docs` on doc edits) + TypeScript LSP / import check (`grep-vs-lsp-navigation`) so syntax or formatting errors never waste CI cycles.
+
+**Offload to CI on push by default (do NOT run locally per change):**
+
+- Workspace `pnpm typecheck` (~2+ GB RAM per parallel agent) and `vitest` runs (`pnpm test`, `pnpm test:app`). CI runs static + affected unit/component checks remotely while implementation review runs in parallel. Configured `.husky/pre-push` runs automatically on push—never duplicate it manually.
+
+**Diagnostic exception only (at most 1 targeted file):**
+
+- Run a single named test file (`pnpm test:app <path/to/file.test.ts>` or `pnpm test <path>`) or single-package `tsc` **only** when diagnosing an opaque red CI gate or subtle pure-math/type seam that LSP/inspection cannot resolve—never as a default per-checkpoint loop.
 
 **Available but resource-heavy — default to NO, clarify permission first (AGENTS.md, Local execution safety):**
 
 - `pnpm check:fast`, `pnpm check` (full enforcement bundle), the unfiltered `pnpm test` / `test:ci` suite, `pnpm dev` — default to CI for the full sweep; ask for a local run only when the change is complex and CI confidence is low. A heavy run can crash a device that is also running sibling agents.
 
-**Needs Docker running:**
+**Needs Docker running (defer to CI unless Docker is explicitly permitted):**
 
 - `pnpm test:component` (spins up testcontainers-postgres per run)
 - `pnpm test:external` (testcontainers + external APIs)
@@ -90,13 +97,17 @@ For ~90% of agent sessions, infra-gated lanes are out of reach. Use this split:
 - `pnpm test:external:money` (funded wallet, real $)
 - `pnpm e2e` (full docker stack, browser)
 
-**Default agent pattern:** run what you can locally, then push the branch. CI runs the unit, contract and component lanes (plus `test:doltgres-migrate`). CI does not run stack tests on a PR. Stack tests run only by hand. Either ask the human to run `pnpm dev:stack:test` and then run the stack test against it, or dispatch `stack-test.yml`.
+**Default agent pattern:** format touched files, inspect types via LSP, push the branch and **defer typecheck/unit/component suites to CI**—then focus compute on live candidate validation (`validate-candidate`). CI does not run stack tests on a PR; dispatch `stack-test.yml` or ask the human to start `pnpm dev:stack:test` only when a stack change requires it.
 
 ## Coverage — the ignored dial
 
 CI collects no coverage. `pnpm test:ci:coverage` writes lcov and a JSON summary to `coverage/`, but no workflow runs it. The Sonar coverage upload was removed from `ci.yaml`. A PR that adds a coverage comment or a coverage-diff gate is a small change, not a new project.
 
 If the user asks "is this covered?" or "what's our coverage look like?", note that `test:ci:coverage` runs the full suite. That is heavy, so get the human's consent first (AGENTS.md, Local execution safety). Then run `pnpm test:ci:coverage` and read the text report or `coverage/lcov.info`.
+
+## Decide whether a test should exist
+
+**E2E validation beats unit tests; write fewer, stronger Pareto tests only.** Live candidate validation (`validate-candidate`) is 100x more valuable than unit suites. A test earns CI time only when it guards a **Pareto critical invariant**—money, custody, auth, safety, data-loss boundary, pure core math E2E cannot isolate, or a real regression—and fails only when that behavior breaks. Do not chase coverage, do not run TDD rituals on ordinary changes, and never spend cycles polishing or rewriting legacy test suites (delete brittle broken tests instead of rewriting fixture walls).
 
 ## Picking the right layer
 
@@ -193,7 +204,7 @@ The parity table above says _what_ must match; this says _how the code gets ther
 
 6. **Sequence non-parallelism for stateful lanes.** Component + external configs use `sequence: { concurrent: false }` + `pool: forks`, `singleFork: true`. Stateful tests (shared GitHub test repo, single testcontainer DB epoch) race catastrophically in parallel. Don't remove this in a new config.
 
-7. **Check discipline (heavy = default NO — AGENTS.md, Local execution safety).** Default: run `pnpm lint` / `biome check <path>` + `pnpm typecheck` on your touched surface and push; CI runs the full bundle. The aggregate commands are resource-heavy, so run them **only when the human explicitly asks to verify locally this session** — worth asking for when the change is complex and CI confidence is low: `pnpm check:fast:fix` during iteration (auto-fixes format/lint, runs unit tests), `pnpm check:fast` (strict, verify-only — what `.husky/pre-push` runs), and `pnpm check` at most once as the pre-commit gate. `.husky` hooks still fire on the human's own `git push`/`commit`; that is their consent.
+7. **Check discipline (heavy = default NO — AGENTS.md, Local execution safety).** Default: run touched-path lint/Biome/ESLint (plus `check:docs` on docs), verify types/imports via LSP or inspection, and push so CI runs workspace `pnpm typecheck` and suites (do NOT run `pnpm typecheck` or `vitest` locally by default). The aggregate commands are resource-heavy, so run them **only when the human explicitly asks to verify locally this session** — worth asking for when the change is complex and CI confidence is low: `pnpm check:fast:fix` during iteration (auto-fixes format/lint, runs unit tests), `pnpm check:fast` (strict, verify-only — what `.husky/pre-push` runs), and `pnpm check` at most once as the pre-commit gate. `.husky` hooks still fire on the human's own `git push`/`commit`; that is their consent.
 
 8. **Time budgets.** Unit test files <1s. Component 5–30s. Stack 30–90s. External up to 3min (`testTimeout: 30_000` per-test; totals add up). If a test is exceeding these, first suspect missing env (see #2), not genuine slowness.
 
@@ -227,7 +238,7 @@ Triage in this order:
 3. Run the layer's specific command first (`pnpm test:component`, `pnpm test:contract`, etc.), not `pnpm check`. Fastest feedback.
 4. If the test needs env or infra, read the relevant config's header TSDoc — every config documents its invariants at the top.
 5. If the layer is stack/e2e/money and you're an agent without infra access, do not burn a session on local setup. CI does not run these lanes on a PR. Open the PR, then run the lane by hand (for stack, dispatch `stack-test.yml`) or ask the human to run it.
-6. Once the new test passes in isolation (`pnpm test:app <that-file>` for an operator test), lint/typecheck the touched surface and push — CI runs the full bundle. The aggregate `check:fast:fix` → `check:fast` → `check` sequence is resource-heavy and defaults to NO (AGENTS.md, Local execution safety): run it only when the human asks you to verify locally this session — worth asking for when the change is complex and CI confidence is low.
+6. Keep Pareto tests minimal, run touched-path lint/format, verify imports via LSP, and push — CI runs workspace `typecheck` and suites (run a single file locally only if diagnosing a red CI check or subtle math seam). The aggregate `check:fast:fix` → `check:fast` → `check` sequence is resource-heavy and defaults to NO (AGENTS.md, Local execution safety): run it only when the human asks you to verify locally this session — worth asking for when the change is complex and CI confidence is low.
 
 ## Driving the TEST operator as an agent (RBAC + credentials)
 
