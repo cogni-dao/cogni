@@ -19,19 +19,25 @@ export type {
   HealthEvent,
   NodeEvent,
   NodeEventBase,
+  NodeEventTruncatedEvent,
   ProcessHealthEvent,
 } from "./node-event.js";
 
 // Port interface + constants
 export {
   NODE_STREAM_BLOCK_MS,
+  NODE_STREAM_MAX_EVENT_BYTES,
   NODE_STREAM_MAXLEN,
   type NodeStreamEntry,
   type NodeStreamPort,
 } from "./node-stream.port.js";
 
 // Redis adapter
-export { RedisNodeStreamAdapter } from "./redis-node-stream.adapter.js";
+export {
+  boundNodeEventForStream,
+  RedisNodeStreamAdapter,
+  sanitizeRedisError,
+} from "./redis-node-stream.adapter.js";
 
 // SSE encoder
 export { encodeSSE } from "./sse-encoder.js";

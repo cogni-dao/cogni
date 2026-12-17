@@ -67,9 +67,18 @@ export interface ProcessHealthEvent extends NodeEventBase {
   environment: string;
 }
 
+/** Fallback event emitted when an oversized NodeEvent cannot be bounded within stream limits. */
+export interface NodeEventTruncatedEvent extends NodeEventBase {
+  type: "node_event_truncated";
+  originalType: string;
+  truncated: true;
+  originalBytes: number;
+}
+
 /** Convenience union of common node event types. Nodes define their own unions for domain events. */
 export type NodeEvent =
   | HealthEvent
   | CiStatusEvent
   | DeployEvent
-  | ProcessHealthEvent;
+  | ProcessHealthEvent
+  | NodeEventTruncatedEvent;

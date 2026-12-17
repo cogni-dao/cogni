@@ -75,6 +75,8 @@ export interface ScheduleDescription {
   readonly lastRunAtIso: string | null;
   /** Whether schedule is paused */
   readonly isPaused: boolean;
+  /** Temporal pause/unpause note (`state.note`), null if absent/empty */
+  readonly pauseNote?: string | null;
   /** Current cron expression, null if unavailable */
   readonly cron: string | null;
   /** Current IANA timezone, null if unavailable */
@@ -201,10 +203,11 @@ export interface ScheduleControlPort {
    * Idempotent: no-op if already paused.
    *
    * @param scheduleId - Schedule to pause
+   * @param note - Optional Temporal pause note (used to distinguish auto-prune from explicit pause)
    * @throws ScheduleControlNotFoundError if schedule doesn't exist
    * @throws ScheduleControlUnavailableError if backend unavailable
    */
-  pauseSchedule(scheduleId: string): Promise<void>;
+  pauseSchedule(scheduleId: string, note?: string): Promise<void>;
 
   /**
    * Resumes a paused schedule.

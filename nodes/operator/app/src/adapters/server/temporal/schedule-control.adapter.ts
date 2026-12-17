@@ -214,12 +214,12 @@ export class TemporalScheduleControlAdapter implements ScheduleControlPort {
     }
   }
 
-  async pauseSchedule(scheduleId: string): Promise<void> {
+  async pauseSchedule(scheduleId: string, note?: string): Promise<void> {
     const client = await this.getClient();
 
     try {
       const handle = client.schedule.getHandle(scheduleId);
-      await handle.pause();
+      await handle.pause(note);
     } catch (error) {
       if (error instanceof TemporalScheduleNotFoundError) {
         throw new ScheduleControlNotFoundError(scheduleId);
@@ -236,7 +236,7 @@ export class TemporalScheduleControlAdapter implements ScheduleControlPort {
 
     try {
       const handle = client.schedule.getHandle(scheduleId);
-      await handle.unpause();
+      await handle.unpause("resumed");
     } catch (error) {
       if (error instanceof TemporalScheduleNotFoundError) {
         throw new ScheduleControlNotFoundError(scheduleId);
@@ -352,6 +352,7 @@ export class TemporalScheduleControlAdapter implements ScheduleControlPort {
         nextRunAtIso: nextTime ? nextTime.toISOString() : null,
         lastRunAtIso: lastAction ? lastAction.scheduledAt.toISOString() : null,
         isPaused: description.state.paused,
+        pauseNote: description.state?.note ? description.state.note : null,
         cron: null, // Temporal compiles crons to calendars; can't read back
         timezone: tz,
         input: actionInput,
