@@ -12,23 +12,66 @@
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-
 import {
   composeDatabaseCellDsn,
   DatabaseCellAppliedCustodySchema,
   DatabaseCellBootstrapKitSchema,
   DatabaseCellLogicalProbeFunctionSchema,
+  DatabaseCellRoleBoundsSchema,
   DatabaseRecoveryCellAdminBindingSchema,
   DatabaseRecoveryCellProbeBindingSchema,
   DatabaseRecoveryCellReadmitBindingSchema,
+  parseDatabaseBudgetProfiles,
 } from "../../nodes/operator/app/src/shared/secrets/database-cell-binding.data";
-
 import {
   AppliedDatabaseCellReceiptSchema,
   DatabaseCellAppliedEvidenceBundleSchema,
   DatabaseCellNativeControlObservationSchema,
+  qualifyAppliedRoleBudgetAmendment,
+  roleBoundsEqual,
 } from "../../nodes/operator/app/src/shared/secrets/database-cell-placement.data";
+import type { DatabaseCellRoleBounds } from "../../nodes/operator/app/src/types/database-cell";
+
+function loadBudgetProfiles(override?: unknown) {
+  if (override !== undefined) return parseDatabaseBudgetProfiles(override);
+  const file = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../../infra/database-budget-profiles.yaml"
+  );
+  return parseDatabaseBudgetProfiles(parseYaml(readFileSync(file, "utf8")));
+}
+
+function qualifyBundleRoleBudgetAmendment(
+  bundle: z.infer<typeof DatabaseCellAppliedEvidenceBundleSchema>,
+  budgetProfiles?: unknown
+) {
+  const amendmentArtifacts = bundle.artifacts.filter(
+    (artifact) => artifact.kind === "role-budget-amendment"
+  );
+  if (amendmentArtifacts.length === 0) return null;
+  const artifact = amendmentArtifacts[0];
+  if (amendmentArtifacts.length !== 1 || !artifact) {
+    throw new Error("ambiguous role budget amendment artifact");
+  }
+  const parsedJson: unknown = JSON.parse(
+    Buffer.from(artifact.bytesBase64, "base64").toString("utf8")
+  );
+  const qualified = qualifyAppliedRoleBudgetAmendment(
+    parsedJson,
+    loadBudgetProfiles(budgetProfiles)
+  );
+  if (
+    qualified.nodeId !== bundle.nodeId ||
+    qualified.environment !== "production"
+  ) {
+    throw new Error("role budget amendment leaves owned bundle identity");
+  }
+  return { artifact, qualified };
+}
 
 const InputSchema = z
   .object({
@@ -87,11 +130,29 @@ export function projectDatabaseCellPlacement(input: unknown) {
       receipt.registration.migrationConsumer !== custody.migration.kind ||
       receipt.registration.tlsTrustKind !== custody.tls.kind ||
       JSON.stringify(receipt.registration.runtimePoolLimits) !==
-        JSON.stringify(custody.runtimePoolLimits)
+        JSON.stringify(custody.runtimePoolLimits) ||
+      receipt.registration.roleBudgetAmendmentReceiptSha256 !==
+        custody.budgetAmendment?.receiptSha256 ||
+      receipt.registration.roleBudgetAmendmentSequence !==
+        custody.budgetAmendment?.sequence
     )
       throw new Error(
         "applied consumer custody differs from audited current binding"
       );
+    if (evidenceBundle) {
+      const amendmentArtifact = evidenceBundle.artifacts.find(
+        (entry) => entry.kind === "role-budget-amendment"
+      );
+      if (
+        Boolean(amendmentArtifact) !== Boolean(custody.budgetAmendment) ||
+        (amendmentArtifact &&
+          amendmentArtifact.sha256 !== custody.budgetAmendment?.receiptSha256)
+      ) {
+        throw new Error(
+          "applied role-budget amendment bundle differs from current custody"
+        );
+      }
+    }
     const migrationDsn =
       custody.migration.kind === "app-database-url"
         ? custody.app.dsn
@@ -490,7 +551,10 @@ const ProbeQualificationSchema = z
   .strict();
 
 /** Authenticate the readonly actor result against the same immutable owned packet bytes. */
-export function validateAppliedDatabaseCellProbeQualification(input: unknown) {
+export function validateAppliedDatabaseCellProbeQualification(
+  input: unknown,
+  options?: { readonly budgetProfiles?: unknown }
+) {
   const value = z
     .object({
       custody: DatabaseCellAppliedCustodySchema,
@@ -533,10 +597,60 @@ export function validateAppliedDatabaseCellProbeQualification(input: unknown) {
         systemIdentifier: z.string(),
       }),
       sourceFence: z.object({ systemIdentifier: z.string() }),
+      preservedRoleBounds: z
+        .object({
+          roles: z
+            .array(z.unknown())
+            .length(2)
+            .transform((roles): DatabaseCellRoleBounds[] =>
+              roles.map((role) => DatabaseCellRoleBoundsSchema.parse(role))
+            ),
+        })
+        .optional(),
     })
     .parse(
       JSON.parse(Buffer.from(packets[0].bytesBase64, "base64").toString("utf8"))
     );
+  const amendment = qualifyBundleRoleBudgetAmendment(
+    value.bundle,
+    options?.budgetProfiles
+  );
+  if (Boolean(amendment) !== Boolean(value.custody.budgetAmendment)) {
+    throw new Error(
+      "role-budget amendment custody differs from immutable evidence bundle"
+    );
+  }
+  if (amendment && value.custody.budgetAmendment) {
+    const latest = amendment.qualified.latestStep;
+    if (
+      amendment.qualified.nodeId !== value.custody.nodeId ||
+      amendment.qualified.nodeSlug !== value.custody.nodeSlug ||
+      amendment.qualified.databaseName !== value.custody.databaseName ||
+      amendment.qualified.appRole !== value.custody.appRole ||
+      amendment.qualified.serviceRole !== value.custody.serviceRole ||
+      amendment.qualified.systemIdentifier !==
+        packet.primary.systemIdentifier ||
+      (packet.preservedRoleBounds &&
+        !roleBoundsEqual(
+          amendment.qualified.initialStep.priorRoleBounds,
+          packet.preservedRoleBounds.roles
+        )) ||
+      value.custody.budgetAmendment.receiptSha256 !==
+        amendment.artifact.sha256 ||
+      value.custody.budgetAmendment.sequence !== latest.sequence ||
+      value.custody.budgetAmendment.amendedAt !== latest.amendedAt ||
+      value.custody.budgetAmendment.priorBudgetProfile !==
+        latest.priorBudgetProfile ||
+      value.custody.budgetProfile !== latest.amendedBudgetProfile ||
+      !roleBoundsEqual(value.custody.budget.roles, latest.amendedRoleBounds) ||
+      JSON.stringify(value.custody.runtimePoolLimits ?? null) !==
+        JSON.stringify(latest.amendedRuntimePoolLimits ?? null)
+    ) {
+      throw new Error(
+        "role-budget amendment evidence differs from current custody"
+      );
+    }
+  }
   const age = Date.now() - Date.parse(core.observedAt);
   if (
     !value.custody.readOnlyProbe ||
@@ -565,12 +679,23 @@ export function validateAppliedDatabaseCellProbeQualification(input: unknown) {
   return value.qualification;
 }
 
+/** Validate owned evidence bundle envelope plus any appended role-budget amendment. */
+export function validateAppliedDatabaseCellEvidenceBundle(
+  input: unknown,
+  options?: { readonly budgetProfiles?: unknown }
+) {
+  const bundle = DatabaseCellAppliedEvidenceBundleSchema.parse(input);
+  qualifyBundleRoleBudgetAmendment(bundle, options?.budgetProfiles);
+  return bundle;
+}
+
 /** Initial private inputs are typed owned custody/artifact bytes, never APPLIED history. */
 export function validateAppliedDatabaseCellInput(
   input: unknown,
   nodeSlug: string,
   nodeId: string,
-  key: string
+  key: string,
+  options?: { readonly budgetProfiles?: unknown }
 ) {
   z.string().uuid().parse(nodeId);
   if (key === "DATABASE_CELL_APPLIED_CUSTODY_JSON") {
@@ -596,6 +721,21 @@ export function validateAppliedDatabaseCellInput(
       nodeId: z.string().uuid(),
       nodeSlug: z.string(),
       environment: z.literal("production"),
+      primary: z
+        .object({
+          systemIdentifier: z.string(),
+        })
+        .optional(),
+      preservedRoleBounds: z
+        .object({
+          roles: z
+            .array(z.unknown())
+            .length(2)
+            .transform((roles): DatabaseCellRoleBounds[] =>
+              roles.map((role) => DatabaseCellRoleBoundsSchema.parse(role))
+            ),
+        })
+        .optional(),
     })
     .parse(
       JSON.parse(
@@ -604,6 +744,25 @@ export function validateAppliedDatabaseCellInput(
     );
   if (packet.nodeId !== nodeId || packet.nodeSlug !== nodeSlug)
     throw new Error("applied evidence owner mismatch");
+  const amendment = qualifyBundleRoleBudgetAmendment(
+    bundle,
+    options?.budgetProfiles
+  );
+  if (
+    amendment &&
+    (amendment.qualified.nodeId !== nodeId ||
+      amendment.qualified.nodeSlug !== nodeSlug ||
+      (packet.primary?.systemIdentifier &&
+        amendment.qualified.systemIdentifier !==
+          packet.primary.systemIdentifier) ||
+      (packet.preservedRoleBounds &&
+        !roleBoundsEqual(
+          amendment.qualified.initialStep.priorRoleBounds,
+          packet.preservedRoleBounds.roles
+        )))
+  ) {
+    throw new Error("applied role-budget amendment owner mismatch");
+  }
   return bundle;
 }
 
@@ -631,7 +790,7 @@ if (process.argv[1]?.endsWith("materialize-database-cell-placement.ts")) {
                     JSON.parse(readFileSync(0, "utf8"))
                   )
                 : process.argv[2] === "--validate-evidence"
-                  ? DatabaseCellAppliedEvidenceBundleSchema.parse(
+                  ? validateAppliedDatabaseCellEvidenceBundle(
                       JSON.parse(readFileSync(0, "utf8"))
                     )
                   : process.argv[2] === "--validate-applied-custody"

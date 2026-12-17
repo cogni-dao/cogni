@@ -16,7 +16,9 @@ import {
   DatabaseCellAppliedRegistrationFactsSchema,
   DatabaseCellBackupRuntimeObservationSchema,
   DatabaseCellNativeControlObservationSchema,
+  qualifyAppliedRoleBudgetAmendment,
   qualifyAppliedSchemaEvolution,
+  roleBoundsEqual,
 } from "@/shared/secrets/database-cell-placement.data";
 import type { DatabaseCellAppliedRegistrationFacts } from "@/types/database-cell";
 import {
@@ -219,10 +221,14 @@ export class ReadOnlyAppliedDatabaseCellObserver
   constructor(
     private readonly deps: {
       readOwnedBundle: (reference: Input["reference"]) => Promise<unknown>;
+      budgetProfiles?: (() => Promise<unknown> | unknown) | unknown;
       observeManaged: (input: {
         reference: Input["reference"];
         custody: Input["custody"];
         packet: Facts["manualCutover"];
+        expectedRuntimePoolLimits?:
+          | Facts["effectiveApp"]["runtimePoolLimits"]
+          | undefined;
       }) => Promise<AppliedDatabaseCellManagedObservation>;
       observeNativeControl?:
         | ((input: {
@@ -233,6 +239,7 @@ export class ReadOnlyAppliedDatabaseCellObserver
             packet: Facts["manualCutover"];
           }) => Promise<NonNullable<Facts["nativeControl"]>>)
         | undefined;
+      observeNative?: typeof observeAppliedDatabaseCellNative | undefined;
     }
   ) {}
   async observe(input: Input): Promise<Facts> {
@@ -441,10 +448,74 @@ export class ReadOnlyAppliedDatabaseCellObserver
       )
     )
       throw new Error("applied_current_deep_region_not_ready");
+    const amendmentArtifact = bundle.optional("role-budget-amendment");
+    if (Boolean(amendmentArtifact) !== Boolean(input.custody.budgetAmendment))
+      throw new Error("applied_role_budget_amendment_custody_mismatch");
+    let roleBudgetAmendment: Facts["roleBudgetAmendment"];
+    if (amendmentArtifact && input.custody.budgetAmendment) {
+      if (this.deps.budgetProfiles === undefined)
+        throw new Error("applied_role_budget_profiles_unavailable");
+      const rawProfiles =
+        typeof this.deps.budgetProfiles === "function"
+          ? await (
+              this.deps.budgetProfiles as () => Promise<unknown> | unknown
+            )()
+          : this.deps.budgetProfiles;
+      const qualifiedAmendment = qualifyAppliedRoleBudgetAmendment(
+        amendmentArtifact.json,
+        rawProfiles
+      );
+      const latest = qualifiedAmendment.latestStep;
+      const initial = qualifiedAmendment.initialStep;
+      const custodyAmendment = input.custody.budgetAmendment;
+      if (
+        qualifiedAmendment.nodeId !== input.custody.nodeId ||
+        qualifiedAmendment.nodeSlug !== input.custody.nodeSlug ||
+        qualifiedAmendment.environment !== input.custody.environment ||
+        qualifiedAmendment.databaseName !== input.custody.databaseName ||
+        qualifiedAmendment.appRole !== input.custody.appRole ||
+        qualifiedAmendment.serviceRole !== input.custody.serviceRole ||
+        qualifiedAmendment.systemIdentifier !== packet.systemIdentifier ||
+        Date.parse(initial.amendedAt) < Date.parse(readmission.admittedAt) ||
+        !roleBoundsEqual(initial.priorRoleBounds, packet.preservedRoleBounds) ||
+        JSON.stringify(initial.priorRuntimePoolLimits ?? null) !==
+          JSON.stringify(packet.runtimePoolLimits ?? null) ||
+        custodyAmendment.receiptSha256 !== amendmentArtifact.sha256 ||
+        custodyAmendment.sequence !== latest.sequence ||
+        custodyAmendment.amendedAt !== latest.amendedAt ||
+        custodyAmendment.priorBudgetProfile !== latest.priorBudgetProfile ||
+        input.custody.budgetProfile !== latest.amendedBudgetProfile ||
+        !roleBoundsEqual(
+          input.custody.budget.roles,
+          latest.amendedRoleBounds
+        ) ||
+        JSON.stringify(input.custody.runtimePoolLimits ?? null) !==
+          JSON.stringify(latest.amendedRuntimePoolLimits ?? null)
+      )
+        throw new Error("applied_role_budget_amendment_custody_mismatch");
+      roleBudgetAmendment = {
+        receiptSha256: amendmentArtifact.sha256,
+        sequence: latest.sequence,
+        amendedAt: latest.amendedAt,
+        initialPriorBudgetProfile: initial.priorBudgetProfile,
+        priorBudgetProfile: latest.priorBudgetProfile,
+        amendedBudgetProfile: latest.amendedBudgetProfile,
+        priorRoleBounds: latest.priorRoleBounds,
+        amendedRoleBounds: latest.amendedRoleBounds,
+        ...(latest.amendedRuntimePoolLimits
+          ? { amendedRuntimePoolLimits: latest.amendedRuntimePoolLimits }
+          : {}),
+        observedAfterApply: latest.observedAfterApply,
+      };
+    }
+    const expectedRuntimePoolLimits = roleBudgetAmendment
+      ? roleBudgetAmendment.amendedRuntimePoolLimits
+      : packet.runtimePoolLimits;
     const managed = await this.deps.observeManaged({
       reference: input.reference,
       custody: input.custody,
       packet,
+      expectedRuntimePoolLimits,
     });
     const configuredDatabase = new URL(input.custody.app.dsn);
     if (
@@ -454,13 +525,46 @@ export class ReadOnlyAppliedDatabaseCellObserver
         `${configuredDatabase.hostname}:${configuredDatabase.port}/${input.custody.databaseName}`
     )
       throw new Error("applied_backup_managed_primary_endpoint_mismatch");
-    const native = await observeAppliedDatabaseCellNative({
+    const native = await (
+      this.deps.observeNative ?? observeAppliedDatabaseCellNative
+    )({
       custody: input.custody,
       observeMigrationJournal: Boolean(packet.schemaEvolution),
       providerEndpoint: managed.providerEndpoint,
       appEgressIp: packet.appEgressIp,
       expectedRuntimeApplications: packet.expectedRuntimeApplications,
     });
+    if (roleBudgetAmendment) {
+      const runtimeByName = new Map(
+        native.native.runtimeRoles.map((role) => [role.name, role])
+      );
+      if (
+        !roleBoundsEqual(
+          native.native.runtimeRoles.filter((role) =>
+            [input.custody.appRole, input.custody.serviceRole].includes(
+              role.name
+            )
+          ),
+          roleBudgetAmendment.amendedRoleBounds
+        ) ||
+        roleBudgetAmendment.observedAfterApply.some((expected) => {
+          const observed = runtimeByName.get(expected.name);
+          return (
+            !observed ||
+            !observed.canLogin ||
+            observed.roleReadOnly ||
+            observed.connectionLimit !== expected.connectionLimit ||
+            observed.statementTimeoutMs !== expected.statementTimeoutMs ||
+            observed.lockTimeoutMs !== expected.lockTimeoutMs ||
+            observed.idleInTransactionTimeoutMs !==
+              expected.idleInTransactionTimeoutMs ||
+            observed.tempFileLimitMiB !== expected.tempFileLimitMiB ||
+            observed.workMemMiB !== expected.workMemMiB
+          );
+        })
+      )
+        throw new Error("applied_role_budget_amendment_native_mismatch");
+    }
     let schemaEvolution: Facts["schemaEvolution"];
     if (packet.schemaEvolution) {
       const artifact = bundle.require("schema-evolution");
@@ -548,6 +652,7 @@ export class ReadOnlyAppliedDatabaseCellObserver
       native: native.native,
       ...(nativeControl ? { nativeControl } : {}),
       ...(schemaEvolution ? { schemaEvolution } : {}),
+      ...(roleBudgetAmendment ? { roleBudgetAmendment } : {}),
       effectiveApp: {
         ...managed.effectiveApp,
         runtimeAdoption: native.runtimeAdoption,

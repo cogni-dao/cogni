@@ -120,12 +120,12 @@ validate_applied_cell_consumer_banks() {
 # Fixed private service and path. Token and request travel through stdin into a
 # private curl config; neither secret values nor endpoints are caller argv.
 cell_actor_http() {
-  local path="$1" request="$2" token namespace response
+  local path="$1" request="$2" mode="${3:-strict}" token namespace response remote_script
   token="$(bao_get_field akash-tx-actuator AKASH_TX_ACTUATOR_TOKEN)"
   [[ -n "$token" && "$token" != *$'\n'* && "$token" != *'"'* ]] || fail "private actor authentication absent or invalid"
   namespace="$(cogni_deployment_slug)-${DEPLOY_ENVIRONMENT}"
   [[ "$namespace" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || fail "catalog deployment namespace invalid"
-  response="$(printf '%s\n%s\n%s\n%s\n' "$(printf '%s' "$token" | base64 | tr -d '\n')" "$(printf '%s' "$request" | base64 | tr -d '\n')" "$namespace" "$path" | remote 'set -eu
+  remote_script='set -eu
     umask 077
     work=$(mktemp -d)
     cleanup_cell_http() { rm -rf "$work"; }
@@ -139,7 +139,12 @@ cell_actor_http() {
     printf "header = \"Authorization: Bearer %s\"\n" "$(cat "$work/token")" > "$work/curl"
     address=$(kubectl -n "$namespace" get service akash-tx-actuator -o jsonpath="{.spec.clusterIP}")
     [ -n "$address" ]
-    curl -fsS --connect-timeout 5 --max-time 45 --config "$work/curl" -H "Content-Type: application/json" --data-binary @"$work/body" "http://$address:8080$path"')" || fail "private cell capability request failed"
+    curl -fsS --connect-timeout 5 --max-time 45 --config "$work/curl" -H "Content-Type: application/json" --data-binary @"$work/body" "http://$address:8080$path"'
+  if [[ "$mode" == soft ]]; then
+    response="$(printf '%s\n%s\n%s\n%s\n' "$(printf '%s' "$token" | base64 | tr -d '\n')" "$(printf '%s' "$request" | base64 | tr -d '\n')" "$namespace" "$path" | remote "$remote_script" 2>/dev/null)" || return 1
+  else
+    response="$(printf '%s\n%s\n%s\n%s\n' "$(printf '%s' "$token" | base64 | tr -d '\n')" "$(printf '%s' "$request" | base64 | tr -d '\n')" "$namespace" "$path" | remote "$remote_script")" || { fail "private cell capability request failed"; return 1; }
+  fi
   printf '%s' "$response"
 }
 
@@ -341,8 +346,65 @@ materialize_database_cell_applied_registration() {
   [[ -n "$custody" ]] || fail "actual applied consumer custody absent"
   validate_applied_cell_consumer_custody "$node" "$custody"
   materialize_database_cell_applied_custodies "$node"
+  local es_marker sync_kubectl_bin attempt
+  if ! declare -F cogni_wait_externalsecret_refreshed >/dev/null 2>&1; then
+    source "$REPO_ROOT/scripts/ci/lib/externalsecret-refresh.sh"
+  fi
+  es_marker="$(date +%s)"
+  if [[ -n "${SYNC_SECRET_KUBECTL:-}" ]]; then
+    sync_kubectl_bin="$SYNC_SECRET_KUBECTL"
+  elif [[ -n "${KUBECONFIG:-}" ]]; then
+    sync_kubectl_bin="kubectl"
+  else
+    sync_kubectl_bin="${CACHE_DIR}/sync-secret-kubectl"
+    rm -f "${CACHE_DIR}/remote-ssh-opts"
+    if declare -p SSH_OPTS_ARR >/dev/null 2>&1 && [[ "${#SSH_OPTS_ARR[@]}" -gt 0 ]]; then
+      printf '%s\0' "${SSH_OPTS_ARR[@]}" > "${CACHE_DIR}/remote-ssh-opts"
+    fi
+    if declare -F remote >/dev/null 2>&1; then
+      export -f remote
+    fi
+    if declare -F cogni_ssh_transport_retry >/dev/null 2>&1; then
+      export -f cogni_ssh_transport_retry
+    fi
+    export CACHE_DIR SSH_BIN VM_HOST
+    cat > "$sync_kubectl_bin" <<'KUBECTL_WRAPPER'
+#!/usr/bin/env bash
+set -euo pipefail
+SSH_OPTS_ARR=()
+if [[ -s "${CACHE_DIR}/remote-ssh-opts" ]]; then
+  while IFS= read -r -d '' opt; do
+    SSH_OPTS_ARR+=("$opt")
+  done < "${CACHE_DIR}/remote-ssh-opts"
+fi
+cmd="kubectl"
+sq="'"
+rep="'\\''"
+for arg in "$@"; do
+  escaped="${arg//$sq/$rep}"
+  cmd+=" '${escaped}'"
+done
+remote "$cmd"
+KUBECTL_WRAPPER
+    chmod 700 "$sync_kubectl_bin"
+  fi
+  SYNC_SECRET_KUBECTL="$sync_kubectl_bin" bash "$REPO_ROOT/scripts/secrets/sync-secret.sh" production akash-tx-actuator || fail "actuator ExternalSecret sync failed"
+  if [[ -n "${KUBECONFIG:-}" && -z "${SYNC_SECRET_KUBECTL:-}" ]]; then
+    cogni_wait_externalsecret_refreshed cogni-production operator-akash-tx-actuator-env-secrets "$es_marker" || fail "actuator ExternalSecret refresh did not converge"
+  else
+    remote "set -euo pipefail
+      $(declare -f cogni_wait_externalsecret_refreshed)
+      cogni_wait_externalsecret_refreshed cogni-production operator-akash-tx-actuator-env-secrets '${es_marker}'" || fail "actuator ExternalSecret refresh did not converge"
+  fi
   request="$(jq -nc --arg cogniKey "$DATABASE_CELL_REGISTER_COGNI_KEY" --arg nodeId "$DATABASE_CELL_CONTROL_NODE_ID" --arg packet "$DATABASE_CELL_REGISTER_PACKET_SHA256" --arg readmission "$DATABASE_CELL_REGISTER_READMISSION_SHA256" '{cogniKey:$cogniKey,nodeId:$nodeId,allocationEnvironment:"production",manualCutoverPacketSha256:$packet,readmissionReceiptId:$readmission}')"
-  response="$(cell_actor_http /v1/akash/database-cell-binding/register-applied "$request")"
+  response=""
+  for attempt in {1..24}; do
+    if response="$(cell_actor_http /v1/akash/database-cell-binding/register-applied "$request" soft)"; then
+      break
+    fi
+    [[ "$attempt" != 24 ]] || fail "applied registration did not converge within bound"
+    sleep 5
+  done
   receipt="$(jq -ec '.receipts[] | select(.binding.environment=="production" and .registration.kind=="audited-manual")' <<<"$response")" || fail "actual applied registration receipt absent"
   # Validate every private target and real qualification before any publication.
   projection="$(project_applied_database_cell "$node" "$receipt" "$custody" false)" || fail "actual registered private projection refused"

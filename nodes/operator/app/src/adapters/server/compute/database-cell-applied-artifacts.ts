@@ -126,6 +126,9 @@ export function decodeAppliedEvidenceBundle(value: unknown, nodeId: string) {
     });
   }
   return {
+    optional(kind: DatabaseCellAppliedEvidenceKind) {
+      return artifacts.get(kind);
+    },
     require(kind: DatabaseCellAppliedEvidenceKind) {
       const artifact = artifacts.get(kind);
       if (!artifact)
