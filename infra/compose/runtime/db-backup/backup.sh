@@ -14,7 +14,7 @@ INTERVAL_SECONDS="${DB_BACKUP_INTERVAL_SECONDS:-86400}"
 # Age alone does not bound size: dumps grow, so a fixed day count silently grows the
 # footprint. Bound BOTH: a shorter age window AND a hard free-space floor.
 RETENTION_DAYS="${DB_BACKUP_RETENTION_DAYS:-5}"
-MIN_FREE_MB="${DB_BACKUP_MIN_FREE_MB:-15000}"
+MIN_FREE_MB="${DB_BACKUP_MIN_FREE_MB:-26000}"
 MIN_KEEP="${DB_BACKUP_MIN_KEEP:-2}"
 OBSERVABILITY_GRACE_SECONDS="${DB_BACKUP_OBSERVABILITY_GRACE_SECONDS:-90}"
 
@@ -205,4 +205,6 @@ main() {
   esac
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
