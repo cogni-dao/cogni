@@ -354,10 +354,15 @@ describe("PostgresNodeDeployStore bundle seal (Component)", () => {
       ...sealedSpec("f", "d"),
       exclusive: true,
     });
+    const {
+      artifactPlan: _plan,
+      companions: _companions,
+      serviceName: _serviceName,
+      ...plainBase
+    } = sealedSpec("0", "d");
     const plainSpec = nodeWorkloadSpecSchema.parse({
-      ...sealedSpec("0", "d"),
+      ...plainBase,
       name: "plain",
-      serviceName: "plain",
       exclusive: false,
     });
 
