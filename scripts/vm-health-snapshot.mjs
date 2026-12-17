@@ -14,6 +14,7 @@
  *
  * Usage:
  *   node scripts/vm-health-snapshot.mjs [production|preview|candidate-a ...] [--json]
+ *   (omitting env args defaults to production, candidate-a; pass preview explicitly to inspect it)
  * Credentials: GRAFANA_URL (https) + GRAFANA_SERVICE_ACCOUNT_TOKEN from env, else ./.env.cogni.
  * Exit code (VM verdict only): 0 all GREEN · 1 worst YELLOW · 2 any RED or UNKNOWN · 3 usage/credential error · 4 Grafana unreachable for every env.
  */
@@ -29,6 +30,8 @@ export const POLICY = require("../packages/node-contracts/src/reliability-policy
 
 /** Mirrors reliabilityEnvironmentSchema in packages/node-contracts. */
 export const ENVS = ["production", "preview", "candidate-a"];
+/** Default envs checked when none are specified (preview is explicit-only under bug.5689). */
+export const DEFAULT_ENVS = ["production", "candidate-a"];
 
 /** Policy signal → recorded series (infra/grafana/synthetic/main.tf reliability_recording). */
 export const SIGNAL_SERIES = {
@@ -772,10 +775,13 @@ export function parseArgs(args) {
     else if (ENVS.includes(a)) envs.push(a);
     else
       throw new UsageError(
-        `unknown argument ${JSON.stringify(a)}; envs: ${ENVS.join(", ")}; flags: --json`
+        `unknown argument ${JSON.stringify(a)}; envs: ${ENVS.join(", ")} (default: ${DEFAULT_ENVS.join(", ")}); flags: --json`
       );
   }
-  return { json, envs: envs.length ? [...new Set(envs)] : ENVS };
+  return {
+    json,
+    envs: envs.length ? [...new Set(envs)] : [...DEFAULT_ENVS],
+  };
 }
 
 async function main() {

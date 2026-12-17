@@ -18,7 +18,7 @@ POST https://cognidao.org/api/v1/deploy/workloads   {nodeId, env, workload, sour
 GET  https://cognidao.org/api/v1/deploy/workloads?nodeId=<id>&env=<env>
 ```
 
-The node declares `.cogni/workloads/<name>.yaml`. CI publishes `sha-<sha>`. `candidate-a` takes the PR head. `preview` is automatic on merge. `production` is an explicit call with the validated merge commit.
+The node declares `.cogni/workloads/<name>.yaml`. CI publishes `sha-<sha>`. `candidate-a` takes the PR head. `preview` is retired under `bug.5689` (`task.5534` tracks Phase 2 teardown; do not wait on automatic `preview` deploys). `production` is an explicit call with the validated merge commit (`sourceSha`).
 
 Do not advise anything else for a node. Read the hub, do not restate it:
 
@@ -64,8 +64,9 @@ The operator is the control plane. It stays on k3s through Argo, with its own de
 | Release fork CI                                            | `POST /api/v1/vcs/run-ci {nodeId,prNumber}`            |
 
 - Never replace these calls with a personal `gh workflow run`.
+- Always pass explicit `sourceSha` to `POST /api/v1/deploy/promote` (`{ nodeId, env: "production", sourceSha }`) — never omit `sourceSha` (omitting it invokes `promoteNodeFromPreview`, which reads frozen `deploy/preview-*`, `bug.5689`).
 - `infra-reconcile` is not a promote. It runs for `env:"production"` (production-promoter gated) or `env:"preview"` (`node.manage_envs`). It accepts no caller workflow, ref, SHA or mode. An env with no infra lever has no convergence path.
-- Operator workflow entry points: `pr-build.yml` (build), `candidate-flight.yml` and `candidate-flight-infra.yml` (candidate-a app and infra levers), `flight-preview.yml` (preview on merge), `promote-and-deploy.yml` (preview and production). Verify claims against `.github/workflows/` and `scripts/ci/`. Logic lives in `scripts/ci/`, not in YAML.
+- Operator workflow entry points: `pr-build.yml` (build), `candidate-flight.yml` and `candidate-flight-infra.yml` (candidate-a app and infra levers), `flight-preview.yml` (manual `workflow_dispatch(sha)` only; `push:main` auto-trigger retired under `bug.5689` ahead of `task.5534`), `promote-and-deploy.yml` (production, and transitional manual preview until `task.5534`). Verify claims against `.github/workflows/` and `scripts/ci/`. Logic lives in `scripts/ci/`, not in YAML.
 - The per-`(env, node)` branch head is current deploy ownership. Workflow concurrency serializes mutation. It is not a reviewer reservation. Re-check `/version.buildSha` at validation start.
 - Do not run `deploy-infra.sh` from an app flight. Infra levers provision substrate.
 - `type: infra` images (for example litellm) are built in CI, content-hash tagged and deployed by Compose. A new one is a one-file catalog drop. See [create-service.md](https://cognidao.org/knowledge/create-operator-service).
