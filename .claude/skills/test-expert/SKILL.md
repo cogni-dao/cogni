@@ -70,9 +70,9 @@ The full token-distribution loop has a **proven, product-code e2e** most agents 
 
 For ~90% of agent sessions, infra-gated lanes are out of reach. Use this split:
 
-**Run before every push (fast, ms–sec):**
+**Run before every push (fast):**
 
-- Touched-path lint/format (`biome check <path>` / ESLint on touched paths, `pnpm check:docs` on doc edits) + TypeScript LSP / import check (`grep-vs-lsp-navigation`) so syntax or formatting errors never waste CI cycles.
+- Configured touched-path checks (`biome check <path>` / ESLint on touched paths, `pnpm check:docs` on docs) + TypeScript LSP, code inspection, or single-package `tsc` when LSP is absent.
 
 **Offload to CI on push by default (do NOT run locally per change):**
 
@@ -235,10 +235,10 @@ Triage in this order:
 
 1. Decide layer from the "picking the right layer" list. If unsure, default to the lightest that proves the behavior.
 2. Drop the file into that layer's directory with the matching filename pattern (`*.test.ts`, `*.spec.ts`, or `*.int.test.ts` for component).
-3. Run the layer's specific command first (`pnpm test:component`, `pnpm test:contract`, etc.), not `pnpm check`. Fastest feedback.
+3. Let CI run suites; run one test file locally only to diagnose red CI or pure math.
 4. If the test needs env or infra, read the relevant config's header TSDoc — every config documents its invariants at the top.
 5. If the layer is stack/e2e/money and you're an agent without infra access, do not burn a session on local setup. CI does not run these lanes on a PR. Open the PR, then run the lane by hand (for stack, dispatch `stack-test.yml`) or ask the human to run it.
-6. Keep Pareto tests minimal, run touched-path lint/format, verify imports via LSP, and push — CI runs workspace `typecheck` and suites (run a single file locally only if diagnosing a red CI check or subtle math seam). The aggregate `check:fast:fix` → `check:fast` → `check` sequence is resource-heavy and defaults to NO (AGENTS.md, Local execution safety): run it only when the human asks you to verify locally this session — worth asking for when the change is complex and CI confidence is low.
+6. Keep Pareto tests minimal, run configured touched-path lint/format, verify imports via LSP or single-package `tsc`, and push — CI runs workspace `typecheck` and suites (run a single file locally only if diagnosing a red CI check or subtle math seam). The aggregate `check:fast:fix` → `check:fast` → `check` sequence is resource-heavy and defaults to NO (AGENTS.md, Local execution safety): run it only when the human asks you to verify locally this session — worth asking for when the change is complex and CI confidence is low.
 
 ## Driving the TEST operator as an agent (RBAC + credentials)
 
