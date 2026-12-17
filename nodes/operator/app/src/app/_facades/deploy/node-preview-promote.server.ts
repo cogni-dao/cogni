@@ -326,6 +326,19 @@ async function recordPreviewReleases(
           },
           "node preview release recorded"
         );
+      } else if (
+        result.body.error === "env_not_declared" ||
+        result.body.error === "env_not_admitted"
+      ) {
+        log.info(
+          {
+            ...base,
+            workload,
+            status: `skipped_${result.body.error}`,
+            httpStatus: result.status,
+          },
+          "node preview release skipped — environment not declared or admitted"
+        );
       } else {
         failures.push(workload);
         log.error(

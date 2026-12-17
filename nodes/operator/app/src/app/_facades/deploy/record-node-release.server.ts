@@ -77,6 +77,7 @@ import {
   generatedSecretRecipes,
   resolveWorkloadDeclaration,
 } from "@/features/node-deploy/declarations";
+import { resolveDeploymentEnvRefusal } from "@/features/node-deploy/deployment-envs";
 import { releasePlacementRefusal } from "@/features/node-deploy/node-catalog-policy";
 import {
   readWorkloadDeclarations,
@@ -252,10 +253,21 @@ export async function recordNodeRelease(
     throw error;
   }
 
+  const catalogEntry = await createNodeCatalog().entryFor(node.id);
+  const catalogRow = catalogEntry?.row;
+  const isOperatorCanary = node.id.toLowerCase() === getNodeId().toLowerCase();
+  const envRefusal = resolveDeploymentEnvRefusal({
+    repoSpecText: read.repoSpecText,
+    catalogRow,
+    env,
+    isOperatorCanary,
+  });
+  if (envRefusal) return refused(envRefusal.status, envRefusal.body);
+
   if (spec.placement) {
     const placementRefusal = releasePlacementRefusal({
       spec,
-      catalogRow: (await createNodeCatalog().entryFor(node.id))?.row,
+      catalogRow,
       env,
     });
     if (placementRefusal)

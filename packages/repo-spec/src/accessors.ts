@@ -13,6 +13,7 @@
 
 import { LEGACY_DEFAULT_NODE_DEPLOYMENT } from "./node-app-deployment.js";
 import type {
+  DeploymentEnvName,
   GateConfig,
   KnowledgeSpec,
   NodeRegistryEntry,
@@ -164,6 +165,15 @@ export function extractNodeName(spec: RepoSpec): string {
  */
 export function hasDeclaredNodeDeployment(spec: RepoSpec): boolean {
   return spec.deployment !== undefined;
+}
+
+/**
+ * Return the node's declared `deployment.envs` list, or `undefined` when omitted.
+ */
+export function extractNodeDeploymentEnvs(
+  spec: Pick<RepoSpec, "deployment">
+): readonly DeploymentEnvName[] | undefined {
+  return spec.deployment?.envs;
 }
 
 /**

@@ -813,5 +813,23 @@ module.exports = {
       comment:
         "Poly-only tools live in @cogni/poly-ai-tools. Non-poly nodes must not import them. Add new poly tools under nodes/poly/packages/ai-tools/ only.",
     },
+    {
+      name: "no-node-deploy-direct-catalog-or-fs",
+      severity: "error",
+      from: {
+        path: "^nodes/operator/app/src/features/node-deploy/",
+        pathNot: "\\.test\\.ts$",
+      },
+      to: {
+        path: [
+          "^node:fs$",
+          "^fs$",
+          "bootstrap/capabilities/node-catalog",
+          "adapters/server/node-deploy/image-catalog",
+        ],
+      },
+      comment:
+        "node-deploy feature modules stay pure with respect to catalog and filesystem I/O; receive catalog data from callers via ports or facades.",
+    },
   ],
 };
