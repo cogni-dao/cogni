@@ -151,23 +151,58 @@ describe("the operator's checked-in canary workload manifest", () => {
     }
   });
 
-  it('refuses a manifest with cogni.dev/exclusive: "true" and returns the issue (CD6)', () => {
+  it('admits cogni.dev/exclusive: "true" on an app with a postgres dependency while keeping state exclusive: false', () => {
     const text = CANARY.text.replace(
       'cogni.dev/exclusive: "false"',
       'cogni.dev/exclusive: "true"'
     );
     expect(text).not.toBe(CANARY.text);
-    expect(() => resolve({ manifests: [{ ...CANARY, text }] })).toThrow(
+    const appSpec = resolve({ manifests: [{ ...CANARY, text }] });
+    expect(appSpec.exclusive).toBe(true);
+    const dbSpec = resolve({
+      manifests: [{ ...CANARY, text }],
+      workload: "canary-db",
+    });
+    expect(dbSpec.exclusive).toBe(false);
+  });
+
+  it("permanently refuses cogni.dev/handover-path and COGNI_EXCLUSIVE_* in manifest variables", () => {
+    const withHandover = CANARY.text.replace(
+      'cogni.dev/exclusive: "false"',
+      'cogni.dev/exclusive: "false"\n    cogni.dev/handover-path: "/handover"'
+    );
+    expect(() =>
+      resolve({ manifests: [{ ...CANARY, text: withHandover }] })
+    ).toThrow(
       expect.objectContaining({
         code: "workload_manifest_refused",
         issues: [
           expect.objectContaining({
-            code: "exclusive_unsupported",
+            code: "unknown_annotation",
             file: CANARY.path,
           }),
         ],
       })
     );
+    for (const reserved of ["COGNI_EXCLUSIVE_EPOCH", "COGNI_EXCLUSIVE_MODE"]) {
+      const withVar = CANARY.text.replace(
+        "    variables:",
+        `    variables:\n      ${reserved}: "999"`
+      );
+      expect(() =>
+        resolve({ manifests: [{ ...CANARY, text: withVar }] })
+      ).toThrow(
+        expect.objectContaining({
+          code: "workload_manifest_refused",
+          issues: [
+            expect.objectContaining({
+              code: "reserved_variable",
+              path: `containers.app.variables.${reserved}`,
+            }),
+          ],
+        })
+      );
+    }
   });
 
   it('an image of "." lowers to the supplied built image, and is refused without one (story.5127)', () => {
@@ -613,6 +648,62 @@ ${containers}${route(host, port)}`,
         ],
       })
     ).toThrow(refusal(REFUSAL.workerShape));
+  });
+
+  it("refuses service.bindings targeting COGNI_EXCLUSIVE_* on app or companion, while allowing exclusive: true on a separate worker", () => {
+    for (const key of ["COGNI_EXCLUSIVE_EPOCH", "COGNI_EXCLUSIVE_MODE"]) {
+      expect(() =>
+        resolvePoly({
+          services: [
+            service({
+              name: "app",
+              visibility: "public",
+              runtime_profile: "cogni-node-app-v1",
+              bindings: { [key]: "paper-trader" },
+            }),
+            TRADER,
+            SANDBOX,
+          ],
+        })
+      ).toThrow(expect.objectContaining({ code: "workload_manifest_refused" }));
+      const polyWithHelper = manifest(
+        "poly",
+        container("app", 3200) +
+          container("paper-trader", 9100) +
+          container("helper", 9101),
+        "poly.cognidao.org",
+        3200,
+        true
+      );
+      expect(() =>
+        resolvePoly({
+          manifests: [polyWithHelper, SANDBOX_MANIFEST],
+          services: [
+            APP,
+            service({
+              name: "paper-trader",
+              port: 9100,
+              bindings: { [key]: "helper" },
+            }),
+            service({ name: "helper", port: 9101 }),
+            SANDBOX,
+          ],
+        })
+      ).toThrow(expect.objectContaining({ code: "workload_manifest_refused" }));
+    }
+    const exclusiveSandbox = {
+      ...SANDBOX_MANIFEST,
+      text: SANDBOX_MANIFEST.text.replace(
+        'cogni.dev/exclusive: "false"',
+        'cogni.dev/exclusive: "true"'
+      ),
+    };
+    const lowered = resolvePoly({
+      manifests: [POLY, exclusiveSandbox],
+      workload: "sandbox",
+    });
+    expect(lowered.runtimeProfile).toBe("worker");
+    expect(lowered.exclusive).toBe(true);
   });
 
   describe("secret isolation with a node secrets catalog", () => {

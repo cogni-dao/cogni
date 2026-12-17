@@ -732,6 +732,12 @@ export const nodeWorkloadSpecSchema = z
         path: ["persistent"],
         message: "a state workload must declare persistent storage",
       });
+    if (w.kind === "state" && w.exclusive)
+      ctx.addIssue({
+        code: "custom",
+        path: ["exclusive"],
+        message: "a state workload cannot set exclusive: true",
+      });
   });
 
 export type NodeWorkloadSpec = z.infer<typeof nodeWorkloadSpecSchema>;

@@ -83,6 +83,9 @@ export function toAttemptView(a: AttemptRow): DeployAttemptView {
     steps: (a.steps ?? []).map((s) => ({ ...s })),
     ...(a.activatedAt ? { activatedAt: a.activatedAt.toISOString() } : {}),
     ...(a.transport ? { transport: a.transport } : {}),
+    ...(a.exclusiveEpoch !== undefined
+      ? { exclusiveEpoch: a.exclusiveEpoch }
+      : {}),
   };
 }
 

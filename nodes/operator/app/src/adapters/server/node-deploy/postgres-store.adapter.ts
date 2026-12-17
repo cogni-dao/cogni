@@ -88,6 +88,9 @@ function toAttempt(r: AttemptDb): AttemptRow {
       ? { transport: r.transport }
       : {}),
     ...(r.mesh ? { mesh: r.mesh } : {}),
+    ...(r.exclusiveEpoch !== null && r.exclusiveEpoch !== undefined
+      ? { exclusiveEpoch: r.exclusiveEpoch }
+      : {}),
   };
 }
 
@@ -544,7 +547,10 @@ export class PostgresNodeDeployStore implements StorePort {
   async insertAttempt(
     releaseId: string,
     makeKey: (attempt: number) => string,
-    init: { readonly transport?: SubstrateTransport } = {}
+    init: {
+      readonly transport?: SubstrateTransport;
+      readonly exclusive?: boolean;
+    } = {}
   ): Promise<AttemptRow> {
     for (let tries = 0; tries < 5; tries++) {
       try {
@@ -556,8 +562,15 @@ export class PostgresNodeDeployStore implements StorePort {
             .where(eq(nodeWorkloadReleases.id, releaseId))
             .for("update");
           if (!release) throw new Error("release missing");
-          if (toRelease(release).admissionRefusal)
+          const parsedRelease = toRelease(release);
+          if (parsedRelease.admissionRefusal)
             throw new Error("release admission refused");
+          const isExclusive = init.exclusive ?? parsedRelease.spec.exclusive;
+          if (isExclusive) {
+            await tx.execute(
+              sql`select pg_advisory_xact_lock(hashtextextended(${`exclusive-epoch:${release.nodeId}/${release.env}/${release.workload}`}, 0))`
+            );
+          }
           const [max] = await tx
             .select({
               n: sql<number>`coalesce(max(${nodeWorkloadAttempts.attempt}), 0)::int`,
@@ -565,6 +578,26 @@ export class PostgresNodeDeployStore implements StorePort {
             .from(nodeWorkloadAttempts)
             .where(eq(nodeWorkloadAttempts.releaseId, releaseId));
           const attempt = (max?.n ?? 0) + 1;
+          let exclusiveEpoch: number | undefined;
+          if (isExclusive) {
+            const [maxEpoch] = await tx
+              .select({
+                e: sql<number>`coalesce(max(${nodeWorkloadAttempts.exclusiveEpoch}), 0)::int`,
+              })
+              .from(nodeWorkloadAttempts)
+              .innerJoin(
+                nodeWorkloadReleases,
+                eq(nodeWorkloadAttempts.releaseId, nodeWorkloadReleases.id)
+              )
+              .where(
+                and(
+                  eq(nodeWorkloadReleases.nodeId, release.nodeId),
+                  eq(nodeWorkloadReleases.env, release.env),
+                  eq(nodeWorkloadReleases.workload, release.workload)
+                )
+              );
+            exclusiveEpoch = (maxEpoch?.e ?? 0) + 1;
+          }
           const [row] = await tx
             .insert(nodeWorkloadAttempts)
             .values({
@@ -574,6 +607,7 @@ export class PostgresNodeDeployStore implements StorePort {
               endpoints: [],
               phase: "planned",
               ...(init.transport ? { transport: init.transport } : {}),
+              ...(exclusiveEpoch !== undefined ? { exclusiveEpoch } : {}),
             })
             .returning();
           if (!row) throw new Error("attempt insert returned no row");

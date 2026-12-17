@@ -28,6 +28,7 @@
  * @internal
  */
 
+import { EXCLUSIVE_OWNED_KEYS } from "@cogni/repo-spec";
 import type { NodeWorkloadSpec, PayerSpec } from "@/ports";
 import { databaseConsumerCommand } from "@/shared/secrets/database-ca-command";
 
@@ -60,13 +61,22 @@ export interface ToPayerSpecOptions {
   readonly meshCompanions?: readonly MeshCompanionService[] | undefined;
 }
 
+function withoutExclusiveOwned(
+  env: Readonly<Record<string, string>> | undefined
+): Record<string, string> {
+  if (!env) return {};
+  return Object.fromEntries(
+    Object.entries(env).filter(([k]) => !EXCLUSIVE_OWNED_KEYS.has(k))
+  );
+}
+
 export function toPayerSpec(
   w: NodeWorkloadSpec,
   injectedEnv: Readonly<Record<string, string>>,
   options: ToPayerSpecOptions = {}
 ): PayerSpec {
   const host = publicHostOf(w);
-  const env = { ...w.env, ...injectedEnv };
+  const env = { ...withoutExclusiveOwned(w.env), ...injectedEnv };
   const start = options.nodeApp
     ? databaseConsumerCommand({
         runtimeProfile: "cogni-node-app-v1",
@@ -126,7 +136,10 @@ export function toPayerSpec(
       ...(w.companions ?? []).map((c) => ({
         name: c.name,
         image: c.image,
-        env: { ...c.env, ...options.companionEnvs?.[c.name] },
+        env: {
+          ...withoutExclusiveOwned(c.env),
+          ...withoutExclusiveOwned(options.companionEnvs?.[c.name]),
+        },
         ...(c.command ? { command: c.command } : {}),
         cpuUnits: c.cpu,
         memoryMi: c.memoryMi,

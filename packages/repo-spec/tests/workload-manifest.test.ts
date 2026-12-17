@@ -409,11 +409,39 @@ describe("pass 2: Cogni policy refuses before any paid create", () => {
       "exclusive_missing",
     ],
     [
-      'cogni.dev/exclusive: "true"',
+      'cogni.dev/exclusive: "maybe"',
       (d) => {
-        d.metadata.annotations["cogni.dev/exclusive"] = "true";
+        d.metadata.annotations["cogni.dev/exclusive"] = "maybe";
       },
-      "exclusive_unsupported",
+      "invalid_annotation",
+    ],
+    [
+      "cogni.dev/handover-path (permanently refused)",
+      (d) => {
+        d.metadata.annotations["cogni.dev/handover-path"] = "/handover";
+      },
+      "unknown_annotation",
+    ],
+    [
+      "reserved COGNI_EXCLUSIVE_EPOCH variable",
+      (d) => {
+        app(d).variables.COGNI_EXCLUSIVE_EPOCH = "1";
+      },
+      "reserved_variable",
+    ],
+    [
+      "reserved COGNI_EXCLUSIVE_MODE variable",
+      (d) => {
+        app(d).variables.COGNI_EXCLUSIVE_MODE = "true";
+      },
+      "reserved_variable",
+    ],
+    [
+      "reserved COGNI_EXCLUSIVE_EPOCH variable via placeholder",
+      (d) => {
+        app(d).variables.COGNI_EXCLUSIVE_EPOCH = "${resources.db.url}";
+      },
+      "reserved_variable",
     ],
     [
       "an unknown cogni.dev key",
@@ -952,6 +980,25 @@ describe("cross-manifest rules (one node's whole .cogni/workloads/ at one sha)",
       "app:canary",
       "app:second",
     ]);
+  });
+
+  it('lowers cogni.dev/exclusive: "true" on an app with a postgres dependency while keeping state exclusive: false', () => {
+    const doc = canaryDoc();
+    doc.metadata.annotations["cogni.dev/exclusive"] = "true";
+    const lowered = lowerWorkloadManifest(
+      parseWorkloadManifest(stringify(doc))
+    );
+    expect(lowered.find((w) => w.kind === "state")?.exclusive).toBe(false);
+    expect(lowered.find((w) => w.kind === "app")?.exclusive).toBe(true);
+  });
+
+  it("refuses exclusive: true on a state workload in nodeWorkloadSpecSchema", () => {
+    const lowered = lowerWorkloadManifest(parseWorkloadManifest(CANARY));
+    const state = lowered.find((w) => w.kind === "state");
+    expect(state).toBeDefined();
+    expect(
+      nodeWorkloadSpecSchema.safeParse({ ...state, exclusive: true }).success
+    ).toBe(false);
   });
 });
 

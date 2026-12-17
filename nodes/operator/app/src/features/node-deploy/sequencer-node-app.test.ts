@@ -3636,3 +3636,56 @@ it.each([
   expect(h.store.attempts).toHaveLength(0);
   expect(h.payer.createRequests).toHaveLength(0);
 });
+
+describe("exclusive handover through nodeAppRuntime and companions (task.5519)", () => {
+  it("injects COGNI_EXCLUSIVE_* into main container only (companions isolated) and passes pre-attempt resolveEnv + qualifyWithin", async () => {
+    const h = harness({ environment: "preview" });
+    installBundle(h);
+    proofResponder(h);
+    const key = { ...h.key(POLY_ID, "canary"), env: "preview" };
+    await companionRelease(h, { ...companionSpec(), exclusive: true });
+    await h.seq.step(key);
+
+    const appReq = h.payer.createRequests[0];
+    expect(appReq?.spec.services[0]?.env).toMatchObject({
+      COGNI_EXCLUSIVE_MODE: "true",
+      COGNI_EXCLUSIVE_EPOCH: "1",
+    });
+    const companionEnv = appReq?.spec.services[1]?.env ?? {};
+    expect(companionEnv.COGNI_EXCLUSIVE_MODE).toBeUndefined();
+    expect(companionEnv.COGNI_EXCLUSIVE_EPOCH).toBeUndefined();
+    expect(h.store.attempts[0]?.phase).toBe("active");
+    expect(h.store.attempts[0]?.exclusiveEpoch).toBe(1);
+
+    // Separate exclusive worker gets COGNI_EXCLUSIVE_* via workerEnv (ignoring forged bucket values) and keeps databaseBinding: "none".
+    h.runtimeSecrets.bucket.TRADER_SECRET = "trader-secret";
+    h.runtimeSecrets.bucket.COGNI_EXCLUSIVE_EPOCH = "999";
+    h.runtimeSecrets.bucket.COGNI_EXCLUSIVE_MODE = "false";
+    const workerKey = { ...h.key(POLY_ID, "trader"), env: "preview" };
+    await h.store.recordRelease({
+      ...workerKey,
+      sourceSha: SHA_1,
+      spec: canaryApp({
+        name: "trader",
+        runtimeProfile: "worker",
+        bindings: [],
+        secretKeys: [
+          "TRADER_SECRET",
+          "COGNI_EXCLUSIVE_EPOCH",
+          "COGNI_EXCLUSIVE_MODE",
+        ],
+        exclusive: true,
+        expose: { http: { host: "poly-trader-preview.cognidao.org" } },
+      }),
+      createdBy: "test",
+    });
+    await h.seq.step(workerKey);
+    const workerReq = h.payer.createRequests.at(-1);
+    expect(workerReq?.spec.databaseBinding).toBe("none");
+    expect(workerReq?.spec.services[0]?.env).toMatchObject({
+      TRADER_SECRET: "trader-secret",
+      COGNI_EXCLUSIVE_MODE: "true",
+      COGNI_EXCLUSIVE_EPOCH: "1",
+    });
+  });
+});
