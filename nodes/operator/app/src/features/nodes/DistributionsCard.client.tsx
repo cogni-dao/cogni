@@ -85,6 +85,8 @@ interface Props {
   readonly distributionsActive: boolean;
   /** Server fallback: the distributor address recorded in the spec, if any (page-time read). */
   readonly recordedDistributorAddress: string | null;
+  /** Render as a Setup checklist row's action: no card chrome and no title of its own. */
+  readonly embedded?: boolean;
 }
 
 /** Plane-2 record status served by GET `/api/v1/nodes/[id]/distributions-status`. */
@@ -170,6 +172,7 @@ export function DistributionsCard({
   chainId,
   distributionsActive,
   recordedDistributorAddress,
+  embedded = false,
 }: Props): ReactElement {
   // Plane-2 ground truth, refresh-safe: the record status route (repo-spec main + open-PR state).
   // Polls while an activation PR is open so the merge flips the step live. Null data = unavailable
@@ -188,8 +191,8 @@ export function DistributionsCard({
     void refetch();
   }, [refetch]);
 
-  return (
-    <SectionCard title="Set up distributions" className="mt-4 w-full">
+  const body = (
+    <>
       <p className="text-muted-foreground text-sm">
         A one-time setup so <span className="font-medium">{slug}</span> can pay
         contributors in its DAO token. After setup, each epoch publishes in a
@@ -223,6 +226,14 @@ export function DistributionsCard({
           token, voting plugin, and chain.
         </p>
       )}
+    </>
+  );
+
+  // Inside a Setup checklist row the row already carries the title and the card chrome.
+  if (embedded) return <div className="space-y-3">{body}</div>;
+  return (
+    <SectionCard title="Set up distributions" className="w-full">
+      {body}
     </SectionCard>
   );
 }

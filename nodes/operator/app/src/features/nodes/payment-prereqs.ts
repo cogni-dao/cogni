@@ -4,8 +4,8 @@
 /**
  * Module: `@features/nodes/payment-prereqs`
  * Purpose: Pure rules for the payment prerequisites a node declares in its own repo-spec
- *   (`operator_wallet.address` + the `governance` DAO block): where to read the spec, how to
- *   validate it, and what to do with the registry row given its current status (bug.5656).
+ *   (`operator_wallet.address` + the `governance` DAO block): how to validate it, and what to do with the
+ *   registry row (bug.5656, task.5504). The spec location is `resolveNodeSpecLocation` in `./setup-facts`.
  * Scope: No IO, no env. The route does the GitHub read, the on-chain code check and the write.
  * Invariants:
  *   - GIT_IS_THE_SOURCE: addresses come from the node repo-spec on `main`, never from a request body.
@@ -24,52 +24,10 @@ import {
 } from "@cogni/repo-spec";
 import { type Address, getAddress, zeroAddress } from "viem";
 
-import type { NodeStatus } from "@/shared/db/nodes";
 import { CHAINS } from "@/shared/web3";
 
 /** The Base mainnet chain id the DAO must be on (payments settle on Base). */
 const PAYMENT_PREREQS_CHAIN_ID = String(CHAINS.BASE.chainId);
-
-const DEFAULT_REPO_SPEC_PATH = ".cogni/repo-spec.yaml";
-
-interface NodeSpecLocationInput {
-  readonly slug: string;
-  readonly repoOwner: string;
-  readonly repoName: string;
-  readonly repoSpecPath: string | null;
-}
-
-interface NodeSpecLocation {
-  readonly owner: string;
-  readonly repo: string;
-  readonly path: string;
-}
-
-/**
- * Where the node's repo-spec lives. A row with a projected `repoSpecPath` (catalog reconcile)
- * names its own `repoOwner`/`repoName`/`repoSpecPath`. A wizard-born row has `repoSpecPath = null`
- * AND `repoOwner`/`repoName` pointing at the PARENT monorepo (the submodule-pin target), so reading
- * them would read the operator's own spec: fall back to the env-scoped mint owner + slug + the
- * default path, the same node repo `activate-payments` writes to.
- */
-export function resolveNodeSpecLocation(
-  node: NodeSpecLocationInput,
-  mintOwner: string | undefined
-): NodeSpecLocation | null {
-  if (node.repoSpecPath) {
-    return {
-      owner: node.repoOwner,
-      repo: node.repoName,
-      path: node.repoSpecPath,
-    };
-  }
-  if (!mintOwner) return null;
-  return {
-    owner: mintOwner,
-    repo: node.slug,
-    path: DEFAULT_REPO_SPEC_PATH,
-  };
-}
 
 export interface PaymentPrereqAddresses {
   readonly operatorWalletAddress: Address;
@@ -195,35 +153,16 @@ interface PaymentPrereqRow {
   readonly splitAddress?: string | null;
 }
 
-/** What the route should do with the row, given its status (decided BEFORE any git read). */
-type PrereqStatusGate =
-  | { readonly action: "read" }
-  | { readonly action: "no_change" }
-  | { readonly action: "invalid_state" };
-
-export function gatePrereqStatus(status: string): PrereqStatusGate {
-  switch (status as NodeStatus) {
-    case "published":
-    case "wallet_ready":
-      return { action: "read" };
-    case "payments_ready":
-    case "active":
-      return { action: "no_change" };
-    default:
-      return { action: "invalid_state" };
-  }
-}
-
 type PrereqRecordPlan =
   | {
       readonly kind: "mismatch";
       readonly mismatchedKeys: readonly (keyof PaymentPrereqAddresses)[];
     }
-  /** `published`: record all four addresses and advance to `wallet_ready`. */
+  /** `published`: record all four addresses and advance to `wallet_ready` (the only row that advances). */
   | { readonly kind: "record_and_advance" }
-  /** `wallet_ready`: row already matches git on every non-null column and none is null. */
+  /** Any other status: row already matches git on every non-null column and none is null. */
   | { readonly kind: "unchanged" }
-  /** `wallet_ready`: record the null columns only; the status does not change. */
+  /** Any other status: record the null columns only; the status does not change. */
   | {
       readonly kind: "record_null_columns";
       readonly columns: Partial<PaymentPrereqAddresses>;
@@ -236,7 +175,7 @@ const ADDRESS_KEYS = [
   "signalAddress",
 ] as const;
 
-/** Decide the write for a `published` / `wallet_ready` row. Pure; never overwrites a differing value. */
+/** Decide the write for a row of ANY status. Pure; never overwrites a differing value. */
 export function planPrereqRecord(
   row: PaymentPrereqRow,
   git: PaymentPrereqAddresses

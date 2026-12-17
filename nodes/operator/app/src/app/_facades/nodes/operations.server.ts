@@ -19,7 +19,7 @@ import type {
   NodeOperationsOverviewOutput,
 } from "@cogni/node-contracts";
 import { getDaoUrl } from "@cogni/node-shared";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 
 import {
   getContainer,
@@ -85,7 +85,9 @@ async function readDeployment(
   },
   homepageUrl: string | null
 ): Promise<DeploymentModule> {
-  if (row.status !== "active") {
+  // SPEC_FACTS_NOT_STATUS (task.5504): `status` gates nothing here. A node that declares no lane has nothing to
+  // read ("Not declared yet"); any declared lane is probed whatever the formation status says.
+  if (row.deployEnvs.length === 0) {
     return {
       state: "available",
       status: deriveNodeOperationsStatus(row.status, []),
@@ -266,6 +268,25 @@ function currentDeploymentEnvironment(): (typeof FLIGHT_ENVS)[number] | null {
 export async function listAccessibleNodeOperations(
   userId: string
 ): Promise<NodeOperationsOverviewOutput> {
+  return readOwnedNodeOperations(userId, null);
+}
+
+/**
+ * The node page's single-node read: ONE owned node's operations, with the owner predicate and the node-id
+ * filter both pushed to SQL (NODE_FILTER_PUSHED_TO_SQL) so the page never reads the owner's whole list.
+ */
+export async function readAccessibleNodeOperation(
+  userId: string,
+  nodeId: string
+): Promise<NodeOperationsOverview | null> {
+  const { nodes: overviews } = await readOwnedNodeOperations(userId, nodeId);
+  return overviews[0] ?? null;
+}
+
+async function readOwnedNodeOperations(
+  userId: string,
+  onlyNodeId: string | null
+): Promise<NodeOperationsOverviewOutput> {
   const appDb = resolveAppDb();
   const owned = await withTenantScope(
     appDb,
@@ -279,10 +300,15 @@ export async function listAccessibleNodeOperations(
           daoAddress: nodes.daoAddress,
           chainId: nodes.chainId,
           deployEnvs: nodes.deployEnvs,
+          repoSpecPath: nodes.repoSpecPath,
           createdAt: nodes.createdAt,
         })
         .from(nodes)
-        .where(eq(nodes.ownerUserId, userId))
+        .where(
+          onlyNodeId === null
+            ? eq(nodes.ownerUserId, userId)
+            : and(eq(nodes.ownerUserId, userId), eq(nodes.id, onlyNodeId))
+        )
         .orderBy(desc(nodes.createdAt))
         .limit(50)
   );
@@ -333,7 +359,9 @@ export async function listAccessibleNodeOperations(
             id: row.id,
             slug: row.slug,
             status: row.status as NodeStatus,
-            deployEnvs: row.deployEnvs,
+            // A lane is declared once the catalog has projected the node (`repo_spec_path` is set by the catalog
+            // reconcile). A wizard row before that carries only the column default, not a declaration.
+            deployEnvs: row.repoSpecPath ? row.deployEnvs : [],
           },
           homepageUrl
         ),

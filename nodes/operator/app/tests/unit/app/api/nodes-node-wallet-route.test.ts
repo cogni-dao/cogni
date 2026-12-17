@@ -224,7 +224,7 @@ beforeEach(() => {
     DEPLOY_ENVIRONMENT: "candidate-a",
   };
   mockFetchFileText.mockResolvedValue(
-    'schema_version: "0.1.4"\nnode_id: "x"\nintent:\n  name: spawny-boi\n'
+    `schema_version: "0.1.4"\nnode_id: "${NODE_ID}"\nintent:\n  name: spawny-boi\n`
   );
   mockFindByOwnerKey.mockResolvedValue([]);
   mockCreateOwned.mockResolvedValue({ id: PRIVY_ID, address: WALLET });
@@ -337,11 +337,47 @@ describe("POST /api/v1/nodes/[id]/node-wallet refusals", () => {
     expect(mockCreateOwned).not.toHaveBeenCalled();
   });
 
-  it("409s for a node that is not published", async () => {
-    dbState.current = baseRow({ status: "dao_formed" });
+  // SPEC_FACTS_NOT_STATUS (task.5504): the gate is the node page's Repo item, never the row status.
+  it("409s prereq_missing when the node repo has no repo-spec on main yet", async () => {
+    mockFetchFileText.mockResolvedValue(null);
     const res = await call();
     expect(res.status).toBe(409);
-    expect((await res.json()).error).toBe("invalid_state");
+    expect((await res.json()).error).toBe("prereq_missing");
+    expect(mockCreateOwned).not.toHaveBeenCalled();
+  });
+
+  it("409s repo_not_ready when the spec on main names a different node", async () => {
+    mockFetchFileText.mockResolvedValue(
+      'schema_version: "0.1.4"\nnode_id: "99999999-9999-4999-8999-999999999999"\nintent:\n  name: other\n'
+    );
+    const res = await call();
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe("repo_not_ready");
+    expect(mockCreateOwned).not.toHaveBeenCalled();
+    expect(dbState.patches).toEqual([]);
+  });
+
+  it.each([
+    "dao_formed",
+    "active",
+    "payments_ready",
+  ])("creates the wallet for a %s row whose repo-spec names the node", async (statusValue) => {
+    dbState.current = baseRow({ status: statusValue });
+    const res = await call();
+    expect(res.status).toBe(200);
+    expect(mockCreateOwned).toHaveBeenCalledTimes(1);
+  });
+
+  it("409s for a node whose spec lives under a path prefix (the writer edits the repo root)", async () => {
+    dbState.current = baseRow({
+      repoOwner: "cogni-dao",
+      repoName: "cogni",
+      repoSpecPath: "nodes/operator/.cogni/repo-spec.yaml",
+    });
+    const res = await call();
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe("unsupported_repo_spec_path");
+    expect(mockCreateOwned).not.toHaveBeenCalled();
   });
 });
 

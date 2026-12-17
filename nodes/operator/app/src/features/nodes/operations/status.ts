@@ -30,7 +30,9 @@ export function deriveNodeOperationsStatus(
   environments: readonly (NodeDeployState & { readonly declared: boolean })[]
 ): NodeOperationsStatus {
   if (formationStatus === "failed") return "needs_attention";
-  if (formationStatus !== "active") return "setting_up";
+  // SPEC_FACTS_NOT_STATUS (task.5504): only an observed lane decides health. A node whose lanes are not
+  // declared yet has nothing to observe, whatever its formation status says.
+  if (environments.length === 0) return "setting_up";
 
   const production = environments.find((item) => item.env === "production");
   if (!production?.declared) return "not_deployed";

@@ -3,7 +3,7 @@
 
 /**
  * Module: `@features/nodes/wizard/steps/NodeWalletCreate.client`
- * Purpose: The wizard's "Create node wallet" control (story.0083). The node owner's browser makes a
+ * Purpose: The "Create wallet" control inside the Node wallet row (story.0083). The node owner's browser makes a
  *   P-256 owner key, saves it as a recovery file, proves the file by loading it back, and only then
  *   asks the operator to create the wallet by sending the PUBLIC key.
  * Scope: One control. The private key lives only in local variables inside the click handlers and in the
@@ -220,7 +220,6 @@ export function NodeWalletCreate({
       <div className="flex items-start gap-3">
         <KeyRound className="mt-0.5 size-5 shrink-0 text-primary" />
         <div className="space-y-1">
-          <p className="font-medium">Create node wallet</p>
           <p className="text-muted-foreground">
             Your browser makes a key and saves it as{" "}
             <code>{recoveryFileName(slug)}</code>. The operator never sees it:
@@ -263,7 +262,7 @@ export function NodeWalletCreate({
       {phase === "IDLE" || phase === "ERROR" ? (
         <div className="flex flex-col gap-2 sm:flex-row">
           <Button type="button" onClick={startCreate} className="gap-2">
-            Create node wallet
+            Create wallet
           </Button>
           <Button type="button" variant="outline" onClick={useExistingFile}>
             I already have a recovery file

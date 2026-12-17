@@ -6,7 +6,7 @@
  * Purpose: Launch prompt copy affordance for the node wizard handoff. Fetches the canonical
  *   v2 launch pack at click time, validates it, and copies the prompt to the clipboard.
  * Scope: Client clipboard action only.
- * Links: src/features/nodes/launch-pack.ts, src/features/nodes/wizard/steps/HandoffStep.client.tsx
+ * Links: src/features/nodes/launch-pack.ts, src/features/nodes/setup/NodeFooter.tsx
  * @public
  */
 

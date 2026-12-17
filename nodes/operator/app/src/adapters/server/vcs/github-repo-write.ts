@@ -2739,6 +2739,25 @@ export class GitHubRepoWriter implements DeployPlanePort {
     }
   }
 
+  /** `main` head commit of a repo; null when the repo or branch is missing. Read-only. */
+  async getMainCommitSha(input: {
+    owner: string;
+    repo: string;
+  }): Promise<string | null> {
+    const octokit = await this.getOctokit(input.owner, input.repo);
+    try {
+      return await this.resolveCommitSha(
+        octokit,
+        input.owner,
+        input.repo,
+        "main"
+      );
+    } catch (error) {
+      if ((error as { status?: number })?.status === 404) return null;
+      throw error;
+    }
+  }
+
   async listDirectoryEntries(input: {
     owner: string;
     repo: string;

@@ -66,6 +66,7 @@ export {
 export { insertNetworkNode } from "./network-nodes";
 export { nextFreeNodePort } from "./node-port";
 export {
+  readSpecNodeId,
   readSpecOperatorWalletAddress,
   renderNodeWalletSpec,
   specNamesOperatorWallet,

@@ -3,14 +3,16 @@
 
 /**
  * Module: `@features/nodes/wizard/steps/PaymentActivationStep.client`
- * Purpose: Wizard-native payment activation for an external node.
+ * Purpose: The Payments item's action on the node page: four rows (Node wallet, Split, Activation PR, Production
+ *   build) that take the node from "no wallet" to payments live. It reads setup facts passed by the page and never
+ *   `nodes.status` (SPEC_FACTS_NOT_STATUS, task.5504).
  * Scope: Deploys the payment Split with the connected wallet, records it on the node row, then asks
  *   the operator GitHub App to open the node-repo PR that writes payment config into `.cogni/repo-spec.yaml`.
  *   Before that, "Read node repo-spec" asks the operator to read the wallet + DAO the node declares in its own
  *   repo-spec on main (POST payment-prereqs); the wizard never takes an address from the browser (bug.5656).
  * Side-effects: IO (wagmi transaction, PATCH node row, POST payment-prereqs + activation routes, clipboard)
  * Links: src/app/api/v1/nodes/[id]/payment-prereqs/route.ts, src/app/api/v1/nodes/[id]/activate-payments/route.ts,
- *   src/features/nodes/wizard/step-registry.tsx
+ *   src/features/nodes/setup/NodeSetupPanel.tsx, src/features/nodes/setup-facts.ts
  * @public
  */
 
@@ -25,9 +27,7 @@ import {
   SPLIT_TOTAL_ALLOCATION,
 } from "@cogni/operator-wallet";
 import {
-  AlertTriangle,
   CheckCircle,
-  Circle,
   Clipboard,
   ExternalLink,
   Loader2,
@@ -48,8 +48,8 @@ import {
 import { Button } from "@/components";
 
 import { LaunchPackCopyButton } from "../LaunchPackCopyButton.client";
-import { StepSection } from "../StepSection";
-import type { WizardStepProps } from "../types";
+import { ChecklistRow, type ChecklistState } from "../SetupChecklistRow";
+import type { PaymentsSetupFacts, WizardNode } from "../types";
 import { NodeWalletCreate } from "./NodeWalletCreate.client";
 
 /** Default payment activation economics: 95% provider top-up / 5% DAO margin. */
@@ -64,7 +64,6 @@ type SplitPhase =
   | "ERROR";
 
 type RepoActivationPhase = "IDLE" | "OPENING" | "DONE" | "ERROR";
-type ChecklistState = "done" | "working" | "todo" | "error";
 
 interface ActivationResult {
   readonly status: "pr_opened" | "no_changes";
@@ -197,46 +196,6 @@ Do:
 Do not mark payments ready unless repo-spec main and the production build both match the activated payment rail.`;
 }
 
-function ChecklistIcon({ state }: { readonly state: ChecklistState }) {
-  if (state === "done") {
-    return <CheckCircle className="mt-0.5 size-5 shrink-0 text-primary" />;
-  }
-  if (state === "working") {
-    return (
-      <Loader2 className="mt-0.5 size-5 shrink-0 animate-spin text-warning" />
-    );
-  }
-  if (state === "error") {
-    return <XCircle className="mt-0.5 size-5 shrink-0 text-destructive" />;
-  }
-  return <Circle className="mt-1 size-4 shrink-0 text-muted-foreground/70" />;
-}
-
-function ChecklistRow({
-  state,
-  title,
-  detail,
-  children,
-}: {
-  readonly state: ChecklistState;
-  readonly title: string;
-  readonly detail?: string;
-  readonly children?: ReactElement | null;
-}): ReactElement {
-  return (
-    <li className="flex items-start gap-3">
-      <ChecklistIcon state={state} />
-      <div className="min-w-0 flex-1">
-        <p className="font-medium">{title}</p>
-        {detail ? (
-          <p className="mt-0.5 text-muted-foreground text-sm">{detail}</p>
-        ) : null}
-        {children ? <div className="mt-2">{children}</div> : null}
-      </div>
-    </li>
-  );
-}
-
 function AddressRows({
   operatorWalletAddress,
   daoTreasuryAddress,
@@ -270,7 +229,15 @@ function AddressRows({
   );
 }
 
-export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
+interface PaymentActivationStepProps {
+  readonly node: WizardNode;
+  readonly setup: PaymentsSetupFacts;
+}
+
+export function PaymentActivationStep({
+  node,
+  setup,
+}: PaymentActivationStepProps): ReactElement {
   const { address: walletAddress } = useAccount();
   const router = useRouter();
   const patchedRef = useRef(false);
@@ -304,26 +271,22 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
 
   const hasOperator = !!node.operatorWalletAddress;
   const hasTreasury = !!node.daoAddress;
-  // bug.5656: ready means the operator READ the wallet from the node repo-spec (row is wallet_ready or
-  // later), not merely that the row has an address.
-  const walletRead =
-    node.status === "wallet_ready" ||
-    node.status === "payments_ready" ||
-    node.status === "active";
-  const isReady = hasOperator && hasTreasury && walletRead;
+  // bug.5656: the row's wallet column has ONE writer, payment-prereqs, which copies it from the node repo-spec on
+  // main. So a recorded wallet means the operator READ it (not merely that the row has an address).
+  const isReady = hasOperator && hasTreasury;
   const isInFlight =
     splitPhase === "DEPLOYING" || splitPhase === "AWAITING_CONFIRMATION";
   const effectiveSplitAddress = splitAddress ?? node.splitAddress;
   const splitIsDeployed = !!effectiveSplitAddress;
   const activationPrUrl =
     activationResult?.prUrl ?? node.paymentActivation?.activationPrUrl ?? null;
+  // Merged means the node repo-spec on main declares payments (or its activation PR merged).
   const activationPrIsMerged =
-    node.status === "active" ||
+    setup.paymentsInSpec ||
     node.paymentActivation?.repoSpecActive === true ||
     node.paymentActivation?.activationPrState === "merged";
-  const activationIsReady =
-    node.status === "active" ||
-    node.paymentActivation?.productionMatchesSource === true;
+  // NO_FALSE_READY: ready means the spec declares payments AND production serves that build.
+  const activationIsReady = setup.state === "done";
   const repoWriteIsDone =
     repoPhase === "DONE" ||
     activationPrIsMerged ||
@@ -334,10 +297,7 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
     !!activationResult ||
     node.paymentActivation?.activationPrState != null;
   const canDeploySplit =
-    isReady &&
-    splitPhase === "IDLE" &&
-    node.status === "wallet_ready" &&
-    !!walletAddress;
+    isReady && splitPhase === "IDLE" && !node.splitAddress && !!walletAddress;
 
   const { operatorAllocation, treasuryAllocation } = calculateSplitAllocations(
     numberToPpm(DEFAULT_MARKUP_FACTOR),
@@ -609,7 +569,7 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
     window.setTimeout(() => setCopied(null), 2000);
   };
 
-  const prereqState: ChecklistState = isReady ? "done" : "todo";
+  const walletState: ChecklistState = isReady ? "done" : "todo";
   const splitState: ChecklistState =
     splitPhase === "ERROR"
       ? "error"
@@ -637,9 +597,7 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
     ? "The live node is serving the activated repo-spec."
     : activationPrIsMerged
       ? "Waiting for production promotion and /version verification."
-      : activationPrIsStarted
-        ? "Runs after the activation PR lands."
-        : "Runs after the activation PR lands.";
+      : "Runs after the activation PR lands.";
 
   const prDetail = activationIsReady
     ? "Repo-spec main and production both match."
@@ -648,6 +606,12 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
       : activationPrIsStarted
         ? "Operator is driving the repo-spec PR."
         : "Starts automatically after the Split deploy.";
+
+  const walletDetail = isReady
+    ? "Wallet and DAO treasury were read from the node repo-spec on main."
+    : setup.walletInSpec
+      ? "Declared in the node repo-spec. Read it to record it; the operator never takes an address from this page."
+      : "Create the wallet here. Its repo-spec PR writes operator_wallet.address; merge it to main, then read it here.";
 
   const handleReset = () => {
     resetWrite();
@@ -661,218 +625,136 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
   };
 
   return (
-    <StepSection
-      title={
-        activationIsReady
-          ? "Payments ready"
-          : repoWriteIsDone
-            ? "Payment activation in progress"
-            : "Activate payments"
-      }
-    >
-      <div className="space-y-5 text-sm">
-        <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/30 p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="font-medium">{node.slug}</p>
-            <code className="break-all text-muted-foreground text-xs">
-              {node.id}
-            </code>
-          </div>
-          <div className="flex flex-wrap gap-3">
-            {node.nodeRepoUrl ? (
-              <a
-                href={node.nodeRepoUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 text-primary hover:underline"
-              >
-                Node repo
-                <ExternalLink className="size-3.5" />
-              </a>
-            ) : null}
-            {node.repoSpecUrl ? (
-              <a
-                href={node.repoSpecUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 text-primary hover:underline"
-              >
-                Repo spec
-                <ExternalLink className="size-3.5" />
-              </a>
-            ) : null}
-          </div>
-        </div>
-
-        <ol className="space-y-4 rounded-md border border-border bg-muted/20 p-4">
-          <ChecklistRow
-            state={prereqState}
-            title="Wallet address declared"
-            detail={
-              isReady
-                ? "Wallet and DAO treasury were read from the node repo-spec on main."
-                : "Create the node wallet here (its repo-spec PR writes operator_wallet.address), merge it to main, then read it here."
-            }
-          />
-          <ChecklistRow
-            state={splitState}
-            title="Payment contract deployed"
-            detail={
-              splitIsDeployed
-                ? "Split receiving address is recorded."
-                : isInFlight
-                  ? "Waiting on the Base transaction."
-                  : "Deploy the Split from this wizard."
-            }
-          />
-          <ChecklistRow
-            state={prState}
-            title="Activation PR finished"
-            detail={prDetail}
-          >
-            {activationPrUrl ? (
-              <a
-                href={activationPrUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 text-primary hover:underline"
-              >
-                View PR
-                <ExternalLink className="size-3.5" />
-              </a>
-            ) : null}
-          </ChecklistRow>
-          <ChecklistRow
-            state={productionState}
-            title="Production build deployed"
-            detail={productionDetail}
-          />
-        </ol>
-
-        {!isReady ? (
-          <div className="space-y-4">
-            <div className="flex items-start gap-2 text-muted-foreground">
-              <AlertTriangle className="mt-0.5 size-5 shrink-0 text-destructive" />
-              <div>
-                <p className="font-medium text-foreground">
-                  Payment prerequisites are not ready yet
-                </p>
-                <p>
-                  The node declares its own operator wallet in its repo-spec.
-                  The operator reads it from main; it never takes an address
-                  from this page.
-                </p>
-              </div>
-            </div>
-
-            <AddressRows
-              operatorWalletAddress={
-                gitAddresses?.operatorWalletAddress ??
-                node.operatorWalletAddress
-              }
-              daoTreasuryAddress={gitAddresses?.daoAddress ?? node.daoAddress}
-              operatorAllocation={operatorAllocation}
-              treasuryAllocation={treasuryAllocation}
-            />
-
-            {readError ? (
-              <p className="text-destructive" role="alert">
-                {readError}
-              </p>
-            ) : null}
-
-            {node.status === "published" && !node.operatorWalletAddress ? (
-              <NodeWalletCreate
-                nodeId={node.id}
-                slug={node.slug}
-                nodeRepoUrl={node.nodeRepoUrl}
-                pendingWalletAddress={node.pendingNodeWalletAddress ?? null}
+    <div className="space-y-4 text-sm">
+      <ol className="space-y-4 rounded-md border border-border bg-muted/20 p-4">
+        <ChecklistRow
+          state={walletState}
+          title="Node wallet"
+          detail={walletDetail}
+        >
+          {!isReady ? (
+            <div className="space-y-4">
+              <AddressRows
+                operatorWalletAddress={
+                  gitAddresses?.operatorWalletAddress ??
+                  node.operatorWalletAddress
+                }
+                daoTreasuryAddress={gitAddresses?.daoAddress ?? node.daoAddress}
+                operatorAllocation={operatorAllocation}
+                treasuryAllocation={treasuryAllocation}
               />
-            ) : null}
 
-            <Button
-              type="button"
-              onClick={readNodeRepoSpec}
-              disabled={readPhase === "READING"}
-              className="w-full gap-2"
-            >
-              {readPhase === "READING" ? (
-                <Loader2 className="size-4 animate-spin" />
+              {readError ? (
+                <p className="text-destructive" role="alert">
+                  {readError}
+                </p>
               ) : null}
-              Read node repo-spec
-            </Button>
 
-            <div className="flex flex-col gap-2 sm:flex-row">
+              {!setup.walletInSpec && !node.operatorWalletAddress ? (
+                <NodeWalletCreate
+                  nodeId={node.id}
+                  slug={node.slug}
+                  nodeRepoUrl={node.nodeRepoUrl}
+                  pendingWalletAddress={node.pendingNodeWalletAddress ?? null}
+                />
+              ) : null}
+
               <Button
                 type="button"
-                variant="outline"
-                onClick={() => copyText(setupPrompt, "setup")}
-                className="gap-2"
+                onClick={readNodeRepoSpec}
+                disabled={readPhase === "READING"}
+                className="w-full gap-2"
               >
-                {copied === "setup" ? (
-                  <CheckCircle className="size-4" />
-                ) : (
-                  <Clipboard className="size-4" />
-                )}
-                {copied === "setup" ? "Copied" : "Copy AI-dev setup prompt"}
+                {readPhase === "READING" ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : null}
+                Read node repo-spec
               </Button>
-              <LaunchPackCopyButton nodeId={node.id} variant="secondary" />
-            </div>
-          </div>
-        ) : null}
 
-        {isReady && !splitIsDeployed ? (
-          <div className="space-y-4">
-            <AddressRows
-              operatorWalletAddress={node.operatorWalletAddress}
-              daoTreasuryAddress={node.daoAddress}
-              operatorAllocation={operatorAllocation}
-              treasuryAllocation={treasuryAllocation}
-            />
-
-            <div className="rounded-md border border-border bg-muted/30 p-4">
-              <div className="flex items-start gap-3">
-                <Wallet className="mt-0.5 size-5 shrink-0 text-primary" />
-                <div className="space-y-1">
-                  <p className="font-medium">What your wallet confirms</p>
-                  <p className="text-muted-foreground">
-                    One Base transaction deploys a 0xSplits contract. Your
-                    wallet pays gas and is recorded as the creator; the node DAO
-                    becomes the Split controller and the node wallet is a
-                    recipient. This does not make your wallet the node owner or
-                    treasury.
-                  </p>
-                </div>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => copyText(setupPrompt, "setup")}
+                  className="gap-2"
+                >
+                  {copied === "setup" ? (
+                    <CheckCircle className="size-4" />
+                  ) : (
+                    <Clipboard className="size-4" />
+                  )}
+                  {copied === "setup" ? "Copied" : "Copy AI-dev setup prompt"}
+                </Button>
+                <LaunchPackCopyButton nodeId={node.id} variant="secondary" />
               </div>
             </div>
+          ) : null}
+        </ChecklistRow>
 
-            <Button
-              type="button"
-              onClick={handleDeploy}
-              disabled={!canDeploySplit}
-              className="w-full gap-2"
-            >
-              {isInFlight ? <Loader2 className="size-4 animate-spin" /> : null}
-              {!walletAddress
-                ? "Connect wallet to deploy Split"
-                : "Deploy payment Split"}
-            </Button>
-          </div>
-        ) : null}
+        <ChecklistRow
+          state={splitState}
+          title="Split"
+          detail={
+            splitIsDeployed
+              ? "Split receiving address is recorded."
+              : isInFlight
+                ? "Waiting on the Base transaction."
+                : "Deploy the Split from this page."
+          }
+        >
+          {isReady && !splitIsDeployed ? (
+            <div className="space-y-4">
+              <AddressRows
+                operatorWalletAddress={node.operatorWalletAddress}
+                daoTreasuryAddress={node.daoAddress}
+                operatorAllocation={operatorAllocation}
+                treasuryAllocation={treasuryAllocation}
+              />
 
-        {isInFlight ? (
-          <div className="flex flex-col items-center gap-3 py-4">
-            <Loader2 className="size-8 animate-spin text-primary" />
-            <p className="text-muted-foreground">
-              {splitPhase === "DEPLOYING"
-                ? "Confirm the Base transaction in your wallet."
-                : "Waiting for the transaction to confirm on Base."}
-            </p>
-          </div>
-        ) : null}
+              <div className="rounded-md border border-border bg-muted/30 p-4">
+                <div className="flex items-start gap-3">
+                  <Wallet className="mt-0.5 size-5 shrink-0 text-primary" />
+                  <div className="space-y-1">
+                    <p className="font-medium">What your wallet confirms</p>
+                    <p className="text-muted-foreground">
+                      One Base transaction deploys a 0xSplits contract. Your
+                      wallet pays gas and is recorded as the creator; the node
+                      DAO becomes the Split controller and the node wallet is a
+                      recipient. This does not make your wallet the node owner
+                      or treasury.
+                    </p>
+                  </div>
+                </div>
+              </div>
 
-        {splitIsDeployed ? (
-          <div className="space-y-4">
+              <Button
+                type="button"
+                onClick={handleDeploy}
+                disabled={!canDeploySplit}
+                className="w-full gap-2"
+              >
+                {isInFlight ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : null}
+                {!walletAddress
+                  ? "Connect wallet to deploy Split"
+                  : "Deploy payment Split"}
+              </Button>
+            </div>
+          ) : null}
+
+          {isInFlight ? (
+            <div className="flex flex-col items-center gap-3 py-4">
+              <Loader2 className="size-8 animate-spin text-primary" />
+              <p className="text-muted-foreground">
+                {splitPhase === "DEPLOYING"
+                  ? "Confirm the Base transaction in your wallet."
+                  : "Waiting for the transaction to confirm on Base."}
+              </p>
+            </div>
+          ) : null}
+
+          {splitIsDeployed ? (
             <div className="space-y-2 rounded-md border border-border bg-muted/40 p-4 text-sm">
               <p>
                 <span className="font-medium">Split receiving address:</span>{" "}
@@ -887,77 +769,90 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
                 </p>
               ) : null}
             </div>
+          ) : null}
+        </ChecklistRow>
 
-            {repoPhase === "OPENING" ? (
-              <div className="flex items-center gap-3 rounded-md border border-border bg-muted/40 p-4">
-                <Loader2 className="size-5 animate-spin text-primary" />
-                <p className="text-muted-foreground">
-                  Opening the activation PR in the node repo...
-                </p>
-              </div>
-            ) : null}
-
-            {repoWriteIsDone ? (
-              <div className="flex flex-col gap-3 rounded-md border border-border bg-muted/40 p-4 sm:flex-row sm:items-center sm:justify-between">
-                <p className="font-medium">
-                  {activationIsReady
-                    ? "Payments are live"
-                    : "Final handoff ready"}
-                </p>
-                {!activationIsReady ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => copyText(activationHandoffPrompt, "handoff")}
-                    className="gap-2"
-                  >
-                    {copied === "handoff" ? (
-                      <CheckCircle className="size-4" />
-                    ) : (
-                      <Clipboard className="size-4" />
-                    )}
-                    {copied === "handoff" ? "Copied" : "Copy agent handoff"}
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
-        {splitPhase === "ERROR" || repoPhase === "ERROR" ? (
-          <div className="space-y-3">
-            <div className="flex items-center gap-2 text-destructive">
-              <XCircle className="size-5" />
-              <span className="font-medium">
-                Payment activation hit an error
-              </span>
-            </div>
-            <p className="text-muted-foreground">{errorMessage}</p>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              {repoPhase === "ERROR" && splitIsDeployed ? (
+        <ChecklistRow state={prState} title="Activation PR" detail={prDetail}>
+          {activationPrUrl ||
+          repoPhase === "OPENING" ||
+          (repoWriteIsDone && !activationIsReady) ? (
+            <div className="space-y-3">
+              {repoPhase === "OPENING" ? (
+                <div className="flex items-center gap-3 rounded-md border border-border bg-muted/40 p-4">
+                  <Loader2 className="size-5 animate-spin text-primary" />
+                  <p className="text-muted-foreground">
+                    Opening the activation PR in the node repo...
+                  </p>
+                </div>
+              ) : null}
+              {activationPrUrl ? (
+                <a
+                  href={activationPrUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-primary hover:underline"
+                >
+                  View PR
+                  <ExternalLink className="size-3.5" />
+                </a>
+              ) : null}
+              {repoWriteIsDone && !activationIsReady ? (
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={openActivationPr}
-                  className="w-full"
+                  onClick={() => copyText(activationHandoffPrompt, "handoff")}
+                  className="gap-2"
                 >
-                  Try opening activation PR again
-                </Button>
-              ) : null}
-              {splitPhase === "ERROR" ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={handleReset}
-                  className="w-full"
-                >
-                  Try Split deploy again
+                  {copied === "handoff" ? (
+                    <CheckCircle className="size-4" />
+                  ) : (
+                    <Clipboard className="size-4" />
+                  )}
+                  {copied === "handoff" ? "Copied" : "Copy agent handoff"}
                 </Button>
               ) : null}
             </div>
+          ) : null}
+        </ChecklistRow>
+
+        <ChecklistRow
+          state={productionState}
+          title="Production build"
+          detail={productionDetail}
+        />
+      </ol>
+
+      {splitPhase === "ERROR" || repoPhase === "ERROR" ? (
+        <div className="space-y-3">
+          <div className="flex items-center gap-2 text-destructive">
+            <XCircle className="size-5" />
+            <span className="font-medium">Payment activation hit an error</span>
           </div>
-        ) : null}
-      </div>
-    </StepSection>
+          <p className="text-muted-foreground">{errorMessage}</p>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            {repoPhase === "ERROR" && splitIsDeployed ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={openActivationPr}
+                className="w-full"
+              >
+                Try opening activation PR again
+              </Button>
+            ) : null}
+            {splitPhase === "ERROR" ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleReset}
+                className="w-full"
+              >
+                Try Split deploy again
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 }

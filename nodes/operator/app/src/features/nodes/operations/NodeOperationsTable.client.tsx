@@ -293,7 +293,11 @@ function NodeDetails({
           Deployments
         </h3>
         {deployment.state === "available" ? (
-          <DeploymentEnvironmentMatrix rows={rows} showCompute />
+          <DeploymentEnvironmentMatrix
+            rows={rows}
+            showCompute
+            emptyLabel="Not declared yet"
+          />
         ) : (
           <p className="text-muted-foreground text-sm">Unavailable</p>
         )}
@@ -646,8 +650,11 @@ export function NodeOperationsTable({
 export function NodeOperationsDetail({
   node,
   deploymentControls,
+  setupSummary,
 }: {
   readonly node: NodeOperationsOverview;
+  /** The node page's "Setup N of M" progress, shown beside the health. */
+  readonly setupSummary?: string | undefined;
   readonly deploymentControls?:
     | {
         readonly nodeId: string;
@@ -667,7 +674,14 @@ export function NodeOperationsDetail({
             >
               {node.title}
             </h1>
-            <StatusLabel node={node} />
+            <div className="flex flex-wrap items-center gap-x-3">
+              <StatusLabel node={node} />
+              {setupSummary ? (
+                <span className="text-muted-foreground text-sm">
+                  {setupSummary}
+                </span>
+              ) : null}
+            </div>
           </div>
         </div>
         {node.modules.deployment.state === "available" &&

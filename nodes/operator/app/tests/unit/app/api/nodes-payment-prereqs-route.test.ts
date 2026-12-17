@@ -411,29 +411,73 @@ describe("POST /api/v1/nodes/[id]/payment-prereqs", () => {
     expect(dbState.patch).toBeUndefined();
   });
 
-  it.each([
-    "payments_ready",
-    "active",
-  ])("%s: 200 no change without reading git", async (statusValue) => {
-    dbState.current = baseRow({ status: statusValue });
-    const { status, body } = await call();
-    expect(status).toBe(200);
-    expect(body.outcome).toBe("no_change");
-    expect(mockFetchFileText).not.toHaveBeenCalled();
-    expect(dbState.patch).toBeUndefined();
-    expect(terminalEvent()).toMatchObject({ outcome: "no_change" });
-  });
-
+  // SPEC_FACTS_NOT_STATUS (task.5504): the row status gates nothing. Any status other than `published`
+  // records only its NULL columns and never moves the status.
   it.each([
     "dao_pending",
     "dao_formed",
+    "wallet_ready",
+    "payments_ready",
+    "active",
     "failed",
-  ])("%s: 409 invalid_state", async (statusValue) => {
+  ])("%s + empty row columns: reads git, records the NULL columns, status unchanged", async (statusValue) => {
     dbState.current = baseRow({ status: statusValue });
     const { status, body } = await call();
+
+    expect(status).toBe(200);
+    expect(body.outcome).toBe("recorded");
+    expect(mockFetchFileText).toHaveBeenCalledTimes(1);
+    expect(dbState.patch).toMatchObject({
+      operatorWalletAddress: WALLET,
+      daoAddress: DAO,
+      pluginAddress: PLUGIN,
+      signalAddress: SIGNAL,
+    });
+    expect(dbState.patch).not.toHaveProperty("status");
+    // The write is conditional on the status that was read and on every target column still being NULL.
+    expect(dbState.updateWhere?.params).toContain(statusValue);
+    expect(dbState.updateWhere?.sql).toContain(
+      '"operator_wallet_address" is null'
+    );
+    expect(dbState.updateWhere?.sql).toContain('"dao_address" is null');
+    expect(terminalEvent()).toMatchObject({
+      outcome: "recorded",
+      previousStatus: statusValue,
+      nextStatus: statusValue,
+    });
+  });
+
+  it("active + addresses already equal git: 200 unchanged, no write", async () => {
+    dbState.current = baseRow({
+      status: "active",
+      operatorWalletAddress: WALLET,
+      daoAddress: DAO,
+      pluginAddress: PLUGIN,
+      signalAddress: SIGNAL,
+    });
+    const { status, body } = await call();
+    expect(status).toBe(200);
+    expect(body.outcome).toBe("unchanged");
+    expect(dbState.patch).toBeUndefined();
+  });
+
+  it("active + a differing row wallet: still 409 prereq_mismatch", async () => {
+    dbState.current = baseRow({
+      status: "active",
+      operatorWalletAddress: "0x4444444444444444444444444444444444444444",
+    });
+    const { status, body } = await call();
     expect(status).toBe(409);
-    expect(body.error).toBe("invalid_state");
-    expect(mockFetchFileText).not.toHaveBeenCalled();
+    expect(body.error).toBe("prereq_mismatch");
+    expect(dbState.patch).toBeUndefined();
+  });
+
+  it("a dao_pending row with no repo-spec yet: 409 prereq_missing, no write", async () => {
+    dbState.current = baseRow({ status: "dao_pending" });
+    mockFetchFileText.mockResolvedValue(null);
+    const { status, body } = await call();
+    expect(status).toBe(409);
+    expect(body).toEqual({ error: "prereq_missing", missingKey: "repo-spec" });
     expect(dbState.patch).toBeUndefined();
   });
 

@@ -16,8 +16,11 @@
  *   - NO_BALANCE_GATE: activation never checks token inventory — nothing is pre-minted, so a zero
  *     balance is expected and correct.
  *   - GH_APP_INSTALL_REQUIRED, NODE_SOVEREIGNTY (PR only; never force-push to node main).
- *   - SINGLE_HOME: targets the node's OWN repo (`NODE_MINT_OWNER`/slug), writes ONLY
- *     `.cogni/repo-spec.yaml`.
+ *   - SINGLE_HOME: targets the node's OWN repo through the shared locator `resolveNodeSpecLocation` (the same one
+ *     the node page and the other setup routes read), writes ONLY the repo-root `.cogni/repo-spec.yaml`; a spec
+ *     under a path prefix is 409 `unsupported_repo_spec_path`.
+ *   - SPEC_FACTS_NOT_STATUS (task.5504): the row's `status` gates nothing. DAO, token and chain come from the row
+ *     when set, else from the repo-spec's `governance` block.
  *   - VENDORED_DISTRIBUTOR: pins the 1inch CumulativeMerkleDrop v1 claim pattern (the contract the
  *     deploy path actually vendors + verifies). The required
  *     `distributorAddress` (deployed by the OWNER'S wallet from the vendored
@@ -40,6 +43,7 @@
 
 import { CUMULATIVE_MERKLE_DISTRIBUTOR_ABI } from "@cogni/cogni-contracts";
 import { CHAINS } from "@cogni/node-shared";
+import { parseRepoSpec } from "@cogni/repo-spec";
 import { NextResponse } from "next/server";
 import { type Address, createPublicClient, getAddress, http } from "viem";
 import { base, sepolia } from "viem/chains";
@@ -57,7 +61,13 @@ import {
   EXECUTE_PERMISSION_ID,
 } from "@/features/governance/lib/proposal-abis";
 import { nodeIdOrSlug } from "@/features/nodes/node-lookup";
-import { type NodeStatus, nodes } from "@/shared/db/nodes";
+import {
+  deriveSetupFacts,
+  isRootSpecLocation,
+  resolveNodeSpecLocation,
+  specReadFromText,
+} from "@/features/nodes/setup-facts";
+import { nodes } from "@/shared/db/nodes";
 import { serverEnv } from "@/shared/env";
 import {
   createRequestContext,
@@ -117,12 +127,6 @@ function checksummedAddress(value: string): Address | null {
   }
 }
 
-function canWriteDistributionActivation(status: NodeStatus): boolean {
-  return ["published", "wallet_ready", "payments_ready", "active"].includes(
-    status
-  );
-}
-
 export async function POST(
   request: Request,
   routeArgs: RouteParams
@@ -180,16 +184,6 @@ async function handleActivateDistributions(
       { status: 503 }
     );
   }
-  const mintOwner = env.NODE_MINT_OWNER;
-  if (!mintOwner) {
-    return NextResponse.json(
-      {
-        error: "operator not configured for node minting",
-        reason: "NODE_MINT_OWNER required (env-scoped node-repo owner)",
-      },
-      { status: 503 }
-    );
-  }
 
   const db = resolveServiceDb();
   const existing = await db
@@ -221,23 +215,67 @@ async function handleActivateDistributions(
     }
   }
 
-  const status = node.status as NodeStatus;
-  if (!canWriteDistributionActivation(status)) {
+  // SPEC_FACTS_NOT_STATUS (task.5504): the row's `status` gates nothing. The node's own repo-spec (the same
+  // locator the page and the other setup routes read) must exist, and DAO / token / chain come from the row
+  // when it has them, else from the repo-spec's governance block.
+  const location = resolveNodeSpecLocation(node, env.NODE_MINT_OWNER);
+  if (!location) {
     return NextResponse.json(
       {
-        error: "invalid state for distribution activation",
+        error: "operator not configured for node minting",
+        reason: "NODE_MINT_OWNER required (env-scoped node-repo owner)",
+      },
+      { status: 503 }
+    );
+  }
+  if (!isRootSpecLocation(location)) {
+    return NextResponse.json(
+      {
+        error: "unsupported_repo_spec_path",
         reason:
-          "distribution activation requires an existing node repo; it does not replay DAO formation",
-        currentStatus: node.status,
+          "distribution activation writes the repo-root .cogni/repo-spec.yaml; this node's spec lives under a path prefix",
       },
       { status: 409 }
     );
   }
+  const writer = createNodeRepoWriter(env);
+  let specText: string | null;
+  try {
+    specText = await writer.fetchFileText({
+      owner: location.owner,
+      repo: location.repo,
+      path: location.path,
+      ref: "main",
+    });
+  } catch {
+    // Fixed reason: upstream error text can embed hosts or credentials.
+    return NextResponse.json(
+      { error: "node repo-spec read failed", reason: "repo_spec_unreadable" },
+      { status: 502 }
+    );
+  }
+  if (specText === null) {
+    return NextResponse.json(
+      {
+        error: "invalid state for distribution activation",
+        reason:
+          "distribution activation requires the node repo with its repo-spec on main; it does not replay DAO formation",
+      },
+      { status: 409 }
+    );
+  }
+  const facts = deriveSetupFacts(specReadFromText(specText, parseRepoSpec), {
+    chainId: node.chainId,
+    daoAddress: node.daoAddress,
+    pluginAddress: node.pluginAddress,
+    tokenAddress: node.tokenAddress,
+    operatorWalletAddress: node.operatorWalletAddress,
+  });
 
   const tokenAddress = checksummedAddress(
-    parsed.data.tokenAddress ?? node.tokenAddress ?? ""
+    parsed.data.tokenAddress ?? facts.tokenAddress ?? ""
   );
-  const daoAddress = checksummedAddress(node.daoAddress ?? "");
+  const daoAddress = checksummedAddress(facts.daoAddress ?? "");
   if (!daoAddress) {
     return NextResponse.json(
       {
@@ -282,9 +320,9 @@ async function handleActivateDistributions(
   }
   if (
     parsed.data.tokenAddress &&
-    node.tokenAddress &&
+    facts.tokenAddress &&
     tokenAddress.toLowerCase() !==
-      checksummedAddress(node.tokenAddress)?.toLowerCase()
+      checksummedAddress(facts.tokenAddress)?.toLowerCase()
   ) {
     return NextResponse.json(
       {
@@ -327,14 +365,14 @@ async function handleActivateDistributions(
   // Verify the ARBITRARY node's token/DAO against ITS OWN chain — not the
   // operator's governance config. Select the viem chain from node.chainId.
   const viemChain =
-    node.chainId == null ? null : VIEM_CHAINS_BY_ID[node.chainId];
+    facts.chainId == null ? null : VIEM_CHAINS_BY_ID[facts.chainId];
   if (!viemChain) {
     return NextResponse.json(
       {
         error: "unsupported chain for distribution verification",
         reason:
-          "node.chainId is null or not a supported chain (8453 base, 11155111 sepolia)",
-        chainId: node.chainId,
+          "the node chain id is unknown or not a supported chain (8453 base, 11155111 sepolia)",
+        chainId: facts.chainId,
       },
       { status: 409 }
     );
@@ -349,7 +387,7 @@ async function handleActivateDistributions(
       slug: node.slug,
       tokenAddress,
       emissionsHolderAddress,
-      chainId: node.chainId,
+      chainId: facts.chainId,
     },
     "activate-distributions: activation requested"
   );
@@ -372,7 +410,7 @@ async function handleActivateDistributions(
         routeId: ctx.routeId,
         nodeId: node.id,
         slug: node.slug,
-        chainId: node.chainId,
+        chainId: facts.chainId,
         hasTokenCode: Boolean(tokenCode && tokenCode !== "0x"),
         hasHolderCode: Boolean(holderCode && holderCode !== "0x"),
         daoIsEmissionsHolder: true,
@@ -529,7 +567,7 @@ async function handleActivateDistributions(
         routeId: ctx.routeId,
         nodeId: node.id,
         slug: node.slug,
-        chainId: node.chainId,
+        chainId: facts.chainId,
         tokenAddress,
         emissionsHolderAddress,
         err: reason,
@@ -543,12 +581,11 @@ async function handleActivateDistributions(
     );
   }
 
-  const writer = createNodeRepoWriter(env);
   let result: Awaited<ReturnType<typeof writer.openDistributionActivationPr>>;
   try {
     result = await writer.openDistributionActivationPr({
-      owner: mintOwner,
-      repo: node.slug,
+      owner: location.owner,
+      repo: location.repo,
       slug: node.slug,
       tokenAddress,
       emissionsHolderAddress,
@@ -583,7 +620,7 @@ async function handleActivateDistributions(
       routeId: ctx.routeId,
       nodeId: node.id,
       slug: node.slug,
-      chainId: node.chainId,
+      chainId: facts.chainId,
       status: result.status,
       prNumber: "prNumber" in result ? result.prNumber : undefined,
     },
