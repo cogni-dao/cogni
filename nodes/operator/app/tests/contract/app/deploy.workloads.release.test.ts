@@ -31,6 +31,7 @@ const store = vi.hoisted(() => ({
   getDesired: vi.fn(),
   listDesired: vi.fn(),
   attemptsFor: vi.fn(),
+  getSelection: vi.fn(),
   getRelease: vi.fn(),
 }));
 const authz = vi.hoisted(() => ({ check: vi.fn(), present: true }));
