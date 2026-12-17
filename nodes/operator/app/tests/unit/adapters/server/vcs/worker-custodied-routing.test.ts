@@ -296,10 +296,12 @@ describe("fixed worker service adapter", () => {
   });
   it("rolls back the receipt candidate only, preserving later namespace and comment changes", async () => {
     await writer().reconcileNodeInfra(input);
-    live = `${live.replace(
-      '"cogni-preview":',
-      '"cogni-extra":"preserve exact", "cogni-preview":'
+    const withLaterNamespace = `${live.replace(
+      '"cogni-candidate-a":',
+      '"cogni-extra":"preserve exact", "cogni-candidate-a":'
     )}# later image/source namespace changes\n`;
+    expect(withLaterNamespace).toContain('"cogni-extra":"preserve exact"');
+    live = withLaterNamespace;
     head = OTHER;
     texts.set(OTHER, live);
     const current = live;
@@ -308,6 +310,7 @@ describe("fixed worker service adapter", () => {
       rollbackReceipt: PUB,
     });
     expect(result).toMatchObject({ status: "git_published", receipt: null });
+    expect(live).toContain('"cogni-extra":"preserve exact"');
     expect(live).toBe(selectCandidate(current, old));
   });
   it("refuses rollback after candidate drift", async () => {
@@ -380,14 +383,12 @@ describe("canonical pair validation and promotion selection", () => {
   ])("denies invalid identity/address pair: %s", (csv) =>
     expect(() => candidateAliases(csv)).toThrow());
   it("denies duplicate namespaces, duplicate YAML keys and wrong resource identity", () => {
-    expect(() =>
-      readWorkerPatch(
-        canonical.replace(
-          '"cogni-preview":',
-          '"cogni-candidate-a":"", "cogni-preview":'
-        )
-      )
-    ).toThrow();
+    const duplicateNamespace = canonical.replace(
+      '"cogni-candidate-a":',
+      '"cogni-candidate-a":"", "cogni-candidate-a":'
+    );
+    expect(duplicateNamespace).not.toBe(canonical);
+    expect(() => readWorkerPatch(duplicateNamespace)).toThrow(/duplicate/i);
     expect(() => readWorkerPatch(`${canonical}kind: ConfigMap\n`)).toThrow();
     expect(() =>
       readWorkerPatch(
@@ -425,12 +426,16 @@ describe("canonical pair validation and promotion selection", () => {
         }
       );
     const extra = original.replace(
-      '"cogni-preview":',
-      `${JSON.stringify({ "cogni-extra": 'a\\b "quoted"' }).slice(1, -1)},"cogni-preview":`
+      '"cogni-candidate-a":',
+      `${JSON.stringify({ "cogni-extra": 'a\\b "quoted"' }).slice(1, -1)},"cogni-candidate-a":`
     );
+    expect(extra).not.toBe(original);
+    expect(extra).toContain('"cogni-extra"');
     const published = addApprovedCandidate(extra, canonical);
     expect(selectCandidate(published, old)).toBe(extra);
-    expect(readWorkerPatch(run(published, canonical, extra)).selected).toBe(
+    const preserved = run(published, canonical, extra);
+    expect(preserved).toContain('"cogni-extra"');
+    expect(readWorkerPatch(preserved).selected).toBe(
       readWorkerPatch(published).selected
     );
     expect(run(original, canonical, canonical)).toBe(original);

@@ -41,6 +41,8 @@ type Evaluation = {
 };
 const mod = (await import("../../../scripts/vm-health-snapshot.mjs")) as {
   POLICY: typeof policy;
+  ENVS: string[];
+  DEFAULT_ENVS: string[];
   SIGNAL_SERIES: Record<string, string>;
   FAMILIES: Record<string, unknown>;
   evaluate: (input: unknown) => Evaluation;
@@ -102,6 +104,8 @@ const {
   render,
   vmExitCode,
   summarizeConsumers,
+  ENVS,
+  DEFAULT_ENVS,
   parseArgs,
 } = mod;
 
@@ -580,11 +584,9 @@ describe("vm-health diagnostics", () => {
   });
 
   it("rejects unknown envs and flags before any query is built", () => {
-    expect(parseArgs([]).envs).toEqual([
-      "production",
-      "preview",
-      "candidate-a",
-    ]);
+    expect(DEFAULT_ENVS).toEqual(["production", "candidate-a"]);
+    expect(ENVS).toEqual(["production", "preview", "candidate-a"]);
+    expect(parseArgs([]).envs).toEqual(["production", "candidate-a"]);
     expect(parseArgs(["preview", "--json"])).toEqual({
       json: true,
       envs: ["preview"],

@@ -77,7 +77,16 @@ for pair in "${PAIRS[@]}"; do
     || fail "lane-local database name drift: $pair"
 done
 echo '[current] every committed lane is resident; historical rollback coverage follows'
-LANE_DB_RESIDENCY_PINNED=("poly/candidate-a" "poly/preview" "red/candidate-a" "toks5/preview")
+HIST_AKASH_PAIRS=()
+for pair in "${PAIRS[@]}"; do
+  node="${pair%%/*}"; lane="${pair##*/}"
+  if [ "$(control_env_for "$lane" "$node")" != "$lane" ]; then
+    HIST_AKASH_PAIRS+=("$pair")
+  fi
+done
+[ "${#HIST_AKASH_PAIRS[@]}" -ge 2 ] \
+  || fail "expected at least 2 historical Akash rollback pairs from $CATALOG_DIR, got ${#HIST_AKASH_PAIRS[@]}"
+LANE_DB_RESIDENCY_PINNED=("${HIST_AKASH_PAIRS[@]}")
 
 # ── 1. INERT: every lane keeps the host it has today ─────────────────────────────
 # THE PRE-RESOLVER DERIVATION, spelled out once here as the baseline: the DSN's host is the
@@ -97,7 +106,7 @@ done
 
 # ── 2. THE CELL: pinned -> control env, unpinned -> the lane itself ──────────────
 echo "[2] lane_db_vm_env returns the control env for a pinned pair and the lane otherwise"
-for pair in poly/candidate-a poly/preview red/candidate-a toks5/preview; do
+for pair in "${HIST_AKASH_PAIRS[@]}"; do
   node="${pair%%/*}"; lane="${pair##*/}"
   want="$(control_env_for "$lane" "$node")"
   got="$(lane_db_vm_env "$node" "$lane")"
@@ -126,7 +135,11 @@ if lane_db_vm_env poly 2>/dev/null; then fail "lane_db_vm_env must refuse a miss
 # is untouched. Without this, deleting a line would be cosmetic and the ledger immortal.
 echo "[3] deleting a pin flips that lane to lane-resident (how the ledger empties)"
 ( # subshell: the pin edit must not leak into later groups
-  LANE_DB_RESIDENCY_PINNED=("poly/preview" "red/candidate-a" "toks5/preview")
+  remaining_pins=()
+  for pair in "${HIST_AKASH_PAIRS[@]}"; do
+    [ "$pair" = "poly/candidate-a" ] || remaining_pins+=("$pair")
+  done
+  LANE_DB_RESIDENCY_PINNED=("${remaining_pins[@]}")
   got_env="$(lane_db_vm_env poly candidate-a)"
   [ "$got_env" = "candidate-a" ] \
     || fail "unpinning poly/candidate-a must make it lane-resident; got '${got_env}'"
@@ -138,9 +151,23 @@ echo "[3] deleting a pin flips that lane to lane-resident (how the ledger emptie
   [ "$(node_database_for_target poly candidate-a)" = "cogni_poly" ] \
     || fail "unpinning must collapse the suffix: got '$(node_database_for_target poly candidate-a)'"
   # the OTHER pins are untouched by one deletion
+  [ "$(lane_db_vm_env red candidate-a)" = "production" ] \
+    || fail "deleting one pin must not unpin another node"
+  echo "  ok  poly/candidate-a unpinned -> env=candidate-a host=${got_host} db=cogni_poly (red/candidate-a still pinned)"
+)
+( # subshell: deleting one pin on a multi-lane node does not unpin another lane of that node
+  multi_cat="$TMPROOT/multi-lane-catalog"
+  mkdir -p "$multi_cat"
+  printf '%s\n' 'name: poly' 'type: node' 'envs: [candidate-a, preview, production]' \
+    'deployment_provider:' '  candidate-a: akash' '  preview: akash' '  production: akash' \
+    > "$multi_cat/poly.yaml"
+  export CATALOG_DIR="$multi_cat" COGNI_CATALOG_ROOT="$multi_cat"
+  LANE_DB_RESIDENCY_PINNED=("poly/preview")
+  [ "$(lane_db_vm_env poly candidate-a)" = "candidate-a" ] \
+    || fail "unpinned poly/candidate-a must resolve to candidate-a on multi-lane fixture"
   [ "$(lane_db_vm_env poly preview)" = "production" ] \
     || fail "deleting one pin must not unpin another lane of the same node"
-  echo "  ok  poly/candidate-a unpinned -> env=candidate-a host=${got_host} db=cogni_poly"
+  echo "  ok  multi-lane fixture: poly/candidate-a unpinned while poly/preview stays pinned -> production"
 )
 # ...and the committed ledger is unchanged by the experiment above.
 [ "$(lane_db_vm_env poly candidate-a)" = "production" ] \

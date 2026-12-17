@@ -113,16 +113,31 @@ want='postgresql://postgres:prod-dg-superuser@203.0.113.1:5435/knowledge_poly?ss
 echo "  ok  ${got/prod-dg-superuser/<prod-superuser>}"
 
 echo "[2] candidate-a lane written from production's vault → candidate-a host + candidate-a superuser"
+FIXTURE_CATALOG="$TMPROOT/fixture-catalog"
+mkdir -p "$FIXTURE_CATALOG"
+printf '%s\n' 'name: poly' 'type: node' 'envs: [candidate-a, preview, production]' \
+  'deployment_provider:' '  candidate-a: akash' '  preview: akash' '  production: akash' \
+  > "$FIXTURE_CATALOG/poly.yaml"
 for lane in candidate-a preview; do
-  got="$(compose "$FULL" poly "$lane" DOLTGRES_URL)"
-  sup="canda-dg-superuser"; [ "$lane" = preview ] && sup="preview-dg-superuser"
-  want="postgresql://postgres:${sup}@$(addr_for_env "$lane"):5435/knowledge_poly_${lane//-/_}?sslmode=disable"
-  [ "$got" = "$want" ] || fail "${lane} DOLTGRES_URL: got ${got}, want ${want}"
-  ! grep -q 'prod-dg-superuser\|203\.0\.113\.1' <<<"$got" \
-    || fail "${lane} DOLTGRES_URL carries production's host or superuser: ${got}"
-  pw="$(compose "$FULL" poly "$lane" DOLTGRES_PASSWORD)"
-  [ "$pw" = "$sup" ] || fail "${lane} DOLTGRES_PASSWORD must be the lane superuser"
-  echo "  ok  poly/${lane}: host $(addr_for_env "$lane"), lane superuser, knowledge_poly_${lane//-/_}"
+  check_nonprod_lane() {
+    got="$(compose "$FULL" poly "$lane" DOLTGRES_URL)"
+    sup="canda-dg-superuser"; [ "$lane" = preview ] && sup="preview-dg-superuser"
+    want="postgresql://postgres:${sup}@$(addr_for_env "$lane"):5435/knowledge_poly_${lane//-/_}?sslmode=disable"
+    [ "$got" = "$want" ] || fail "${lane} DOLTGRES_URL: got ${got}, want ${want}"
+    ! grep -q 'prod-dg-superuser\|203\.0\.113\.1' <<<"$got" \
+      || fail "${lane} DOLTGRES_URL carries production's host or superuser: ${got}"
+    pw="$(compose "$FULL" poly "$lane" DOLTGRES_PASSWORD)"
+    [ "$pw" = "$sup" ] || fail "${lane} DOLTGRES_PASSWORD must be the lane superuser"
+    echo "  ok  poly/${lane}: host $(addr_for_env "$lane"), lane superuser, knowledge_poly_${lane//-/_}"
+  }
+  if [ "$lane" = preview ]; then
+    (
+      export CATALOG_DIR="$FIXTURE_CATALOG" COGNI_CATALOG_ROOT="$FIXTURE_CATALOG"
+      check_nonprod_lane
+    )
+  else
+    check_nonprod_lane
+  fi
 done
 
 echo "[3] lane superuser absent in the writing vault → FAIL CLOSED"

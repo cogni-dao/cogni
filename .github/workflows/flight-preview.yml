@@ -4,26 +4,24 @@ name: Flight Preview
 # dispatcher). Display metadata only — freeze-safe.
 run-name: "Flight Preview → preview · ${{ inputs.sha || github.sha }}"
 
-# Triggered on every push to main (PR merged) or via workflow_dispatch(sha).
+# Triggered via workflow_dispatch(sha) only. Automatic preview flighting on
+# push:main was retired under bug.5689 (manual-only ahead of Phase 2 task.5534).
 # Resolves the merge's `sha-<mainSHA>` images (published by pr-build.yml on
 # merge_group AND push:main) and calls scripts/ci/flight-preview.sh, which
 # dispatches promote-and-deploy env=preview for the merged SHA. There is NO
 # re-tag step — promote-and-deploy resolves the same sha-<mainSHA> digest
 # directly (BUILD_ONCE_PROMOTE_DIGEST). Preview is latest-wins; no review lease.
 #
-# SHA resolution: HEAD_SHA is the commit on main (github.sha for push events,
-# inputs.sha for dispatch). pr-build publishes `<image>:sha-<HEAD_SHA>` on both
-# the merge_group build (queue commit == merged main SHA) and the push:main build
-# — so flight-preview source-addresses by `sha-<HEAD_SHA>`, passes HEAD_SHA as
-# both source_sha and the BUILD_SHA assertion.
+# SHA resolution: HEAD_SHA is inputs.sha (must be reachable from origin/main).
+# pr-build publishes `<image>:sha-<HEAD_SHA>` on both the merge_group build
+# (queue commit == merged main SHA) and the push:main build — so flight-preview
+# source-addresses by `sha-<HEAD_SHA>`, passes HEAD_SHA as both source_sha and
+# the BUILD_SHA assertion.
 #
-# Direct pushes to main with no associated PR resolve no PR number; such pushes
-# exit 0 with a message and do nothing (the push:main pr-build still publishes
-# the image, so a later workflow_dispatch can flight it).
+# Manual workflow_dispatch with a SHA that resolves to no PR emits a loud
+# warning and sets skip=true (nothing deployed).
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       sha:
@@ -51,11 +49,6 @@ env:
 jobs:
   flight:
     runs-on: ubuntu-latest
-    # Skip Image Updater maintenance commits on main that carry no merged PR
-    # (PR-resolution below would fail loudly). Prefix-keyed, not author-keyed.
-    if: |
-      github.event_name != 'push' ||
-      !startsWith(github.event.head_commit.message, 'chore(deps): argocd-image-updater')
     outputs:
       # Emitted by scripts/ci/flight-preview.sh into $GITHUB_OUTPUT.
       # Values: dispatched | noop (no affected artifacts) | (empty when gated off,
@@ -80,22 +73,16 @@ jobs:
         id: pr
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
           DISPATCH_SHA: ${{ inputs.sha }}
-          PUSH_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
 
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            HEAD_SHA="$DISPATCH_SHA"
-            # Ancestor check: refuse to flight a SHA not on main.
-            git fetch origin main --depth=100 >/dev/null
-            if ! git merge-base --is-ancestor "$HEAD_SHA" origin/main 2>/dev/null; then
-              echo "❌ SHA $HEAD_SHA is not reachable from origin/main — refusing to flight"
-              exit 1
-            fi
-          else
-            HEAD_SHA="$PUSH_SHA"
+          HEAD_SHA="$DISPATCH_SHA"
+          # Ancestor check: refuse to flight a SHA not on main.
+          git fetch origin main --depth=100 >/dev/null
+          if ! git merge-base --is-ancestor "$HEAD_SHA" origin/main 2>/dev/null; then
+            echo "❌ SHA $HEAD_SHA is not reachable from origin/main — refusing to flight"
+            exit 1
           fi
 
           # Primary resolution: parse `(#NNN)` from the commit subject. GitHub's
@@ -120,15 +107,10 @@ jobs:
           fi
 
           if [ -z "$PR_NUMBER" ]; then
-            if [ "$EVENT_NAME" = "push" ]; then
-              echo "::error::flight-preview triggered by push to main but no PR resolvable for ${HEAD_SHA:0:8} after primary (commit subject) + fallback (API 5×3s) lookups. Direct pushes to main are incident-only per https://cognidao.org/knowledge/operator-pipeline-contract. If this push is intentional, dispatch flight-preview.yml manually with an explicit sha input after the commit you want flighted is on main."
-              exit 1
-            fi
-            # workflow_dispatch with a non-PR SHA. Skip cleanly either way, but a
-            # HUMAN-typed dispatch that resolves no PR is operator error — make it
-            # LOUD (bug.5050) so a green-no-op run can't be mistaken for a deploy.
-            # (A push-triggered skip is a legitimate quiet incident-path and is
-            # handled above; this branch only fires for workflow_dispatch.)
+            # workflow_dispatch with a non-PR SHA. A manual dispatch that resolves
+            # no PR is operator error — make it LOUD (bug.5050) so a green-no-op
+            # run cannot be mistaken for a deploy (push:main auto-flight was
+            # retired under bug.5689 ahead of Phase 2 task.5534).
             echo "::warning::flight-preview dispatched with SHA ${HEAD_SHA:0:8} that resolves to NO PR — promote-and-deploy was NOT dispatched. This run did nothing. Re-dispatch with a PR-merge SHA."
             {
               echo "## ⚠️ Flight Preview — no-op (nothing deployed)"
