@@ -16,8 +16,9 @@
  *     another node is refused, so a caller can never deploy another node's workloads.
  *   - WHOLE_SET_CHECKED: all of the node's manifests are checked together (ids unique, ids differ from
  *     workload names) before any one workload resolves, so a refused sibling refuses the release.
- *   - EXCLUSIVE_IS_REFUSED (CD6): the manifest check refuses `cogni.dev/exclusive: "true"`, because
- *     blue and green overlap and the fenced lock that makes that safe is not built yet.
+ *   - EXCLUSIVE_IS_OWNED (CD6, task.5519): `cogni.dev/exclusive: "true"` lowers `exclusive: true` on
+ *     `app`/worker specs while `state` refuses it. `COGNI_EXCLUSIVE_EPOCH` and `COGNI_EXCLUSIVE_MODE` are
+ *     runtime-owned (`runtimeOwnedEnvKeys`), so neither manifest variables nor sibling bindings can set them.
  *   - BUILT_IMAGE_IS_DIGEST_PINNED: an image of `.` lowers to the `builtImage` digest the caller resolved
  *     (`repo@sha256:<digest>`), or, when the caller defers (`pendingImage`, ALWAYS_DEFER, story.5137), to
  *     `<image_repository>:sha-<sha>` with `imagePending: true`; the sequencer pins the digest write-once

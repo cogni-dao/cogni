@@ -19,8 +19,9 @@
  *   - DIGEST_OR_BUILT: an image is pinned by `@sha256:`, or is `.` (the image node CI built at the
  *     source sha, which the caller passes as `builtImage` (a digest) or as `pendingImage`
  *     (`<repo>:sha-<sha>`, the app is then `imagePending` and the sequencer pins the digest, story.5137).
- *   - EXCLUSIVE_REQUIRED: `cogni.dev/exclusive` must be present and `"false"`; `"true"` is refused
- *     until the single-leader fence ships (CD6). Qualification uses the bounded path/timeout annotations.
+ *   - EXCLUSIVE_REQUIRED: `cogni.dev/exclusive` must be present and `"true"` or `"false"`; `"true"` lowers
+ *     `exclusive: true` on `app`/worker specs (CD6). `COGNI_EXCLUSIVE_EPOCH` and `COGNI_EXCLUSIVE_MODE` are
+ *     operator-owned and reserved across `containers.*.variables`. Qualification uses the bounded path/timeout annotations.
  *   - NO_LITERAL_SECRETS: one scanner covers variables, command and args; it never echoes the value.
  *   - OPERATOR_OWNS_URLS: a dependency output is used only as a whole `variables` value,
  *     `${resources.<key>.url}`; a manifest never builds a URL from parts.
@@ -71,7 +72,7 @@ export type WorkloadManifestIssueCode =
   | "image_not_digest_pinned"
   | "built_image_unresolved"
   | "exclusive_missing"
-  | "exclusive_unsupported"
+  | "reserved_variable"
   | "unknown_annotation"
   | "invalid_annotation"
   | "literal_secret"
@@ -195,6 +196,12 @@ const WHOLE_RESOURCE_PLACEHOLDER_RE = /^\$\{resources\.([^.}]+)\.([^}]+)\}$/;
 
 /** The image node CI built at the source sha. */
 export const BUILT_IMAGE_REF = ".";
+
+/** Environment variable names reserved for the operator's exclusive-handover fence (task.5519). */
+export const EXCLUSIVE_OWNED_KEYS: ReadonlySet<string> = new Set([
+  "COGNI_EXCLUSIVE_EPOCH",
+  "COGNI_EXCLUSIVE_MODE",
+]);
 
 const ANNOTATION = {
   exclusive: "cogni.dev/exclusive",
@@ -541,17 +548,11 @@ function checkPolicy(m: ScoreWorkload): WorkloadManifestIssue[] {
       path: `metadata.annotations.${ANNOTATION.exclusive}`,
       message: `${ANNOTATION.exclusive} is required: does this workload do work only one live instance may do?`,
     });
-  else if (exclusive === "true")
-    add({
-      code: "exclusive_unsupported",
-      path: `metadata.annotations.${ANNOTATION.exclusive}`,
-      message: `${ANNOTATION.exclusive}: "true" is refused until the single-leader fence ships (CD6)`,
-    });
-  else if (exclusive !== "false")
+  else if (exclusive !== "true" && exclusive !== "false")
     add({
       code: "invalid_annotation",
       path: `metadata.annotations.${ANNOTATION.exclusive}`,
-      message: `${ANNOTATION.exclusive} must be "false" (or "true", which is refused today)`,
+      message: `${ANNOTATION.exclusive} must be "true" or "false"`,
     });
   const versionPath = annotations[ANNOTATION.versionPath];
   if (versionPath !== undefined && !HEALTH_PATH_RE.test(versionPath))
@@ -704,6 +705,14 @@ function checkPolicy(m: ScoreWorkload): WorkloadManifestIssue[] {
           path,
           message: "a variable name must match ^[A-Z][A-Z0-9_]{0,63}$",
         });
+      if (EXCLUSIVE_OWNED_KEYS.has(key)) {
+        add({
+          code: "reserved_variable",
+          path,
+          message: `${key} is operator-owned for exclusive handover`,
+        });
+        continue;
+      }
       const whole = WHOLE_RESOURCE_PLACEHOLDER_RE.exec(value);
       if (whole) {
         const target = resources[whole[1] ?? ""];
@@ -1040,7 +1049,7 @@ function lowerValidated(
     ...(countries
       ? { placement: { requiredCountryCodes: [...countries] } }
       : {}),
-    exclusive: false,
+    exclusive: annotations[ANNOTATION.exclusive] === "true",
     health: {
       version: annotations[ANNOTATION.versionPath] ?? DEFAULT_VERSION_PATH,
       ready: c.readinessProbe?.httpGet?.path,

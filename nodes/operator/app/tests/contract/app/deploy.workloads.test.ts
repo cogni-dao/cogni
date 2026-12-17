@@ -383,7 +383,7 @@ describe("/api/v1/deploy/workloads", () => {
         CANARY_PATH,
         CANARY.replace(
           'cogni.dev/exclusive: "false"',
-          'cogni.dev/exclusive: "true"'
+          'cogni.dev/exclusive: "false"\n    cogni.dev/handover-path: "/handover"'
         ).replace("python:3.12-alpine@sha256:", "python:3.12-alpine@x")
       );
       const res = await post(valid);
@@ -392,11 +392,24 @@ describe("/api/v1/deploy/workloads", () => {
       expect(body.error).toBe("workload_manifest_refused");
       expect(body.issues.map((i: { code: string }) => i.code)).toEqual(
         expect.arrayContaining([
-          "exclusive_unsupported",
+          "unknown_annotation",
           "image_not_digest_pinned",
         ])
       );
       expect(store.recordRelease).not.toHaveBeenCalled();
+    });
+
+    it('200 admits cogni.dev/exclusive: "true" and freezes exclusive: true on the release spec', async () => {
+      files.byPath.set(
+        CANARY_PATH,
+        CANARY.replace(
+          'cogni.dev/exclusive: "false"',
+          'cogni.dev/exclusive: "true"'
+        )
+      );
+      const res = await post(valid);
+      expect(res.status).toBe(200);
+      expect(store.recordRelease.mock.calls[0]?.[0].spec.exclusive).toBe(true);
     });
 
     it("404 when the node has no .cogni/workloads directory at the sha", async () => {

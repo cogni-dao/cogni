@@ -108,6 +108,7 @@
  * @internal
  */
 
+import { EXCLUSIVE_OWNED_KEYS } from "@cogni/repo-spec";
 import type {
   AttemptMesh,
   BuiltImageResolverPort,
@@ -176,6 +177,7 @@ import {
 import { type MeshPlane, meshSecretName } from "./mesh-plane";
 import type { NodeSubstrateGrant } from "./mesh-policy";
 import {
+  exclusiveRuntimeEnv,
   MIGRATION_OWNED_KEYS,
   nodeAppEnv,
   nodeAppSecretKeys,
@@ -239,6 +241,8 @@ export interface SequencerConfig {
   readonly publicStreak: number;
   /** How long blue is retained after cutover (design: 10 min; 2 min in tests). */
   readonly retainMs: number;
+  /** How long an `exclusive: true` retiring blue lease is retained after cutover (task.5519). */
+  readonly exclusiveRetainMs: number;
   /**
    * SELF_HOLD_IS_NOT_AN_ATTEMPT (bug.5653): while a release waits for the lane's own retiring lease, the
    * janitor closes that lease after this long (from its `updatedAt`) instead of `retainMs`. Never longer
@@ -298,6 +302,7 @@ export const DEFAULT_SEQUENCER_CONFIG: Omit<
   publicMs: 300_000,
   publicStreak: 8,
   retainMs: 600_000,
+  exclusiveRetainMs: 5_000,
   selfHoldDrainMs: 300_000,
   holdWaitMs: 600_000,
   closeConfirmMs: 90_000,
@@ -815,7 +820,10 @@ export class NodeDeploySequencer {
             releaseId: release.id,
             attempt: n,
           }),
-        transport ? { transport } : undefined
+        {
+          ...(transport ? { transport } : {}),
+          ...(deployable.spec.exclusive ? { exclusive: true } : {}),
+        }
       );
     };
     try {
@@ -1235,7 +1243,8 @@ export class NodeDeploySequencer {
   private async resolveEnv(
     key: WorkloadKey,
     release: ReleaseRow,
-    transport: SubstrateTransport = "egress"
+    transport: SubstrateTransport = "egress",
+    exclusiveEpoch?: number | undefined
   ): Promise<ResolvedRuntime> {
     const w = release.spec;
     const refusal = this.d.httpAdmissionRefusal;
@@ -1247,8 +1256,14 @@ export class NodeDeploySequencer {
     let nodeApp = false;
     let companionEnvs: Record<string, Record<string, string>> = {};
     let substratePorts: readonly number[] = [];
+    const scopedEpoch = w.exclusive ? exclusiveEpoch : undefined;
     if (w.kind === "app") {
-      const node = await this.nodeAppRuntime(key, release, transport);
+      const node = await this.nodeAppRuntime(
+        key,
+        release,
+        transport,
+        scopedEpoch
+      );
       if (node) {
         Object.assign(env, node.env);
         requiredCountryCodes = node.requiredCountryCodes;
@@ -1273,6 +1288,14 @@ export class NodeDeploySequencer {
       throw new DependencyNotReady(
         `${ownedBinding.env} is reserved for the operator's database reset control`
       );
+    // task.5519: exclusive handover keys are reserved across every workload (app, worker, operator).
+    const exclusiveBinding = w.bindings.find((b) =>
+      EXCLUSIVE_OWNED_KEYS.has(b.env)
+    );
+    if (exclusiveBinding)
+      throw new DependencyNotReady(
+        `${exclusiveBinding.env} is reserved for the operator's exclusive handover`
+      );
     const states = [...new Set(w.bindings.map((b) => b.workload))];
     for (const stateName of states) {
       const stateKey = { ...key, workload: stateName };
@@ -1294,6 +1317,10 @@ export class NodeDeploySequencer {
       }))
         env[b.env] = b.value;
     }
+    for (const k of EXCLUSIVE_OWNED_KEYS) delete env[k];
+    if (w.kind === "app" && scopedEpoch !== undefined) {
+      Object.assign(env, exclusiveRuntimeEnv(scopedEpoch));
+    }
     return {
       env,
       requiredCountryCodes,
@@ -1306,7 +1333,8 @@ export class NodeDeploySequencer {
   private async nodeAppRuntime(
     key: WorkloadKey,
     release: ReleaseRow,
-    transport: SubstrateTransport = "egress"
+    transport: SubstrateTransport = "egress",
+    exclusiveEpoch?: number | undefined
   ): Promise<
     | {
         env: Record<string, string>;
@@ -1373,6 +1401,9 @@ export class NodeDeploySequencer {
             port: w.port,
             secretKeys: w.secretKeys ?? [],
             secrets: workerBucket,
+            ...(w.exclusive && exclusiveEpoch !== undefined
+              ? { exclusiveEpoch }
+              : {}),
           }),
           requiredCountryCodes,
           nodeApp: false,
@@ -1432,6 +1463,9 @@ export class NodeDeploySequencer {
             : {}),
           ...(rt.metricsReadDomain
             ? { metricsReadDomain: rt.metricsReadDomain }
+            : {}),
+          ...(w.exclusive && exclusiveEpoch !== undefined
+            ? { exclusiveEpoch }
             : {}),
           ...substrate,
         }),
@@ -1699,13 +1733,23 @@ export class NodeDeploySequencer {
         { createEnded: true }
       );
 
+    if (w.exclusive && attempt.exclusiveEpoch === undefined)
+      return this.failAttempt(
+        key,
+        release,
+        attempt,
+        "exclusive_epoch_missing: exclusive workload attempt has no allocated exclusiveEpoch",
+        { createEnded: true }
+      );
+
     let runtime: ResolvedRuntime;
     try {
       await this.assertNewAppHost(key, release);
       runtime = await this.resolveEnv(
         key,
         release,
-        attempt.transport ?? "egress"
+        attempt.transport ?? "egress",
+        w.exclusive ? attempt.exclusiveEpoch : undefined
       );
     } catch (error) {
       return this.failAttempt(key, release, attempt, errText(error), {
@@ -2404,9 +2448,11 @@ export class NodeDeploySequencer {
       const retiring = await this.d.store.updateAttempt(blue.id, {
         phase: "retiring",
       });
+      const blueRelease = await this.d.store.getRelease(retiring.releaseId);
+      const effectiveRetainMs = this.retireRetentionMs(blueRelease);
       await this.emit(key, release, retiring, "blue_retiring", "ok", {
         dseq: retiring.externalName,
-        retainMs: this.d.config.retainMs,
+        retainMs: effectiveRetainMs,
       });
     }
   }
@@ -2972,6 +3018,17 @@ export class NodeDeploySequencer {
   }
 
   /**
+   * Effective retention for a retiring lease (task.5519): read from the retiring attempt's OWN
+   * release (`exclusiveRetainMs` when `exclusive: true`, `retainMs` otherwise).
+   */
+  private retireRetentionMs(release: ReleaseRow | undefined): number {
+    if (release?.spec.kind === "app" && release.spec.exclusive) {
+      return Math.min(this.d.config.exclusiveRetainMs, this.d.config.retainMs);
+    }
+    return this.d.config.retainMs;
+  }
+
+  /**
    * `waiting` is the desired release a step is converging: while it waits for the lane's own retiring
    * lease (`selfHold`), that lease is closed after `selfHoldDrainMs` instead of `retainMs`. Absent (the
    * stopped branch) = today's behavior.
@@ -2988,47 +3045,46 @@ export class NodeDeploySequencer {
           await this.settleRetainedClosing(key, owner, a);
           continue;
         }
-      }
-      if (a.phase === "retiring") {
-        const age = this.d.clock.now() - a.updatedAt.getTime();
-        if (age < this.d.config.retainMs) {
-          const floor = Math.min(
-            this.d.config.selfHoldDrainMs,
-            this.d.config.retainMs
-          );
-          if (!waiting || age < floor) continue;
-          hold ??= await this.selfHold(key, waiting, all);
-          if (hold.state !== "wait") continue;
-        }
-        const release = await this.d.store.getRelease(a.releaseId);
-        if (await this.closeAndConfirm(a)) {
-          const retired = await this.d.store.updateAttempt(a.id, {
-            phase: "retired",
-          });
-          if (release)
-            await this.emit(key, release, retired, "old_closed", "ok", {
-              dseq: retired.externalName,
-              verified: true,
+        if (a.phase === "retiring") {
+          const effectiveRetainMs = this.retireRetentionMs(owner);
+          const age = this.d.clock.now() - a.updatedAt.getTime();
+          if (age < effectiveRetainMs) {
+            const floor = Math.min(
+              this.d.config.selfHoldDrainMs,
+              effectiveRetainMs
+            );
+            if (!waiting || age < floor) continue;
+            hold ??= await this.selfHold(key, waiting, all);
+            if (hold.state !== "wait") continue;
+          }
+          if (await this.closeAndConfirm(a)) {
+            const retired = await this.d.store.updateAttempt(a.id, {
+              phase: "retired",
             });
-        } else if (
-          release &&
-          age >= this.d.config.retainMs + this.d.config.closeAlertMs
-        ) {
-          await this.alert(key, release, a, "close_unconfirmed");
+            if (owner)
+              await this.emit(key, owner, retired, "old_closed", "ok", {
+                dseq: retired.externalName,
+                verified: true,
+              });
+          } else if (
+            owner &&
+            age >= effectiveRetainMs + this.d.config.closeAlertMs
+          ) {
+            await this.alert(key, owner, a, "close_unconfirmed");
+          }
+          continue;
         }
-      } else if (a.phase === "closing") {
-        const release = await this.d.store.getRelease(a.releaseId);
         if (await this.closeAndConfirm(a)) {
           const failed = await this.d.store.updateAttempt(a.id, {
             phase: "failed",
           });
-          if (release)
-            await this.emit(key, release, failed, "new_closed", "ok", {
+          if (owner)
+            await this.emit(key, owner, failed, "new_closed", "ok", {
               dseq: failed.externalName,
               verified: true,
             });
-        } else if (release && this.closeOverdue(a)) {
-          await this.alert(key, release, a, "close_unconfirmed");
+        } else if (owner && this.closeOverdue(a)) {
+          await this.alert(key, owner, a, "close_unconfirmed");
         }
       }
     }

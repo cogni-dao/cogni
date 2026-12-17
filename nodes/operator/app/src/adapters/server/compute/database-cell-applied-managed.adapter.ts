@@ -47,6 +47,9 @@ export async function observeAppliedCellManaged(input: {
   readonly reference: DatabaseCellBindingReference;
   readonly custody: DatabaseCellAppliedCustody;
   readonly packet: Facts["manualCutover"];
+  readonly expectedRuntimePoolLimits?:
+    | Facts["effectiveApp"]["runtimePoolLimits"]
+    | undefined;
   readonly ledger: Pick<AkashTxAllocationLedgerPort, "read">;
   readonly console: Pick<
     AkashTxConsolePort,
@@ -65,6 +68,10 @@ export async function observeAppliedCellManaged(input: {
     input.ledger.read({ cogniKey: input.reference.cogniKey }),
     input.ledger.read({ cogniKey: packet.appCogniKey }),
   ]);
+  const expectedRuntimePoolLimits =
+    "expectedRuntimePoolLimits" in input
+      ? input.expectedRuntimePoolLimits
+      : packet.runtimePoolLimits;
   if (
     !primary ||
     !app ||
@@ -90,7 +97,7 @@ export async function observeAppliedCellManaged(input: {
     packet.appDsnSha256 !== sha(custody.app.dsn) ||
     packet.serviceDsnSha256 !== sha(custody.service.dsn) ||
     packet.migrationConsumer !== custody.migration.kind ||
-    JSON.stringify(packet.runtimePoolLimits) !==
+    JSON.stringify(expectedRuntimePoolLimits) !==
       JSON.stringify(custody.runtimePoolLimits)
   )
     throw new Error(

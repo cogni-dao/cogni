@@ -68,8 +68,11 @@
 
 import {
   COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+  EXCLUSIVE_OWNED_KEYS,
   resolveRuntimeProfileSecretRefs,
 } from "@cogni/repo-spec";
+
+export { EXCLUSIVE_OWNED_KEYS };
 
 import { isOffClusterWorkloadSecretKey } from "@/shared/secrets/node-secrets-reserved.data";
 
@@ -163,6 +166,11 @@ export interface NodeAppEnvInput {
    * at a PR sha can never wipe the slot's database.
    */
   readonly testEnv?: boolean | undefined;
+  /**
+   * Monotonic per-workload fencing epoch (task.5519) for an `exclusive: true` attempt, injected only
+   * from `doCreate`. Absent for `exclusive: false` workloads and pre-attempt `resolveEnv` checks.
+   */
+  readonly exclusiveEpoch?: number | undefined;
 }
 
 const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
@@ -345,6 +353,23 @@ export const MIGRATION_OWNED_KEYS: ReadonlySet<string> = new Set([
   ...Object.keys(MIGRATION_REQUEST_FIELDS),
 ]);
 
+/**
+ * Operator-injected exclusive-handover env for one attempt of an `exclusive: true` workload
+ * (task.5519). Returns an empty map when `exclusiveEpoch` is undefined.
+ */
+export function exclusiveRuntimeEnv(
+  exclusiveEpoch: number | undefined
+): Record<string, string> {
+  if (exclusiveEpoch === undefined) return {};
+  if (!Number.isInteger(exclusiveEpoch) || exclusiveEpoch <= 0) {
+    throw new Error("exclusiveEpoch must be a positive integer");
+  }
+  return {
+    COGNI_EXCLUSIVE_MODE: "true",
+    COGNI_EXCLUSIVE_EPOCH: String(exclusiveEpoch),
+  };
+}
+
 function fieldValues<T>(
   fields: Readonly<Record<string, (input: T) => string>>,
   input: T
@@ -384,6 +409,7 @@ export function runtimeOwnedEnvKeys(
       : [COMMON_FIELDS];
   return new Set([
     ...fields.flatMap(Object.keys),
+    ...EXCLUSIVE_OWNED_KEYS,
     ...(profile === "app" ? MIGRATION_RESERVED_KEYS : []),
     ...(profile === "app"
       ? nodeAppSecretKeys(secretKeys).map(appSecretDestination)
@@ -575,6 +601,10 @@ export function nodeAppEnv(input: NodeAppEnvInput): Record<string, string> {
   if (!input.operatorDomain)
     throw new Error("operator issuer domain is required");
   Object.assign(e, fieldValues(APP_IDENTITY_FIELDS, input));
+  // Exclusive handover keys are strictly operator-owned: strip any forged bucket value, then inject
+  // only when the attempt belongs to an `exclusive: true` workload.
+  for (const key of EXCLUSIVE_OWNED_KEYS) delete e[key];
+  Object.assign(e, exclusiveRuntimeEnv(input.exclusiveEpoch));
   return e;
 }
 
@@ -589,6 +619,11 @@ export interface WorkerEnvInput {
   readonly secretKeys: readonly string[];
   /** The values read for those keys. Filtered to the declared set here; never trusted. */
   readonly secrets: Readonly<Record<string, string>>;
+  /**
+   * Monotonic per-workload fencing epoch (task.5519) for an `exclusive: true` worker attempt.
+   * Never passed to private companions.
+   */
+  readonly exclusiveEpoch?: number | undefined;
 }
 
 /**
@@ -611,8 +646,11 @@ export function workerEnv(input: WorkerEnvInput): Record<string, string> {
     throw new Error(
       `worker env refused: required secret keys missing or not injectable: ${missing.join(", ")}`
     );
-  return {
+  const out: Record<string, string> = {
     ...fieldValues(COMMON_FIELDS, input),
     ...injectable,
   };
+  for (const key of EXCLUSIVE_OWNED_KEYS) delete out[key];
+  Object.assign(out, exclusiveRuntimeEnv(input.exclusiveEpoch));
+  return out;
 }

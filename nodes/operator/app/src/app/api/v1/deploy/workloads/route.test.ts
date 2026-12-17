@@ -333,7 +333,7 @@ describe("POST /api/v1/deploy/workloads: one front door, a node deploys from its
         p === ".cogni/repo-spec.yaml"
           ? REPO_SPEC
           : p === ".cogni/workloads/canary.yaml"
-            ? CANARY_BUILT.replace('"false"', '"true"')
+            ? CANARY_BUILT.replace('"false"', '"maybe"')
             : p === ".cogni/secrets-catalog.yaml"
               ? AGENT_CATALOG
               : null

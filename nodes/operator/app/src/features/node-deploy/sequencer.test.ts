@@ -2822,3 +2822,236 @@ describe("a release waits for the lane's own retiring lease instead of parking (
     );
   });
 });
+
+describe("exclusive singleton handover (task.5519)", () => {
+  it("injects COGNI_EXCLUSIVE_MODE and monotonic COGNI_EXCLUSIVE_EPOCH only on exclusive: true creates and fails fast if epoch missing", async () => {
+    const h = harness({ retainMs: 600_000, exclusiveRetainMs: 5_000 });
+    await stateUp(h);
+
+    await h.release(canaryApp({ exclusive: true }), SHA_1);
+    await stepUntilSettled(h);
+    const firstReq = h.payer.createRequests.at(-1);
+    expect(firstReq?.spec.services[0]?.env).toMatchObject({
+      COGNI_EXCLUSIVE_MODE: "true",
+      COGNI_EXCLUSIVE_EPOCH: "1",
+    });
+    expect((await h.store.attemptsFor(APP))[0]?.exclusiveEpoch).toBe(1);
+
+    await h.release(canaryApp({ exclusive: true }), SHA_2);
+    await stepUntilSettled(h);
+    const secondReq = h.payer.createRequests.at(-1);
+    expect(secondReq?.spec.services[0]?.env).toMatchObject({
+      COGNI_EXCLUSIVE_MODE: "true",
+      COGNI_EXCLUSIVE_EPOCH: "2",
+    });
+    expect((await h.store.attemptsFor(APP))[0]?.exclusiveEpoch).toBe(2);
+
+    // Non-exclusive workload omits COGNI_EXCLUSIVE_* and exclusiveEpoch.
+    const plainKey = { nodeId: NODE_ID, env: ENV, workload: "plain-web" };
+    await h.release(
+      canaryApp({
+        name: "plain-web",
+        exclusive: false,
+        expose: { http: { host: "node-deploy-canary-plain.cognidao.org" } },
+      }),
+      SHA_1
+    );
+    await stepUntilSettled(h, plainKey);
+    expect((await h.store.attemptsFor(plainKey))[0]?.phase).toBe("active");
+    const plainEnv = h.payer.createRequests.at(-1)?.spec.services[0]?.env ?? {};
+    expect(plainEnv.COGNI_EXCLUSIVE_MODE).toBeUndefined();
+    expect(plainEnv.COGNI_EXCLUSIVE_EPOCH).toBeUndefined();
+    expect(
+      (await h.store.attemptsFor(plainKey))[0]?.exclusiveEpoch
+    ).toBeUndefined();
+
+    // Missing exclusiveEpoch on an exclusive attempt fails fast before any paid create.
+    const missingKey = { nodeId: NODE_ID, env: ENV, workload: "missing-epoch" };
+    await h.release(
+      canaryApp({
+        name: "missing-epoch",
+        exclusive: true,
+        expose: { http: { host: "node-deploy-canary-missing.cognidao.org" } },
+      }),
+      SHA_1
+    );
+    const origInsert = h.store.insertAttempt.bind(h.store);
+    h.store.insertAttempt = (relId, mk) => {
+      h.store.insertAttempt = origInsert;
+      return origInsert(relId, mk, { exclusive: false });
+    };
+    const beforeCreates = h.payer.createRequests.length;
+    await h.seq.step(missingKey);
+    expect(h.payer.createRequests.length).toBe(beforeCreates);
+    const [failed] = await h.store.attemptsFor(missingKey);
+    expect(failed?.phase).toBe("failed");
+    expect(failed?.error).toContain("exclusive_epoch_missing");
+  });
+
+  it("refuses state bindings targeting COGNI_EXCLUSIVE_* before any attempt or payment", async () => {
+    const h = harness();
+    await stateUp(h);
+    const badKey = { nodeId: NODE_ID, env: ENV, workload: "bad-bind" };
+    const { release } = await h.release(
+      canaryApp({
+        name: "bad-bind",
+        exclusive: true,
+        expose: { http: { host: "node-deploy-canary-bad.cognidao.org" } },
+        bindings: [{ env: "COGNI_EXCLUSIVE_EPOCH", workload: "canary-db" }],
+      }),
+      SHA_1
+    );
+    expect(await h.seq.step(badKey)).toBe("waiting_dependency");
+    expect(h.payer.createRequests.length).toBe(1); // stateUp only
+    expect(
+      (await h.store.attemptsFor(badKey)).filter(
+        (a) => a.releaseId === release.id
+      )
+    ).toEqual([]);
+  });
+
+  it("closes retiring exclusive blue after exclusiveRetainMs (5s prod/preview, 0s candidate-a) and keeps state untouched", async () => {
+    const h = harness({ retainMs: 600_000, exclusiveRetainMs: 5_000 });
+    await stateUp(h);
+    await h.release(canaryApp({ exclusive: true }), SHA_1);
+    await stepUntilSettled(h);
+    const blue = (await h.store.attemptsFor(APP))[0];
+    expect(blue?.externalName).toBe("1002");
+
+    await h.release(canaryApp({ exclusive: true }), SHA_2);
+    await stepUntilSettled(h);
+    const retiringStep = (await h.store.attemptsFor(APP))
+      .find((a) => a.id === blue?.id)
+      ?.steps.find((s) => s.step === "blue_retiring");
+    expect(retiringStep?.reason).toBeUndefined();
+    const retiringLog = h.log.lines.find(
+      (l) => l.msg === "node_deploy_step" && l.fields.step === "blue_retiring"
+    );
+    expect(retiringLog?.fields.retainMs).toBe(5_000);
+
+    // At 4999ms retiring Blue stays alive.
+    h.clock.advance(4_999);
+    await h.seq.step(APP);
+    expect(
+      (await h.store.attemptsFor(APP)).find((a) => a.id === blue?.id)?.phase
+    ).toBe("retiring");
+    expect(h.payer.deleteRequests).toEqual([]);
+
+    // At 5000ms janitor closes retiring Blue.
+    h.clock.advance(1);
+    await h.seq.step(APP);
+    expect(
+      (await h.store.attemptsFor(APP)).find((a) => a.id === blue?.id)?.phase
+    ).toBe("retired");
+    expect(h.payer.byDseq("1002").state).toBe("closed");
+    expect(h.payer.byDseq("1001").state).toBe("active"); // state untouched
+
+    // candidate-a (exclusiveRetainMs = 0): closes on next tick without clock advance.
+    const candKey = {
+      nodeId: NODE_ID,
+      env: "candidate-a",
+      workload: "canary",
+    };
+    const hc = harness({
+      environment: "candidate-a",
+      retainMs: 30_000,
+      exclusiveRetainMs: 0,
+    });
+    await hc.store.recordRelease({
+      ...candKey,
+      sourceSha: SHA_1,
+      spec: canaryApp({ exclusive: true, bindings: [] }),
+      createdBy: "test",
+    });
+    await stepUntilSettled(hc, candKey);
+    const candBlue = (await hc.store.attemptsFor(candKey))[0];
+    await hc.store.recordRelease({
+      ...candKey,
+      sourceSha: SHA_2,
+      spec: canaryApp({ exclusive: true, bindings: [] }),
+      createdBy: "test",
+    });
+    await stepUntilSettled(hc, candKey);
+    const candLog = hc.log.lines.find(
+      (l) => l.msg === "node_deploy_step" && l.fields.step === "blue_retiring"
+    );
+    expect(candLog?.fields.retainMs).toBe(0);
+    await hc.seq.step(candKey);
+    expect(
+      (await hc.store.attemptsFor(candKey)).find((a) => a.id === candBlue?.id)
+        ?.phase
+    ).toBe("retired");
+  });
+
+  it("exclusive: false -> true upgrade preserves retiring Blue's full 600s HTTP rollback soak", async () => {
+    const h = harness({ retainMs: 600_000, exclusiveRetainMs: 5_000 });
+    await stateUp(h);
+    await h.release(canaryApp({ exclusive: false }), SHA_1);
+    await stepUntilSettled(h);
+    const blue = (await h.store.attemptsFor(APP))[0];
+    expect(blue?.exclusiveEpoch).toBeUndefined();
+
+    await h.release(canaryApp({ exclusive: true }), SHA_2);
+    await stepUntilSettled(h);
+    const green = (await h.store.attemptsFor(APP))[0];
+    expect(green?.exclusiveEpoch).toBe(1);
+    const retiringLog = h.log.lines.find(
+      (l) => l.msg === "node_deploy_step" && l.fields.step === "blue_retiring"
+    );
+    expect(retiringLog?.fields.retainMs).toBe(600_000);
+
+    // Past exclusiveRetainMs (5s) and even 599_999ms, retiring non-exclusive Blue stays open.
+    h.clock.advance(599_999);
+    await h.seq.step(APP);
+    expect(
+      (await h.store.attemptsFor(APP)).find((a) => a.id === blue?.id)?.phase
+    ).toBe("retiring");
+    expect(h.payer.deleteRequests).toEqual([]);
+
+    // At 600s Blue finally closes.
+    h.clock.advance(1);
+    await h.seq.step(APP);
+    expect(
+      (await h.store.attemptsFor(APP)).find((a) => a.id === blue?.id)?.phase
+    ).toBe("retired");
+  });
+
+  it("CD6 failed qualification or cutover rollback leaves active Blue (epoch=1) serving and intact", async () => {
+    const h = harness({ retainMs: 600_000, exclusiveRetainMs: 5_000 });
+    await stateUp(h);
+    await h.release(canaryApp({ exclusive: true }), SHA_1);
+    await stepUntilSettled(h);
+    const blue = (await h.store.attemptsFor(APP))[0];
+    expect(blue?.phase).toBe("active");
+    expect(blue?.exclusiveEpoch).toBe(1);
+    const blueDseq = blue?.externalName ?? "";
+    const blueIngress = h.payer.byDseq(blueDseq).endpoints[0];
+
+    // Case A: green fails proof -> blue stays active and edge never leaves blue.
+    h.payer.onLease = (l) => {
+      if (l.dseq !== blueDseq) l.serveSha = "f".repeat(40);
+    };
+    await h.release(canaryApp({ exclusive: true }), SHA_2);
+    await stepUntilSettled(h);
+    const afterProofFail = await h.store.attemptsFor(APP);
+    expect(afterProofFail[0]?.exclusiveEpoch).toBe(2);
+    expect(afterProofFail[0]?.phase).toBe("failed");
+    expect(afterProofFail.find((a) => a.id === blue?.id)?.phase).toBe("active");
+    expect(h.payer.byDseq(blueDseq).state).toBe("active");
+    expect([...h.dns.records.values()][0]?.content).toBe(blueIngress);
+
+    // Case B: green passes proof, moves edge, then fails cutover readback -> edge restored to blue, blue stays active.
+    h.payer.onLease = undefined;
+    h.probe.publicStaleReads = 1_000;
+    h.probe.stale = blueIngress;
+    await h.release(canaryApp({ exclusive: true }), SHA_3);
+    await stepUntilSettled(h);
+    const afterRollback = await h.store.attemptsFor(APP);
+    expect(afterRollback[0]?.exclusiveEpoch).toBe(3);
+    expect(afterRollback[0]?.phase).toBe("failed");
+    expect(afterRollback[0]?.error).toContain("cutover_failed");
+    expect(afterRollback.find((a) => a.id === blue?.id)?.phase).toBe("active");
+    expect(h.payer.byDseq(blueDseq).state).toBe("active");
+    expect([...h.dns.records.values()][0]?.content).toBe(blueIngress);
+  });
+});

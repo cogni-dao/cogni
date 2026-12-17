@@ -33,6 +33,7 @@
  * @internal
  */
 
+import { EXCLUSIVE_OWNED_KEYS } from "@cogni/repo-spec";
 import type { NodeWorkloadSpec, PayerSpec } from "@/ports";
 import { databaseConsumerCommand } from "@/shared/secrets/database-ca-command";
 
@@ -66,6 +67,15 @@ export interface ToPayerSpecOptions {
   readonly meshCompanions?: readonly MeshCompanionService[] | undefined;
 }
 
+function withoutExclusiveOwned(
+  env: Readonly<Record<string, string>> | undefined
+): Record<string, string> {
+  if (!env) return {};
+  return Object.fromEntries(
+    Object.entries(env).filter(([k]) => !EXCLUSIVE_OWNED_KEYS.has(k))
+  );
+}
+
 export function toPayerSpec(
   w: NodeWorkloadSpec,
   injectedEnv: Readonly<Record<string, string>>,
@@ -73,12 +83,14 @@ export function toPayerSpec(
 ): PayerSpec {
   const host = publicHostOf(w);
   // NODE_OWNS_ITS_POOLS: the node's own pool maxes win over the catalog's; nothing else does.
+  // Preserve withoutExclusiveOwned (task.5519) before applying injectedEnv and declaredPools.
+  const sanitizedEnv = withoutExclusiveOwned(w.env);
   const declaredPools = Object.fromEntries(
     NODE_APP_POOL_ENV_KEYS.flatMap((k) =>
-      w.env[k] === undefined ? [] : [[k, w.env[k]]]
+      sanitizedEnv[k] === undefined ? [] : [[k, sanitizedEnv[k]]]
     )
   );
-  const env = { ...w.env, ...injectedEnv, ...declaredPools };
+  const env = { ...sanitizedEnv, ...injectedEnv, ...declaredPools };
   const start = options.nodeApp
     ? databaseConsumerCommand({
         runtimeProfile: "cogni-node-app-v1",
@@ -142,7 +154,10 @@ export function toPayerSpec(
       ...(w.companions ?? []).map((c) => ({
         name: c.name,
         image: c.image,
-        env: { ...c.env, ...options.companionEnvs?.[c.name] },
+        env: {
+          ...withoutExclusiveOwned(c.env),
+          ...withoutExclusiveOwned(options.companionEnvs?.[c.name]),
+        },
         ...(c.command ? { command: c.command } : {}),
         cpuUnits: c.cpu,
         memoryMi: c.memoryMi,

@@ -54,6 +54,7 @@ export default defineConfig({
       "tests/**/*.{test,spec}.{ts,tsx}",
       "packages/*/tests/**/*.{test,spec}.{ts,tsx}",
       "services/*/tests/**/*.{test,spec}.{ts,tsx}",
+      "scripts/lib/**/*.test.ts",
     ],
     exclude: ["node_modules", "dist", ".next", "e2e", "**/tests/external/**"],
     coverage: {

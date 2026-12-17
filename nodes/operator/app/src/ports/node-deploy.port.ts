@@ -194,6 +194,8 @@ export interface AttemptRow {
   readonly transport?: SubstrateTransport | undefined;
   /** Mesh lifecycle of a `mesh` attempt. Never holds a key value. */
   readonly mesh?: AttemptMesh | undefined;
+  /** Monotonic per-workload fencing epoch (task.5519); undefined when non-exclusive or pre-0074. */
+  readonly exclusiveEpoch?: number | undefined;
 }
 
 /** One provider whose ingress did not route our host on some lane, CONFIRMED (bug.5586). */
@@ -644,8 +646,11 @@ export interface StorePort {
   insertAttempt(
     releaseId: string,
     makeKey: (attempt: number) => string,
-    /** Written in the same insert: the attempt's transport (HR 18) is never a second write. */
-    init?: { readonly transport?: SubstrateTransport }
+    /** Written in the same insert: transport (HR 18) and exclusiveEpoch (task.5519) are never a second write. */
+    init?: {
+      readonly transport?: SubstrateTransport;
+      readonly exclusive?: boolean;
+    }
   ): Promise<AttemptRow>;
   updateAttempt(id: string, patch: AttemptPatch): Promise<AttemptRow>;
   /**

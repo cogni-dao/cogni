@@ -184,6 +184,7 @@ export { SCORE_V1B1_SOURCE } from "./vendor/score-v1b1.schema.js";
 export {
   checkWorkloadDirectoryEntries,
   DATA_BEARING_DEPENDENCY_TYPES,
+  EXCLUSIVE_OWNED_KEYS,
   type LowerWorkloadOptions,
   lowerWorkloadManifest,
   lowerWorkloadManifests,

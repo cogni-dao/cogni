@@ -121,6 +121,11 @@ export function testEnvSpec(
       "test_env_unsupported",
       "a test env copies a plain http app"
     );
+  if (app.exclusive)
+    throw new TestEnvRefusal(
+      "test_env_unsupported",
+      "an exclusive workload cannot be copied into a test env"
+    );
   if (app.bindings.length > 0 || (app.companions?.length ?? 0) > 0)
     throw new TestEnvRefusal(
       "test_env_unsupported",

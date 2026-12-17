@@ -130,6 +130,7 @@ describe("testEnvSpec", () => {
     ],
     ["companions", { companions: [{ name: "side", port: 1 }] }],
     ["a worker", { runtimeProfile: "worker" }],
+    ["an exclusive workload", { exclusive: true }],
     ["a state workload", { kind: "state" }],
     ["no public host", { expose: { tcp: { global: true } } }],
   ])("refuses to copy an app with %s", (_why, over) => {

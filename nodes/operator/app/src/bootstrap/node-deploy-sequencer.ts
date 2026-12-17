@@ -91,6 +91,7 @@ import {
   type EnvLane,
   EnvLaneConfigError,
   EnvLaneSequencers,
+  effectiveLaneRolloutPolicy,
   operatorDomainFor,
   resolveEnvLanes,
 } from "@/features/node-deploy/env-lanes";
@@ -160,17 +161,6 @@ if (!databaseUrl) {
   );
   throw new Error("DATABASE_URL is required; deploy state must be durable");
 }
-
-const num = (
-  raw: string | undefined,
-  fallback: number,
-  min: number
-): number => {
-  const trimmed = (raw ?? "").trim();
-  if (!trimmed) return fallback;
-  const n = Number(trimmed);
-  return Number.isFinite(n) ? Math.max(min, n) : fallback;
-};
 
 // The image catalog is the one declaration of which nodes this sequencer deploys in each env (CD1): an env's
 // edge guard admits the canary plus every node whose `compute_api[<env>]` is `node-deploy`. No overlay edit is
@@ -319,20 +309,13 @@ const composed = await composeNodeDeployLanes({
   nodeDeploySlugs: (env, owner) => catalog.nodeDeploySlugs(env, owner),
   depsForLane: (lane) => {
     const mesh = meshFor(lane);
-    // Production never lowers its 10-minute blue retention via env override.
-    const retainMs =
-      lane.environment === "production"
-        ? lane.rolloutPolicy.retainMs
-        : num(runtimeEnv.NODE_DEPLOY_RETAIN_MS, lane.rolloutPolicy.retainMs, 0);
-    const selfHoldDrainMs = Math.min(
-      lane.rolloutPolicy.selfHoldDrainMs,
-      retainMs
-    );
-    const publicStreak = lane.rolloutPolicy.publicStreak;
+    const { retainMs, exclusiveRetainMs, selfHoldDrainMs, publicStreak } =
+      effectiveLaneRolloutPolicy(lane, runtimeEnv.NODE_DEPLOY_RETAIN_MS);
     log.info(
       {
         environment: lane.environment,
         retainMs,
+        exclusiveRetainMs,
         selfHoldDrainMs,
         publicStreak,
       },
@@ -373,6 +356,7 @@ const composed = await composeNodeDeployLanes({
         environment: lane.environment,
         ...(appProviders.length > 0 ? { appProviders } : {}),
         retainMs,
+        exclusiveRetainMs,
         selfHoldDrainMs,
         publicStreak,
       },
