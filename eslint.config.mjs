@@ -4,7 +4,9 @@
 import tsParser from "@typescript-eslint/parser";
 import chainGovernance from "./eslint/chain-governance.config.mjs";
 import tests from "./eslint/tests.config.mjs";
-import uiGovernance from "./eslint/ui-governance.config.mjs";
+import uiGovernance, {
+  FEATURES_RESTRICTED_IMPORT_PATTERNS,
+} from "./eslint/ui-governance.config.mjs";
 
 /** @type {import('eslint').Linter.Config[]} */
 export default [
@@ -80,6 +82,7 @@ export default [
             },
           ],
           patterns: [
+            ...FEATURES_RESTRICTED_IMPORT_PATTERNS,
             {
               group: ["fs/*", "node:fs/*"],
               message:

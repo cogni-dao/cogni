@@ -126,7 +126,7 @@ export interface NodeServiceConfig {
    * environment. When present, the manifest builder DROPS this service from any environment
    * not listed here (see resolveNodeArtifactBundleForEnvironment).
    */
-  readonly envs?: readonly ("candidate-a" | "preview" | "production")[];
+  readonly envs?: readonly DeploymentEnvName[];
   readonly runtimeProfile?: NodeServiceRuntimeProfileSpec;
   readonly bindings: Readonly<Record<string, string>>;
   readonly bindHost: "0.0.0.0";

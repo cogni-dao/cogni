@@ -3,11 +3,11 @@
 
 /**
  * Module: `@tests/lint/eslint/node-deploy-no-fs`
- * Purpose: Verifies ESLint blocks filesystem imports in non-test node-deploy feature modules while keeping tests and pure imports working.
- * Scope: Covers fs, node:fs, fs/promises, node:fs/promises rules in eslint.config.mjs. Does NOT test dependency-cruiser layer rules.
- * Invariants: Non-test features/node-deploy modules cannot import fs APIs; test files and repo-spec imports stay permitted.
+ * Purpose: Verifies ESLint blocks filesystem imports and preserves feature layer restrictions in non-test node-deploy modules.
+ * Scope: Covers fs, node:fs, fs/promises, node:fs/promises, and inherited FEATURES_RESTRICTED_IMPORT_PATTERNS in eslint.config.mjs. Does NOT test dependency-cruiser layer rules.
+ * Invariants: Non-test features/node-deploy modules cannot import fs APIs or forbidden layer paths; test files and repo-spec imports stay permitted.
  * Side-effects: IO (creates temporary ESLint fixture files via runEslint)
- * Links: eslint.config.mjs, nodes/operator/app/src/features/node-deploy/deployment-envs.ts
+ * Links: eslint.config.mjs, eslint/ui-governance.config.mjs, nodes/operator/app/src/features/node-deploy/deployment-envs.ts
  * @public
  */
 
@@ -63,5 +63,35 @@ describe("node-deploy filesystem import guard", () => {
     );
     expect(errors).toBe(0);
     expect(warnings).toBe(0);
+  });
+
+  it.each([
+    [
+      'import { Button } from "@/components/vendor/ui-primitives/shadcn/button"; export const b = Button;',
+      "@/components/vendor/**",
+    ],
+    ['import { cn } from "@/styles/ui"; export const c = cn;', "@/styles/**"],
+    [
+      'import { x } from "@/adapters/server/foo"; export const v = x;',
+      "@/adapters/**",
+    ],
+    [
+      'import { c } from "@/bootstrap/container"; export const x = c;',
+      "@/bootstrap/**",
+    ],
+    ['import { y } from "@/core/foo"; export const z = y;', "@/core/**"],
+  ])("preserves inherited feature pattern %s (%s) in non-test node-deploy modules", async (code, pattern) => {
+    const { errors, messages } = await lintFixture(
+      "nodes/operator/app/src/features/node-deploy/probe.ts",
+      code,
+      { focusRulePrefixes: ["no-restricted-imports"] }
+    );
+    expect(
+      errors,
+      `Expected no-restricted-imports error for ${pattern}`
+    ).toBeGreaterThan(0);
+    expect(messages.some((m) => m.ruleId === "no-restricted-imports")).toBe(
+      true
+    );
   });
 });

@@ -26,6 +26,32 @@ const BASE_RESTRICTED_PATTERNS = [
   },
 ];
 
+export const FEATURES_RESTRICTED_IMPORT_PATTERNS = [
+  {
+    group: ["@/components/vendor/**"],
+    message:
+      "Features may not import vendor primitives directly. Use @/components/kit wrappers.",
+  },
+  {
+    group: ["@/styles/**"],
+    message:
+      "Features may not import styles directly. Use styling wrappers instead.",
+  },
+  {
+    group: ["@/adapters/**"],
+    message:
+      "Features may not import adapters directly. Depend on ports instead.",
+  },
+  {
+    group: ["@/bootstrap/**"],
+    message: "Features may not import bootstrap modules directly.",
+  },
+  {
+    group: ["@/core/**"],
+    message: 'Import from "@/core" barrel instead of deep "@/core/**" paths.',
+  },
+];
+
 /** @type {import('eslint').Linter.Config[]} */
 export default [
   // ========================================
@@ -177,15 +203,7 @@ export default [
       "no-restricted-imports": [
         "error",
         {
-          patterns: [
-            // Removed: "@/features/**" - too broad, blocks same-feature imports
-            // TODO: Add custom rule to block cross-feature only (e.g., ai/** cannot import payments/**)
-            "@/components/vendor/**", // never touch vendor
-            "@/styles/**", // never touch styles direct
-            "@/adapters/**", // features may not import adapters
-            "@/bootstrap/**", // features may not import bootstrap
-            "@/core/**", // forces use of "@/core" only
-          ],
+          patterns: [...FEATURES_RESTRICTED_IMPORT_PATTERNS],
         },
       ],
     },
