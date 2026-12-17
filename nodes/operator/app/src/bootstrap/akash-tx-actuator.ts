@@ -132,6 +132,7 @@ import {
   DatabaseCellAppliedCustodySchema,
   type DatabaseCellBootstrapKit,
   DatabaseCellBootstrapKitsSchema,
+  parseDatabaseBudgetProfiles,
 } from "@/shared/secrets/database-cell-binding.data";
 import { DatabaseCellAppliedEvidenceBundleSchema } from "@/shared/secrets/database-cell-placement.data";
 
@@ -679,6 +680,15 @@ const loadAppliedCellCustody = async (
 
 const appliedCellObserver = new ReadOnlyAppliedDatabaseCellObserver({
   observeNativeControl: observeDatabaseCellNativeControl,
+  budgetProfiles: async () =>
+    parseDatabaseBudgetProfiles(
+      parseYaml(
+        await readFile(
+          "/app/database-cell-bootstrap/database-budget-profiles.yaml",
+          "utf8"
+        )
+      )
+    ),
   readOwnedBundle: async (reference) => {
     const value = await readCredential(
       "AKASH_DATABASE_CELL_APPLIED_EVIDENCE_BUNDLES_JSON"

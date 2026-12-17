@@ -143,6 +143,30 @@ export interface DatabaseCellBudget {
   tempFileLimitMiB: number;
   workMemMiB: number;
 }
+export type DatabaseCellBudgetProfileName =
+  | "shared-default-v1"
+  | "dedicated-high-throughput-v1";
+export interface DatabaseCellBudgetProfileDefinition {
+  readonly roles: {
+    readonly app: {
+      readonly connection_limit: number;
+      readonly statement_timeout_ms: number;
+    };
+    readonly service: {
+      readonly connection_limit: number;
+      readonly statement_timeout_ms: number;
+    };
+  };
+  readonly common: {
+    readonly lock_timeout_ms: number;
+    readonly idle_in_transaction_session_timeout_ms: number;
+    readonly temp_file_limit_mib: number;
+    readonly work_mem_mib: number;
+  };
+}
+export type DatabaseCellBudgetProfiles = Readonly<
+  Record<DatabaseCellBudgetProfileName, DatabaseCellBudgetProfileDefinition>
+>;
 export interface DatabaseCellLogicalDatabase {
   environment: CellEnvironment;
   databaseName: string;
@@ -152,7 +176,7 @@ export interface DatabaseCellLogicalDatabase {
   probeRole: string;
   backupRole: string;
   sourceSha: string;
-  budgetProfile: "shared-default-v1" | "dedicated-high-throughput-v1";
+  budgetProfile: DatabaseCellBudgetProfileName;
   budget: DatabaseCellBudget;
   appPassword: string;
   servicePassword: string;
@@ -198,6 +222,8 @@ export interface AppliedDatabaseCellReceipt {
         manualCutoverPacketSha256: string;
         sourceSystemIdentifier: string;
         schemaEvolutionReceiptSha256?: string | undefined;
+        roleBudgetAmendmentReceiptSha256?: string | undefined;
+        roleBudgetAmendmentSequence?: number | undefined;
         scheduledBackupReceiptSha256: string;
         independentRecoveryReceiptSha256: string;
         appAllocationReceiptId: string;
@@ -266,8 +292,16 @@ export interface DatabaseCellAppliedCustody {
   readonly databaseName: string;
   readonly appRole: string;
   readonly serviceRole: string;
-  readonly budgetProfile: "shared-default-v1" | "dedicated-high-throughput-v1";
+  readonly budgetProfile: DatabaseCellBudgetProfileName;
   readonly runtimePoolLimits?: DatabaseCellRuntimePoolLimits | undefined;
+  readonly budgetAmendment?:
+    | {
+        readonly receiptSha256: string;
+        readonly sequence: number;
+        readonly amendedAt: string;
+        readonly priorBudgetProfile: DatabaseCellBudgetProfileName;
+      }
+    | undefined;
   readonly budget: {
     readonly kind: "preserved-role-bounds";
     readonly roles: readonly DatabaseCellRoleBounds[];
@@ -325,7 +359,8 @@ export type DatabaseCellAppliedEvidenceKind =
   | "recovery-database-metadata"
   | "recovery-data-parity"
   | "native-control-qualification"
-  | "schema-evolution";
+  | "schema-evolution"
+  | "role-budget-amendment";
 /** Authenticated transport only; adapters must additionally parse each kind's actual typed contents. */
 export interface DatabaseCellAppliedEvidenceBundle {
   readonly version: 1;
@@ -337,6 +372,40 @@ export interface DatabaseCellAppliedEvidenceBundle {
     readonly sha256: string;
     readonly bytesBase64: string;
   }[];
+}
+export interface DatabaseCellObservedRoleBounds extends DatabaseCellRoleBounds {
+  readonly canLogin: boolean;
+  readonly roleReadOnly: boolean;
+}
+export interface DatabaseCellRoleBudgetAmendmentStep {
+  readonly sequence: number;
+  readonly amendedAt: string;
+  readonly executionActor: DatabaseCellExecutionActor;
+  readonly approvalAuthority: DatabaseCellApprovalAuthority;
+  readonly delegationArtifact: {
+    readonly mediaType: "application/json";
+    readonly sha256: string;
+    readonly bytesBase64: string;
+  };
+  readonly priorBudgetProfile: DatabaseCellBudgetProfileName;
+  readonly amendedBudgetProfile: DatabaseCellBudgetProfileName;
+  readonly priorRoleBounds: readonly DatabaseCellRoleBounds[];
+  readonly amendedRoleBounds: readonly DatabaseCellRoleBounds[];
+  readonly priorRuntimePoolLimits?: DatabaseCellRuntimePoolLimits | undefined;
+  readonly amendedRuntimePoolLimits?: DatabaseCellRuntimePoolLimits | undefined;
+  readonly observedAfterApply: readonly DatabaseCellObservedRoleBounds[];
+}
+export interface DatabaseCellRoleBudgetAmendmentArtifact {
+  readonly version: 1;
+  readonly event: "database_cell_role_budget_amended";
+  readonly nodeId: string;
+  readonly nodeSlug: string;
+  readonly environment: "production";
+  readonly databaseName: string;
+  readonly appRole: string;
+  readonly serviceRole: string;
+  readonly systemIdentifier: string;
+  readonly amendments: readonly DatabaseCellRoleBudgetAmendmentStep[];
 }
 
 export interface DatabaseCellExecutionActor {
@@ -411,6 +480,22 @@ export interface DatabaseCellAppliedRegistrationFacts {
         readonly currentJournalSha256: string;
         readonly completedAt: string;
         readonly observedAt: string;
+      }
+    | undefined;
+  readonly roleBudgetAmendment?:
+    | {
+        readonly receiptSha256: string;
+        readonly sequence: number;
+        readonly amendedAt: string;
+        readonly initialPriorBudgetProfile: DatabaseCellBudgetProfileName;
+        readonly priorBudgetProfile: DatabaseCellBudgetProfileName;
+        readonly amendedBudgetProfile: DatabaseCellBudgetProfileName;
+        readonly priorRoleBounds: readonly DatabaseCellRoleBounds[];
+        readonly amendedRoleBounds: readonly DatabaseCellRoleBounds[];
+        readonly amendedRuntimePoolLimits?:
+          | DatabaseCellRuntimePoolLimits
+          | undefined;
+        readonly observedAfterApply: readonly DatabaseCellObservedRoleBounds[];
       }
     | undefined;
   readonly backupRuntime: DatabaseCellBackupRuntimeObservation;

@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { repoSpecSchema } from "@cogni/repo-spec";
 import { buildTestRepoSpec } from "@cogni/repo-spec/testing";
 import { describe, expect, it } from "vitest";
+import { parse as parseYaml } from "yaml";
 import {
   DatabaseCellAppliedRegistrationReferenceSchema,
   DatabaseCellBindingReferenceSchema,
@@ -39,7 +41,9 @@ import {
   assessDatabaseCellBackupRuntime,
   DatabaseCellAllocationMetadataSchema,
   DatabaseCellAppliedEvidenceBundleSchema,
+  qualifyAppliedRoleBudgetAmendment,
   qualifyAppliedSchemaEvolution,
+  roleBoundsForBudgetProfile,
 } from "@/shared/secrets/database-cell-placement.data";
 import type { DatabaseCellAppliedCustody } from "@/types/database-cell";
 import {
@@ -49,6 +53,7 @@ import {
 import {
   composeDatabaseCellControlComponents,
   projectDatabaseCellPlacement,
+  validateAppliedDatabaseCellEvidenceBundle,
   validateAppliedDatabaseCellInput,
   validateAppliedDatabaseCellProbeCustody,
   validateAppliedDatabaseCellProbeQualification,
@@ -2236,6 +2241,1043 @@ describe("readonly initial probe custody bootstrap", () => {
           expect(existsSync(join(dir, "written"))).toBe(false);
         }
       }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("dedicated cell role-budget amendments", () => {
+  const repoRoot = fileURLToPath(
+    new URL("../../../../../../../", import.meta.url)
+  );
+  const loadProfiles = () =>
+    parseYaml(
+      readFileSync(
+        join(repoRoot, "infra/database-budget-profiles.yaml"),
+        "utf8"
+      )
+    );
+  const jsonArtifact = (
+    kind: "manual-cutover" | "readmission" | "role-budget-amendment",
+    data: unknown
+  ) => {
+    const bytes = Buffer.from(JSON.stringify(data));
+    return {
+      kind,
+      mediaType: "application/json" as const,
+      sha256: shaBuffer(bytes),
+      bytesBase64: bytes.toString("base64"),
+    };
+  };
+  const makeDelegation = (tag: string) => {
+    const bytes = Buffer.from(
+      JSON.stringify({
+        kind: "ceo-role-budget-delegation",
+        tag,
+      })
+    );
+    const sha256 = shaBuffer(bytes);
+    return {
+      sha256,
+      delegationArtifact: {
+        mediaType: "application/json" as const,
+        sha256,
+        bytesBase64: bytes.toString("base64"),
+      },
+    };
+  };
+  const makeBoundsPair = (appLimit: number, serviceLimit: number) => [
+    {
+      name: "app_alpha",
+      connectionLimit: appLimit,
+      statementTimeoutMs: 5000,
+      lockTimeoutMs: 2000,
+      idleInTransactionTimeoutMs: 30000,
+      tempFileLimitMiB: 128,
+      workMemMiB: 16,
+    },
+    {
+      name: "service_alpha",
+      connectionLimit: serviceLimit,
+      statementTimeoutMs: 2000,
+      lockTimeoutMs: 2000,
+      idleInTransactionTimeoutMs: 30000,
+      tempFileLimitMiB: 128,
+      workMemMiB: 16,
+    },
+  ];
+  const makeAmendmentScenario = () => {
+    const profiles = loadProfiles();
+    const facts = registrationFacts();
+    const cutoverPools = {
+      replicaCount: 1 as const,
+      app: 1,
+      service: 2,
+      read: 1,
+    };
+    const initialBounds = makeBoundsPair(2, 8);
+    facts.manualCutover.preservedRoleBounds = initialBounds;
+    facts.manualCutover.runtimePoolLimits = cutoverPools;
+    facts.effectiveApp.runtimePoolLimits = cutoverPools;
+    facts.native.runtimeRoles = initialBounds.map((role) => ({
+      ...role,
+      canLogin: true,
+      roleReadOnly: false,
+    }));
+
+    const baseCustody = appliedCustody();
+    const cutoverCustody: DatabaseCellAppliedCustody = {
+      ...baseCustody,
+      budgetProfile: "dedicated-high-throughput-v1",
+      budget: {
+        kind: "preserved-role-bounds",
+        roles: initialBounds,
+      },
+      runtimePoolLimits: cutoverPools,
+    };
+
+    const alignedBounds = roleBoundsForBudgetProfile(
+      "app_alpha",
+      "service_alpha",
+      "dedicated-high-throughput-v1",
+      profiles
+    );
+    const step1PoolLimits = {
+      replicaCount: 1 as const,
+      app: 2,
+      service: 4,
+      read: 2,
+    };
+    const step2PoolLimits = {
+      replicaCount: 1 as const,
+      app: 3,
+      service: 5,
+      read: 1,
+    };
+    const now = Date.now();
+    const ts = (offsetMs: number) => new Date(now + offsetMs).toISOString();
+    const delegation1 = makeDelegation("step-1");
+    const delegation2 = makeDelegation("step-2");
+
+    const step1 = {
+      sequence: 1,
+      amendedAt: ts(-2_000),
+      executionActor: facts.manualCutover.executionActor,
+      approvalAuthority: {
+        ...facts.manualCutover.approvalAuthority,
+        capturedAt: ts(-3_000),
+        delegationDigest: delegation1.sha256,
+      },
+      delegationArtifact: delegation1.delegationArtifact,
+      priorBudgetProfile: "dedicated-high-throughput-v1" as const,
+      amendedBudgetProfile: "dedicated-high-throughput-v1" as const,
+      priorRoleBounds: initialBounds,
+      amendedRoleBounds: alignedBounds,
+      priorRuntimePoolLimits: cutoverPools,
+      amendedRuntimePoolLimits: step1PoolLimits,
+      observedAfterApply: alignedBounds.map((role) => ({
+        ...role,
+        canLogin: true,
+        roleReadOnly: false,
+      })),
+    };
+    const step2 = {
+      sequence: 2,
+      amendedAt: ts(-1_000),
+      executionActor: facts.manualCutover.executionActor,
+      approvalAuthority: {
+        ...facts.manualCutover.approvalAuthority,
+        capturedAt: ts(-1_500),
+        delegationDigest: delegation2.sha256,
+      },
+      delegationArtifact: delegation2.delegationArtifact,
+      priorBudgetProfile: "dedicated-high-throughput-v1" as const,
+      amendedBudgetProfile: "dedicated-high-throughput-v1" as const,
+      priorRoleBounds: alignedBounds,
+      amendedRoleBounds: alignedBounds,
+      priorRuntimePoolLimits: step1PoolLimits,
+      amendedRuntimePoolLimits: step2PoolLimits,
+      observedAfterApply: alignedBounds.map((role) => ({
+        ...role,
+        canLogin: true,
+        roleReadOnly: false,
+      })),
+    };
+
+    const artifactForSteps = (steps: readonly (typeof step1)[]) =>
+      jsonArtifact("role-budget-amendment", {
+        version: 1,
+        event: "database_cell_role_budget_amended",
+        nodeId,
+        nodeSlug: "alpha",
+        environment: "production",
+        databaseName: "cogni_alpha",
+        appRole: "app_alpha",
+        serviceRole: "service_alpha",
+        systemIdentifier: facts.native.systemIdentifier,
+        amendments: steps,
+      });
+
+    return {
+      profiles,
+      facts,
+      cutoverCustody,
+      cutoverPools,
+      initialBounds,
+      alignedBounds,
+      step1,
+      step2,
+      step1PoolLimits,
+      step2PoolLimits,
+      step1Artifact: artifactForSteps([step1]),
+      step2Artifact: artifactForSteps([step1, step2]),
+      artifactForSteps,
+    };
+  };
+
+  it("enforces 2x rolling-deploy overlap math only when custody.budgetAmendment is present", () => {
+    const scenario = makeAmendmentScenario();
+    const tightLegacy = {
+      ...scenario.cutoverCustody,
+      budget: {
+        kind: "preserved-role-bounds" as const,
+        roles: makeBoundsPair(2, 4),
+      },
+      // 1-pod legacy fits: app 1 < 2, service+read+1 = 3 < 4; 2x overlap: 2*1+2=4 > 2, 2*(1+1+1)+1=7 > 4
+      runtimePoolLimits: { replicaCount: 1, app: 1, service: 1, read: 1 },
+    };
+    expect(
+      DatabaseCellAppliedCustodySchema.safeParse(tightLegacy).success
+    ).toBe(true);
+    expect(
+      DatabaseCellAppliedCustodySchema.safeParse({
+        ...tightLegacy,
+        budgetAmendment: {
+          receiptSha256: "f".repeat(64),
+          sequence: 1,
+          amendedAt: scenario.step1.amendedAt,
+          priorBudgetProfile: "shared-default-v1",
+        },
+      }).success
+    ).toBe(false);
+
+    // 8/16 bounds allow app=2 (2*2+2=6 <= 8) and service=4,read=2 (2*(4+2+1)+1=15 <= 16)
+    const amendedValid = {
+      ...scenario.cutoverCustody,
+      budget: {
+        kind: "preserved-role-bounds" as const,
+        roles: scenario.alignedBounds,
+      },
+      runtimePoolLimits: scenario.step1PoolLimits,
+      budgetAmendment: {
+        receiptSha256: scenario.step1Artifact.sha256,
+        sequence: 1,
+        amendedAt: scenario.step1.amendedAt,
+        priorBudgetProfile: "dedicated-high-throughput-v1" as const,
+      },
+    };
+    expect(
+      DatabaseCellAppliedCustodySchema.safeParse(amendedValid).success
+    ).toBe(true);
+    expect(
+      DatabaseCellAppliedCustodySchema.safeParse({
+        ...amendedValid,
+        runtimePoolLimits: { replicaCount: 1, app: 4, service: 4, read: 2 },
+      }).success
+    ).toBe(false);
+    expect(
+      DatabaseCellAppliedCustodySchema.safeParse({
+        ...amendedValid,
+        runtimePoolLimits: { replicaCount: 1, app: 2, service: 5, read: 2 },
+      }).success
+    ).toBe(false);
+  });
+
+  it("qualifies append-only same-profile and multi-step role-budget amendment artifacts and rejects forged transitions", () => {
+    const scenario = makeAmendmentScenario();
+    const rawStep1 = JSON.parse(
+      Buffer.from(scenario.step1Artifact.bytesBase64, "base64").toString("utf8")
+    );
+    const qualified1 = qualifyAppliedRoleBudgetAmendment(
+      rawStep1,
+      scenario.profiles
+    );
+    expect(qualified1.latestStep.sequence).toBe(1);
+    expect(qualified1.latestStep.amendedRoleBounds).toEqual(
+      scenario.alignedBounds
+    );
+
+    const rawStep2 = JSON.parse(
+      Buffer.from(scenario.step2Artifact.bytesBase64, "base64").toString("utf8")
+    );
+    const qualified2 = qualifyAppliedRoleBudgetAmendment(
+      rawStep2,
+      scenario.profiles
+    );
+    expect(qualified2.initialStep.priorRoleBounds).toEqual(
+      scenario.initialBounds
+    );
+    expect(qualified2.latestStep.sequence).toBe(2);
+    expect(qualified2.latestStep.amendedRuntimePoolLimits).toEqual(
+      scenario.step2PoolLimits
+    );
+
+    // Sequence gap rejected
+    expect(() =>
+      qualifyAppliedRoleBudgetAmendment(
+        {
+          ...rawStep2,
+          amendments: [scenario.step1, { ...scenario.step2, sequence: 3 }],
+        },
+        scenario.profiles
+      )
+    ).toThrow(/sequence_mismatch/);
+
+    // Broken step-to-step chain rejected
+    expect(() =>
+      qualifyAppliedRoleBudgetAmendment(
+        {
+          ...rawStep2,
+          amendments: [
+            scenario.step1,
+            { ...scenario.step2, priorRoleBounds: scenario.initialBounds },
+          ],
+        },
+        scenario.profiles
+      )
+    ).toThrow(/chain_mismatch/);
+
+    // Decreasing connectionLimit rejected
+    expect(() =>
+      qualifyAppliedRoleBudgetAmendment(
+        {
+          ...rawStep1,
+          amendments: [
+            {
+              ...scenario.step1,
+              priorRoleBounds: makeBoundsPair(12, 16),
+            },
+          ],
+        },
+        scenario.profiles
+      )
+    ).toThrow(/applied_role_budget_amendment_bounds_mismatch/);
+
+    // Tampered delegationArtifact bytes rejected
+    expect(() =>
+      qualifyAppliedRoleBudgetAmendment(
+        {
+          ...rawStep1,
+          amendments: [
+            {
+              ...scenario.step1,
+              delegationArtifact: {
+                ...scenario.step1.delegationArtifact,
+                bytesBase64:
+                  Buffer.from('{"tampered":true}').toString("base64"),
+              },
+            },
+          ],
+        },
+        scenario.profiles
+      )
+    ).toThrow(/delegation_mismatch/);
+
+    // Future amendedAt rejected, capturedAt > amendedAt rejected
+    expect(() =>
+      qualifyAppliedRoleBudgetAmendment(
+        {
+          ...rawStep1,
+          amendments: [
+            {
+              ...scenario.step1,
+              approvalAuthority: {
+                ...scenario.step1.approvalAuthority,
+                capturedAt: new Date(Date.now() + 1000).toISOString(),
+              },
+            },
+          ],
+        },
+        scenario.profiles
+      )
+    ).toThrow(/chronology_invalid/);
+
+    // Contained role in observedAfterApply rejected
+    expect(() =>
+      qualifyAppliedRoleBudgetAmendment(
+        {
+          ...rawStep1,
+          amendments: [
+            {
+              ...scenario.step1,
+              observedAfterApply: scenario.step1.observedAfterApply.map(
+                (role, idx) => (idx === 0 ? { ...role, canLogin: false } : role)
+              ),
+            },
+          ],
+        },
+        scenario.profiles
+      )
+    ).toThrow(/applied_role_budget_amendment_bounds_mismatch/);
+  });
+
+  it("transitions applied registration receipts monotonically through DatabaseCellBinder without resetting registeredAt or dropping 2x pool updates", async () => {
+    const scenario = makeAmendmentScenario();
+    const request = {
+      cogniKey: "fixture-cell",
+      nodeId,
+      allocationEnvironment: "production",
+      manualCutoverPacketSha256: "f".repeat(64),
+      readmissionReceiptId: "e".repeat(64),
+    };
+    const mutableFacts = structuredClone(scenario.facts);
+    mutableFacts.readmission.receiptId = request.readmissionReceiptId;
+    let currentCustody: DatabaseCellAppliedCustody = structuredClone(
+      scenario.cutoverCustody
+    );
+    const current = fixture({
+      appliedFacts: mutableFacts,
+      appliedCustody: currentCustody,
+    });
+    // Rewire appliedCustody closure to read updated currentCustody variable on each call
+    const dynamicFacts = mutableFacts;
+    const savedReceipts: AppliedDatabaseCellReceipt[] = [];
+    let casWrites = 0;
+    const record: AkashTxAllocationRecord = {
+      receiptId: "22222222-2222-4222-8222-222222222222",
+      cogniKey: request.cogniKey,
+      identity: { nodeId, compositeUid: "fixture", compositeGeneration: 1 },
+      workload: "alpha-database-cell",
+      environment: "production",
+      state: "allocated",
+      externalName: "123",
+      providerAccount: `akash1${"a".repeat(38)}`,
+      lastAppliedSdlHash: "d".repeat(64),
+    };
+    const dynamicBinder = new DatabaseCellBinder({
+      ledger: { read: async () => record, listAllocated: async () => [record] },
+      actuator: {
+        observe: async () => ({
+          found: true,
+          resource: {
+            externalName: "123",
+            state: "active",
+            endpoints: ["tcp://provider.example.org:15432"],
+            providerAccount: `akash1${"a".repeat(38)}`,
+          },
+        }),
+      },
+      store: {
+        read: async () => [...savedReceipts],
+        save: async (_rec, nextReceipts, expected) => {
+          expect([...savedReceipts]).toEqual(expected);
+          savedReceipts.splice(0, savedReceipts.length, ...nextReceipts);
+          casWrites += 1;
+        },
+      },
+      kit: async () => scopedKit,
+      buildSha: sourceSha,
+      observeApplied: async () => dynamicFacts,
+      appliedCustody: async () => currentCustody,
+      observeNative: async () => [],
+    });
+
+    // 1. Register unamended cutover cell
+    const [initialReceipt] = await dynamicBinder.registerApplied(request);
+    expect(casWrites).toBe(1);
+    expect(initialReceipt?.binding.budgetProfile).toBe(
+      "dedicated-high-throughput-v1"
+    );
+    expect(initialReceipt?.registration?.runtimePoolLimits).toEqual(
+      scenario.cutoverPools
+    );
+    expect(
+      initialReceipt?.registration?.roleBudgetAmendmentSequence
+    ).toBeUndefined();
+
+    // 2. Apply step 1 role-budget amendment (2/8 -> 8/16 + pools 1/2/1 -> 2/4/2)
+    currentCustody = {
+      ...scenario.cutoverCustody,
+      budgetProfile: scenario.step1.amendedBudgetProfile,
+      budget: {
+        kind: "preserved-role-bounds",
+        roles: scenario.step1.amendedRoleBounds,
+      },
+      runtimePoolLimits: scenario.step1PoolLimits,
+      budgetAmendment: {
+        receiptSha256: scenario.step1Artifact.sha256,
+        sequence: 1,
+        amendedAt: scenario.step1.amendedAt,
+        priorBudgetProfile: scenario.step1.priorBudgetProfile,
+      },
+    };
+    dynamicFacts.effectiveApp.runtimePoolLimits = scenario.step1PoolLimits;
+    dynamicFacts.native.runtimeRoles = scenario.step1.observedAfterApply;
+    dynamicFacts.roleBudgetAmendment = {
+      receiptSha256: scenario.step1Artifact.sha256,
+      sequence: 1,
+      amendedAt: scenario.step1.amendedAt,
+      initialPriorBudgetProfile: scenario.step1.priorBudgetProfile,
+      priorBudgetProfile: scenario.step1.priorBudgetProfile,
+      amendedBudgetProfile: scenario.step1.amendedBudgetProfile,
+      priorRoleBounds: scenario.step1.priorRoleBounds,
+      amendedRoleBounds: scenario.step1.amendedRoleBounds,
+      amendedRuntimePoolLimits: scenario.step1PoolLimits,
+      observedAfterApply: scenario.step1.observedAfterApply,
+    };
+
+    const [amendedReceipt1] = await dynamicBinder.registerApplied(request);
+    expect(casWrites).toBe(2);
+    expect(amendedReceipt1?.registration?.registeredAt).toBe(
+      initialReceipt?.registration?.registeredAt
+    );
+    expect(amendedReceipt1?.binding.readyAt).toBe(
+      initialReceipt?.binding.readyAt
+    );
+    expect(amendedReceipt1?.registration?.runtimePoolLimits).toEqual(
+      scenario.step1PoolLimits
+    );
+    expect(
+      amendedReceipt1?.registration?.roleBudgetAmendmentReceiptSha256
+    ).toBe(scenario.step1Artifact.sha256);
+    expect(amendedReceipt1?.registration?.roleBudgetAmendmentSequence).toBe(1);
+
+    // Idempotent re-call + read-only qualifyAppliedProbe (persist: false) write 0 times
+    await dynamicBinder.registerApplied(request);
+    expect(casWrites).toBe(2);
+    currentCustody = {
+      ...currentCustody,
+      readOnlyProbe: {
+        dsn: composeDatabaseCellDsn(
+          { host: currentCustody.canonicalEndpointHost, port: 15432 },
+          "cogni_alpha",
+          "probe_alpha",
+          "4".repeat(64)
+        ),
+        custodyRef: {
+          service: "alpha-database-recovery-probe",
+          key: "DATABASE_RECOVERY_PROBE_URL",
+        },
+      },
+    };
+    await dynamicBinder.qualifyAppliedProbe(request);
+    expect(casWrites).toBe(2);
+
+    // 3. Apply step 2 append-only pool amendment (sequence 1 -> 2)
+    currentCustody = {
+      ...currentCustody,
+      runtimePoolLimits: scenario.step2PoolLimits,
+      budgetAmendment: {
+        receiptSha256: scenario.step2Artifact.sha256,
+        sequence: 2,
+        amendedAt: scenario.step2.amendedAt,
+        priorBudgetProfile: scenario.step2.priorBudgetProfile,
+      },
+    };
+    dynamicFacts.effectiveApp.runtimePoolLimits = scenario.step2PoolLimits;
+    dynamicFacts.roleBudgetAmendment = {
+      ...dynamicFacts.roleBudgetAmendment,
+      receiptSha256: scenario.step2Artifact.sha256,
+      sequence: 2,
+      amendedAt: scenario.step2.amendedAt,
+      priorBudgetProfile: scenario.step2.priorBudgetProfile,
+      amendedBudgetProfile: scenario.step2.amendedBudgetProfile,
+      priorRoleBounds: scenario.step2.priorRoleBounds,
+      amendedRoleBounds: scenario.step2.amendedRoleBounds,
+      amendedRuntimePoolLimits: scenario.step2PoolLimits,
+      observedAfterApply: scenario.step2.observedAfterApply,
+    };
+
+    const [amendedReceipt2] = await dynamicBinder.registerApplied(request);
+    expect(casWrites).toBe(3);
+    expect(amendedReceipt2?.registration?.registeredAt).toBe(
+      initialReceipt?.registration?.registeredAt
+    );
+    expect(amendedReceipt2?.registration?.runtimePoolLimits).toEqual(
+      scenario.step2PoolLimits
+    );
+    expect(amendedReceipt2?.registration?.roleBudgetAmendmentSequence).toBe(2);
+
+    // 4. Reject downgrade (sequence 2 -> 1)
+    currentCustody = {
+      ...currentCustody,
+      runtimePoolLimits: scenario.step1PoolLimits,
+      budgetAmendment: {
+        receiptSha256: scenario.step1Artifact.sha256,
+        sequence: 1,
+        amendedAt: scenario.step1.amendedAt,
+        priorBudgetProfile: scenario.step1.priorBudgetProfile,
+      },
+    };
+    dynamicFacts.effectiveApp.runtimePoolLimits = scenario.step1PoolLimits;
+    dynamicFacts.roleBudgetAmendment = {
+      ...dynamicFacts.roleBudgetAmendment,
+      receiptSha256: scenario.step1Artifact.sha256,
+      sequence: 1,
+      amendedAt: scenario.step1.amendedAt,
+      amendedRuntimePoolLimits: scenario.step1PoolLimits,
+    };
+    await expect(dynamicBinder.registerApplied(request)).rejects.toMatchObject({
+      code: "identity_conflict",
+    });
+
+    // 5. Reject stripping amendment once sequence 2 exists
+    currentCustody = { ...scenario.cutoverCustody };
+    dynamicFacts.effectiveApp.runtimePoolLimits = scenario.cutoverPools;
+    dynamicFacts.native.runtimeRoles = scenario.initialBounds.map((role) => ({
+      ...role,
+      canLogin: true,
+      roleReadOnly: false,
+    }));
+    delete dynamicFacts.roleBudgetAmendment;
+    await expect(dynamicBinder.registerApplied(request)).rejects.toMatchObject({
+      code: "identity_conflict",
+    });
+
+    // Avoid unused helper warning from fixture variable
+    expect(current.writes()).toBe(0);
+  });
+
+  it("cross-checks role-budget amendment parity in projectDatabaseCellPlacement, probe qualification, and set-secret evidence validation", () => {
+    const scenario = makeAmendmentScenario();
+    const request = {
+      cogniKey: "fixture-cell",
+      nodeId,
+      allocationEnvironment: "production" as const,
+      manualCutoverPacketSha256: "f".repeat(64),
+      readmissionReceiptId: "e".repeat(64),
+    };
+    const manual = jsonArtifact("manual-cutover", {
+      nodeId,
+      nodeSlug: "alpha",
+      environment: "production",
+      primary: {
+        allocationReceiptId: scenario.facts.manualCutover.allocationReceiptId,
+        systemIdentifier: scenario.facts.native.systemIdentifier,
+      },
+      sourceFence: {
+        systemIdentifier: scenario.facts.manualCutover.sourceSystemIdentifier,
+      },
+      preservedRoleBounds: {
+        roles: scenario.initialBounds,
+      },
+    });
+    const readmit = jsonArtifact("readmission", { actual: "ok" });
+    const custodyWithAmendment: DatabaseCellAppliedCustody = {
+      ...scenario.cutoverCustody,
+      budgetProfile: scenario.step1.amendedBudgetProfile,
+      budget: {
+        kind: "preserved-role-bounds",
+        roles: scenario.step1.amendedRoleBounds,
+      },
+      runtimePoolLimits: scenario.step1PoolLimits,
+      budgetAmendment: {
+        receiptSha256: scenario.step1Artifact.sha256,
+        sequence: 1,
+        amendedAt: scenario.step1.amendedAt,
+        priorBudgetProfile: scenario.step1.priorBudgetProfile,
+      },
+      readOnlyProbe: {
+        dsn: composeDatabaseCellDsn(
+          { host: scenario.cutoverCustody.canonicalEndpointHost, port: 15432 },
+          "cogni_alpha",
+          "probe_alpha",
+          "4".repeat(64)
+        ),
+        custodyRef: {
+          service: "alpha-database-recovery-probe",
+          key: "DATABASE_RECOVERY_PROBE_URL",
+        },
+      },
+    };
+    const bundleWithAmendment = {
+      version: 1 as const,
+      nodeId,
+      environment: "production" as const,
+      artifacts: [manual, readmit, scenario.step1Artifact],
+    };
+
+    // Valid set-secret / evidence bundle checks
+    expect(
+      validateAppliedDatabaseCellEvidenceBundle(bundleWithAmendment, {
+        budgetProfiles: scenario.profiles,
+      }).artifacts
+    ).toHaveLength(3);
+    expect(
+      validateAppliedDatabaseCellInput(
+        bundleWithAmendment,
+        "alpha",
+        nodeId,
+        "DATABASE_CELL_APPLIED_EVIDENCE_BUNDLE_JSON",
+        { budgetProfiles: scenario.profiles }
+      )
+    ).toEqual(bundleWithAmendment);
+
+    // Tampered amendment artifact rejected by set-secret validator
+    expect(() =>
+      validateAppliedDatabaseCellInput(
+        {
+          ...bundleWithAmendment,
+          artifacts: [
+            manual,
+            readmit,
+            {
+              ...scenario.step1Artifact,
+              sha256: "0".repeat(64),
+            },
+          ],
+        },
+        "alpha",
+        nodeId,
+        "DATABASE_CELL_APPLIED_EVIDENCE_BUNDLE_JSON",
+        { budgetProfiles: scenario.profiles }
+      )
+    ).toThrow();
+
+    // Probe qualification parity check passes with matching amendment & fails on drift
+    const observedAt = new Date().toISOString();
+    const core = {
+      version: 1 as const,
+      nodeId,
+      nodeSlug: "alpha",
+      environment: "production" as const,
+      cogniKey: request.cogniKey,
+      allocationReceiptId: scenario.facts.manualCutover.allocationReceiptId,
+      dseq: scenario.facts.provider.dseq,
+      providerAccount: scenario.facts.provider.providerAccount,
+      systemIdentifier: scenario.facts.native.systemIdentifier,
+      targetBuildSha: appSha,
+      manualCutoverPacketSha256: manual.sha256,
+      readmissionReceiptId: readmit.sha256,
+      probeDsnSha256: shaBuffer(
+        Buffer.from(custodyWithAmendment.readOnlyProbe?.dsn ?? "")
+      ),
+      observedFactsSha256: "f".repeat(64),
+      observedAt,
+    };
+    const qualificationInput = {
+      reference: {
+        nodeId,
+        cogniKey: request.cogniKey,
+        manualCutoverPacketSha256: manual.sha256,
+        readmissionReceiptId: readmit.sha256,
+      },
+      custody: custodyWithAmendment,
+      bundle: bundleWithAmendment,
+      qualification: {
+        ...core,
+        qualificationSha256: shaBuffer(Buffer.from(JSON.stringify(core))),
+      },
+    };
+    expect(
+      validateAppliedDatabaseCellProbeQualification(qualificationInput, {
+        budgetProfiles: scenario.profiles,
+      }).probeDsnSha256
+    ).toBe(core.probeDsnSha256);
+
+    expect(() =>
+      validateAppliedDatabaseCellProbeQualification(
+        {
+          ...qualificationInput,
+          bundle: {
+            ...bundleWithAmendment,
+            artifacts: [manual, readmit],
+          },
+        },
+        { budgetProfiles: scenario.profiles }
+      )
+    ).toThrow(/differs from immutable evidence bundle/);
+
+    // projectDatabaseCellPlacement checks receipt.registration vs custody.budgetAmendment
+    const amendedReceipt = AppliedDatabaseCellReceiptSchema.parse({
+      allocationEnvironment: "production",
+      targetBuildSha: appSha,
+      binding: {
+        version: 1,
+        phase: "applied",
+        cogniKey: request.cogniKey,
+        receiptId: "22222222-2222-4222-8222-222222222222",
+        provider: "akash",
+        dseq: scenario.facts.provider.dseq,
+        providerAccount: scenario.facts.provider.providerAccount,
+        failureDomainId: `akash:${scenario.facts.provider.providerAccount}:${scenario.facts.provider.dseq}`,
+        nodeId,
+        nodeSlug: "alpha",
+        environment: "production",
+        databaseName: "cogni_alpha",
+        appRole: "app_alpha",
+        serviceRole: "service_alpha",
+        probeRole: "probe_alpha",
+        budgetProfile: "dedicated-high-throughput-v1",
+        systemIdentifier: scenario.facts.native.systemIdentifier,
+        appliedSdlHash: "d".repeat(64),
+        manualProvenance: custodyWithAmendment.manualProvenance,
+        endpoint: {
+          host: custodyWithAmendment.canonicalEndpointHost,
+          port: 15432,
+          tlsMode: "verify-full",
+          tlsCertificateSha256: shaBuffer(
+            Buffer.from(custodyWithAmendment.tlsCertificate)
+          ),
+        },
+        cutover: {
+          approvedAt: scenario.facts.manualCutover.approvedAt,
+          packetSha256: manual.sha256,
+          actorId: scenario.facts.manualCutover.executionActor.id,
+        },
+        readyAt: observedAt,
+      },
+      registration: {
+        kind: "audited-manual",
+        registeredAt: observedAt,
+        manualCutoverPacketSha256: manual.sha256,
+        readmissionReceiptId: readmit.sha256,
+        sourceSystemIdentifier:
+          scenario.facts.manualCutover.sourceSystemIdentifier,
+        executionActor: scenario.facts.manualCutover.executionActor,
+        approvalAuthority: scenario.facts.manualCutover.approvalAuthority,
+        scheduledBackupReceiptSha256:
+          scenario.facts.scheduledBackup.receiptSha256,
+        independentRecoveryReceiptSha256:
+          scenario.facts.independentRecovery.receiptSha256,
+        appAllocationReceiptId: scenario.facts.effectiveApp.allocationReceiptId,
+        appSdlHash: scenario.facts.effectiveApp.appliedSdlHash,
+        appDsnSha256: shaBuffer(Buffer.from(custodyWithAmendment.app.dsn)),
+        serviceDsnSha256: shaBuffer(
+          Buffer.from(custodyWithAmendment.service.dsn)
+        ),
+        migrationDsnSha256: shaBuffer(
+          Buffer.from(custodyWithAmendment.app.dsn)
+        ),
+        migrationConsumer: "app-database-url",
+        tlsTrustKind: "system",
+        runtimePoolLimits: scenario.step1PoolLimits,
+        roleBudgetAmendmentReceiptSha256: scenario.step1Artifact.sha256,
+        roleBudgetAmendmentSequence: 1,
+      },
+    });
+    expect(
+      projectDatabaseCellPlacement({
+        receipt: amendedReceipt,
+        custody: custodyWithAmendment,
+      }).privatePlan.DATABASE_URL
+    ).toBe(custodyWithAmendment.app.dsn);
+    expect(() =>
+      projectDatabaseCellPlacement({
+        receipt: amendedReceipt,
+        custody: scenario.cutoverCustody,
+      })
+    ).toThrow(/applied consumer custody differs/);
+    expect(() =>
+      projectDatabaseCellPlacement({
+        receipt: amendedReceipt,
+        custody: custodyWithAmendment,
+        evidenceBundle: {
+          ...bundleWithAmendment,
+          artifacts: [manual, readmit],
+        },
+      })
+    ).toThrow(/amendment bundle differs/);
+  });
+
+  it("forces actuator ExternalSecret refresh through SYNC_SECRET_KUBECTL and polls /register-applied silently until convergence", () => {
+    const scenario = makeAmendmentScenario();
+    const work = mkdtempSync(join(tmpdir(), "cell-eso-sync-test-"));
+    try {
+      const logFile = join(work, "events.log");
+      const custodyFile = join(work, "custody.json");
+      const cacheDir = join(work, "cache");
+      mkdirSync(cacheDir, { recursive: true });
+      writeFileSync(custodyFile, JSON.stringify(scenario.cutoverCustody));
+
+      const mockReceiptResponse = JSON.stringify({
+        receipts: [
+          {
+            binding: {
+              nodeId,
+              cogniKey: "fixture-cell",
+              environment: "production",
+            },
+            registration: {
+              kind: "audited-manual",
+            },
+          },
+        ],
+      });
+
+      const runHarness = (mode: "converge" | "exhaust") => {
+        const stateAttemptsFile = join(work, `attempts-${mode}`);
+        writeFileSync(stateAttemptsFile, "0");
+        const script = [
+          "set -euo pipefail",
+          'REPO_ROOT="$1"',
+          'WORK="$2"',
+          'CUSTODY_FILE="$3"',
+          'LOG_FILE="$4"',
+          "export LOG_FILE",
+          'ATTEMPTS_FILE="$5"',
+          'MODE="$6"',
+          'RESPONSE_JSON="$7"',
+          'source "$REPO_ROOT/scripts/ci/lib/materialize-database-cell-placement.sh"',
+          'TARGET_NODE="operator"',
+          'RELIABILITY_CONTROLLER="operator"',
+          'DEPLOY_ENVIRONMENT="production"',
+          'SECRETS_CONTROL_ENV="production"',
+          `DATABASE_CELL_CONTROL_NODE_ID="${nodeId}"`,
+          `DATABASE_CELL_REGISTER_PACKET_SHA256="${"f".repeat(64)}"`,
+          `DATABASE_CELL_REGISTER_READMISSION_SHA256="${"e".repeat(64)}"`,
+          'DATABASE_CELL_REGISTER_COGNI_KEY="fixture-cell"',
+          'CACHE_DIR="$WORK/cache"',
+          "NODE_TARGETS=(alpha)",
+          'SSH_OPTS_ARR=(-o "BatchMode=yes" -i "/tmp/id_ed25519")',
+          'SSH_BIN="ssh"',
+          'VM_HOST="prod-vm"',
+          'fail() { echo "::error::$*" >&2; return 1; }',
+          'node_id_for_target() { printf "%s" "$DATABASE_CELL_CONTROL_NODE_ID"; }',
+          "prefetch_path() { :; }",
+          'bao_get_field() { if [[ "$1" == "alpha-database-cell" && "$2" == "DATABASE_CELL_APPLIED_CUSTODY_JSON" ]]; then cat "$CUSTODY_FILE"; fi; }',
+          "validate_applied_cell_consumer_custody() { :; }",
+          'materialize_database_cell_applied_custodies() { echo "STEP:materialize_custodies:$1" >> "$LOG_FILE"; }',
+          'sleep() { echo "SLEEP:$1" >> "$LOG_FILE"; }',
+          "remote() {",
+          '  local cmd="$1"',
+          '  if [[ "$cmd" == *"\x27get\x27 \x27externalsecret\x27"* && "$cmd" == *"app.kubernetes.io/component=akash-tx-actuator"* ]]; then',
+          [
+            '    echo "SSH_OPTS_COUNT=$',
+            '{#SSH_OPTS_ARR[@]}" >> "$LOG_FILE"',
+          ].join(""),
+          '    printf "%s\\n" "operator-akash-tx-actuator-env-secrets"',
+          "    return 0",
+          "  fi",
+          '  if [[ "$cmd" == *"\x27get\x27 \x27externalsecret\x27"* && "$cmd" == *"spec.target.name"* ]]; then',
+          '    printf "%s" "operator-akash-tx-actuator-env-secrets"',
+          "    return 0",
+          "  fi",
+          '  if [[ "$cmd" == *"\x27annotate\x27 \x27externalsecret\x27"* ]]; then',
+          '    echo "ESO_ANNOTATE:$cmd" >> "$LOG_FILE"',
+          "    return 0",
+          "  fi",
+          '  if [[ "$cmd" == *"cogni_wait_externalsecret_refreshed"* ]]; then',
+          '    echo "ESO_WAIT" >> "$LOG_FILE"',
+          "    return 0",
+          "  fi",
+          "  return 0",
+          "}",
+          "cell_actor_http() {",
+          '  local path="$1" body="$2" mode_arg="strict"',
+          '  if [[ $# -ge 3 ]]; then mode_arg="$3"; fi',
+          "  local count",
+          '  count="$(cat "$ATTEMPTS_FILE")"',
+          "  count=$((count + 1))",
+          '  printf "%s" "$count" > "$ATTEMPTS_FILE"',
+          '  echo "HTTP:$path:$mode_arg:$count" >> "$LOG_FILE"',
+          '  if [[ "$MODE" == "converge" && "$count" -lt 3 ]]; then',
+          '    if [[ "$mode_arg" != "soft" ]]; then echo "::error::unexpected strict failure"; fi',
+          "    return 1",
+          "  fi",
+          '  if [[ "$MODE" == "exhaust" ]]; then',
+          "    return 1",
+          "  fi",
+          '  printf "%s" "$RESPONSE_JSON"',
+          "}",
+          "project_applied_database_cell() { printf '{\"ok\":true}'; }",
+          'cell_seed_exact() { echo "SEED:$1:$2" >> "$LOG_FILE"; }',
+          'flush_batch() { echo "FLUSH:$1" >> "$LOG_FILE"; }',
+          'publish_database_cell_projection() { echo "PUBLISH:$1" >> "$LOG_FILE"; }',
+          "materialize_database_cell_applied_registration",
+        ].join("\n");
+
+        return execFileSync(
+          "bash",
+          [
+            "-c",
+            script,
+            "fixture",
+            repoRoot,
+            work,
+            custodyFile,
+            logFile,
+            stateAttemptsFile,
+            mode,
+            mockReceiptResponse,
+          ],
+          { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }
+        );
+      };
+
+      const stdout = runHarness("converge");
+      const events = readFileSync(logFile, "utf8").trim().split("\n");
+      expect(events).toContain("STEP:materialize_custodies:alpha");
+      expect(events).toContain("SSH_OPTS_COUNT=4");
+      expect(
+        events.some((line) =>
+          line.includes(
+            "ESO_ANNOTATE:kubectl '-n' 'cogni-production' 'annotate' 'externalsecret' 'operator-akash-tx-actuator-env-secrets'"
+          )
+        )
+      ).toBe(true);
+      expect(events).toContain("ESO_WAIT");
+      expect(events).toContain(
+        "HTTP:/v1/akash/database-cell-binding/register-applied:soft:1"
+      );
+      expect(events).toContain(
+        "HTTP:/v1/akash/database-cell-binding/register-applied:soft:3"
+      );
+      expect(events).toContain(
+        "SEED:alpha-database-cell:DATABASE_CELL_PLACEMENT_RECEIPT_JSON"
+      );
+      expect(events).toContain("PUBLISH:alpha");
+      expect(stdout).not.toContain("::error::");
+      const syncIdx = events.indexOf("ESO_WAIT");
+      const http1Idx = events.indexOf(
+        "HTTP:/v1/akash/database-cell-binding/register-applied:soft:1"
+      );
+      expect(syncIdx).toBeGreaterThan(-1);
+      expect(http1Idx).toBeGreaterThan(syncIdx);
+
+      writeFileSync(logFile, "");
+      expect(() => runHarness("exhaust")).toThrow();
+      const exhaustEvents = readFileSync(logFile, "utf8").trim().split("\n");
+      expect(
+        exhaustEvents.filter((line) => line.startsWith("HTTP:")).length
+      ).toBe(24);
+      expect(exhaustEvents.some((line) => line.startsWith("SEED:"))).toBe(
+        false
+      );
+
+      // Verify real cell_actor_http soft mode suppresses ::error:: spam while strict mode fails loud
+      const actorModeOut = execFileSync(
+        "bash",
+        [
+          "-c",
+          [
+            "set -euo pipefail",
+            'REPO_ROOT="$1"',
+            'WORK="$2"',
+            'DEPLOY_ENVIRONMENT="production"',
+            'source "$REPO_ROOT/scripts/ci/lib/materialize-database-cell-placement.sh"',
+            'fail() { echo "::error::$*" >&2; return 1; }',
+            'cogni_deployment_slug() { echo "cogni"; }',
+            'bao_get_field() { echo "secret-key"; }',
+            'remote() { echo "curl error" >&2; return 7; }',
+            'if cell_actor_http /v1/test "{}" soft >"$WORK/soft.out" 2>&1; then exit 99; fi',
+            'echo "SOFT_EXIT=1"',
+            'cat "$WORK/soft.out"',
+            'echo "---"',
+            'if cell_actor_http /v1/test "{}" strict >"$WORK/strict.out" 2>&1; then exit 98; fi',
+            'cat "$WORK/strict.out"',
+          ].join("\n"),
+          "fixture",
+          repoRoot,
+          work,
+        ],
+        { encoding: "utf8" }
+      );
+      const [softPart, strictPart] = actorModeOut.split("---\n");
+      expect(softPart).toContain("SOFT_EXIT=1");
+      expect(softPart).not.toContain("::error::");
+      expect(strictPart).toContain("::error::");
     } finally {
       rmSync(work, { recursive: true, force: true });
     }

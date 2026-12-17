@@ -403,6 +403,40 @@ const custodyReference = z
 const currentConsumer = z
   .object({ dsn: z.string().min(1), custody: custodyReference })
   .strict();
+export const databaseCellBudgetProfileSchema = z.enum([
+  "shared-default-v1",
+  "dedicated-high-throughput-v1",
+]);
+
+const DatabaseBudgetProfileRoleSchema = z.object({
+  connection_limit: z.number().int().positive(),
+  statement_timeout_ms: z.number().int().positive(),
+});
+
+export const DatabaseBudgetProfileDefinitionSchema = z.object({
+  roles: z.object({
+    app: DatabaseBudgetProfileRoleSchema,
+    service: DatabaseBudgetProfileRoleSchema,
+  }),
+  common: z.object({
+    lock_timeout_ms: z.number().int().positive(),
+    idle_in_transaction_session_timeout_ms: z.number().int().positive(),
+    temp_file_limit_mib: z.number().int().positive(),
+    work_mem_mib: z.number().int().positive(),
+  }),
+});
+
+export const DatabaseBudgetProfilesSchema = z.object({
+  "shared-default-v1": DatabaseBudgetProfileDefinitionSchema,
+  "dedicated-high-throughput-v1": DatabaseBudgetProfileDefinitionSchema,
+});
+
+export function parseDatabaseBudgetProfiles(
+  raw: unknown
+): import("@/types/database-cell").DatabaseCellBudgetProfiles {
+  return DatabaseBudgetProfilesSchema.parse(raw);
+}
+
 /** Resolved only from the existing private cell bank; never accepted over HTTP. */
 export const DatabaseCellRuntimePoolLimitsSchema = z
   .object({
@@ -429,11 +463,17 @@ export const DatabaseCellAppliedCustodySchema = z
     databaseName: z.string().regex(/^cogni_[a-z0-9_]+$/),
     appRole: z.string(),
     serviceRole: z.string(),
-    budgetProfile: z.enum([
-      "shared-default-v1",
-      "dedicated-high-throughput-v1",
-    ]),
+    budgetProfile: databaseCellBudgetProfileSchema,
     runtimePoolLimits: DatabaseCellRuntimePoolLimitsSchema.optional(),
+    budgetAmendment: z
+      .object({
+        receiptSha256: sha256,
+        sequence: z.number().int().positive(),
+        amendedAt: z.string().datetime({ offset: true }),
+        priorBudgetProfile: databaseCellBudgetProfileSchema,
+      })
+      .strict()
+      .optional(),
     budget: z
       .object({
         kind: z.literal("preserved-role-bounds"),
@@ -509,7 +549,18 @@ export const DatabaseCellAppliedCustodySchema = z
         custody.budget.roles.find((role) => role.name === custody.serviceRole)
           ?.connectionLimit ?? 0;
       // Dedicated leader uses the service role too. Keep one connection spare per role.
-      if (
+      // Amended cells enforce the 2x blue/green overlap model.
+      if (custody.budgetAmendment) {
+        if (
+          2 * pools.app + 2 > appCap ||
+          2 * (pools.service + pools.read + 1) + 1 > serviceCap
+        )
+          ctx.addIssue({
+            code: "custom",
+            message:
+              "runtime pools, read pool and leader must preserve 2x overlap per-role connection reserve",
+          });
+      } else if (
         pools.app * pools.replicaCount >= appCap ||
         (pools.service + pools.read + 1) * pools.replicaCount >= serviceCap
       )
@@ -668,10 +719,7 @@ export const DatabaseCellLogicalDatabaseSchema = z
     probeRole: z.string(),
     backupRole: z.string(),
     sourceSha,
-    budgetProfile: z.enum([
-      "shared-default-v1",
-      "dedicated-high-throughput-v1",
-    ]),
+    budgetProfile: databaseCellBudgetProfileSchema,
     budget: DatabaseCellBudgetSchema,
     appPassword: cellPassword,
     servicePassword: cellPassword,

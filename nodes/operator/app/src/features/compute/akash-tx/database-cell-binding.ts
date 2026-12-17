@@ -541,6 +541,26 @@ export class DatabaseCellBinder
       refuse(
         "registration readmission identity or chronology differs from its reviewed packet"
       );
+    const amendment = facts.roleBudgetAmendment;
+    if (Boolean(custody.budgetAmendment) !== Boolean(amendment))
+      refuse(
+        "registration role-budget amendment custody differs from observed evidence"
+      );
+    if (amendment && custody.budgetAmendment) {
+      if (
+        custody.budgetAmendment.receiptSha256 !== amendment.receiptSha256 ||
+        custody.budgetAmendment.sequence !== amendment.sequence ||
+        custody.budgetAmendment.amendedAt !== amendment.amendedAt ||
+        custody.budgetAmendment.priorBudgetProfile !==
+          amendment.priorBudgetProfile ||
+        custody.budgetProfile !== amendment.amendedBudgetProfile ||
+        Date.parse(amendment.amendedAt) < Date.parse(readmission.admittedAt) ||
+        Date.parse(amendment.amendedAt) > Date.now() + 5_000
+      )
+        refuse(
+          "registration role-budget amendment custody or chronology differs from evidence"
+        );
+    }
     const fields = [
       "connectionLimit",
       "statementTimeoutMs",
@@ -549,32 +569,72 @@ export class DatabaseCellBinder
       "tempFileLimitMiB",
       "workMemMiB",
     ] as const;
+    const expectedBounds = amendment
+      ? amendment.amendedRoleBounds
+      : packet.preservedRoleBounds;
+    if (
+      amendment &&
+      amendment.sequence === 1 &&
+      packet.preservedRoleBounds.some((frozen) => {
+        const prior = amendment.priorRoleBounds.find(
+          (role) => role.name === frozen.name
+        );
+        return !prior || fields.some((key) => prior[key] !== frozen[key]);
+      })
+    )
+      refuse(
+        "initial role-budget amendment prior bounds differ from immutable cutover packet"
+      );
+    if (
+      amendment?.amendedRoleBounds.some((amendedRole) => {
+        const priorRole = amendment?.priorRoleBounds.find(
+          (role) => role.name === amendedRole.name
+        );
+        return (
+          !priorRole || amendedRole.connectionLimit < priorRole.connectionLimit
+        );
+      })
+    )
+      refuse("role-budget amendment cannot decrease role connectionLimit");
     if (
       custody.budget.roles.some((expected) => {
         const observedRoles = native.runtimeRoles.filter(
           (role) => role.name === expected.name
         );
-        const frozenRoles = packet.preservedRoleBounds.filter(
+        const boundRoles = expectedBounds.filter(
           (role) => role.name === expected.name
         );
+        const observedAfter = amendment
+          ? amendment.observedAfterApply.filter(
+              (role) => role.name === expected.name
+            )
+          : undefined;
         const actual = observedRoles[0];
-        const frozen = frozenRoles[0];
+        const bound = boundRoles[0];
+        const after = observedAfter?.[0];
         return (
           observedRoles.length !== 1 ||
-          frozenRoles.length !== 1 ||
+          boundRoles.length !== 1 ||
           !actual ||
-          !frozen ||
+          !bound ||
           !actual.canLogin ||
           actual.roleReadOnly ||
           fields.some(
             (key) =>
-              actual[key] !== expected[key] || frozen[key] !== expected[key]
-          )
+              actual[key] !== expected[key] || bound[key] !== expected[key]
+          ) ||
+          (amendment &&
+            (!observedAfter ||
+              observedAfter.length !== 1 ||
+              !after ||
+              !after.canLogin ||
+              after.roleReadOnly ||
+              fields.some((key) => after[key] !== expected[key])))
         );
       })
     )
       refuse(
-        "registration must observe admitted roles with exact authenticated preserved bounds"
+        "registration must observe admitted roles with exact authenticated preserved or amended bounds"
       );
     const migrationDsn =
       custody.migration.kind === "app-database-url"
@@ -584,6 +644,9 @@ export class DatabaseCellBinder
       (service) => service.name === packet.appServiceName
     );
     const currentAppService = appService[0];
+    const expectedRuntimePoolLimits = amendment
+      ? amendment.amendedRuntimePoolLimits
+      : packet.runtimePoolLimits;
     if (
       !fresh(app.providerManifest.observedAt) ||
       appService.length !== 1 ||
@@ -599,7 +662,7 @@ export class DatabaseCellBinder
       ].some((count) => count !== 1) ||
       JSON.stringify(app.runtimePoolLimits) !==
         JSON.stringify(custody.runtimePoolLimits) ||
-      JSON.stringify(packet.runtimePoolLimits) !==
+      JSON.stringify(expectedRuntimePoolLimits) !==
         JSON.stringify(custody.runtimePoolLimits) ||
       app.nodeId !== custody.nodeId ||
       app.deployedSourceSha !== custody.targetBuildSha ||
@@ -791,56 +854,127 @@ export class DatabaseCellBinder
     const old = previous.find(
       (receipt) => receipt.binding.environment === "production"
     );
+    const oldRegistration = old?.registration;
+    const oldSeq = oldRegistration?.roleBudgetAmendmentSequence;
+    const oldReceipt = oldRegistration?.roleBudgetAmendmentReceiptSha256;
+    const amendmentTransitionConflict = (() => {
+      if (!old || !oldRegistration) return true;
+      if (!amendment) {
+        return (
+          oldSeq !== undefined ||
+          oldReceipt !== undefined ||
+          old.binding.budgetProfile !== custody.budgetProfile ||
+          JSON.stringify(oldRegistration.runtimePoolLimits) !==
+            JSON.stringify(custody.runtimePoolLimits)
+        );
+      }
+      if (oldSeq === undefined) {
+        return (
+          oldReceipt !== undefined ||
+          old.binding.budgetProfile !== amendment.initialPriorBudgetProfile ||
+          JSON.stringify(oldRegistration.runtimePoolLimits) !==
+            JSON.stringify(packet.runtimePoolLimits)
+        );
+      }
+      if (oldSeq > amendment.sequence) return true;
+      if (oldSeq === amendment.sequence) {
+        return (
+          oldReceipt !== amendment.receiptSha256 ||
+          old.binding.budgetProfile !== custody.budgetProfile ||
+          JSON.stringify(oldRegistration.runtimePoolLimits) !==
+            JSON.stringify(custody.runtimePoolLimits)
+        );
+      }
+      return (
+        oldReceipt === amendment.receiptSha256 ||
+        (amendment.sequence === oldSeq + 1 &&
+          old.binding.budgetProfile !== amendment.priorBudgetProfile)
+      );
+    })();
     if (
       old &&
-      (old.binding.phase !== "applied" ||
+      (!oldRegistration ||
+        old.binding.phase !== "applied" ||
         old.binding.systemIdentifier !== native.systemIdentifier ||
         old.binding.endpoint.host !== canonical.hostname ||
         old.binding.endpoint.port !== Number(canonical.port) ||
         old.binding.cutover?.packetSha256 !== packet.packetSha256 ||
-        old.registration?.readmissionReceiptId !== readmission.receiptId ||
-        old.registration.sourceSystemIdentifier !==
+        oldRegistration.readmissionReceiptId !== readmission.receiptId ||
+        oldRegistration.sourceSystemIdentifier !==
           packet.sourceSystemIdentifier ||
-        old.registration.schemaEvolutionReceiptSha256 !==
+        oldRegistration.schemaEvolutionReceiptSha256 !==
           packet.schemaEvolution?.receiptSha256 ||
-        JSON.stringify(old.registration.executionActor) !==
+        JSON.stringify(oldRegistration.executionActor) !==
           JSON.stringify(packet.executionActor) ||
-        JSON.stringify(old.registration.approvalAuthority) !==
+        JSON.stringify(oldRegistration.approvalAuthority) !==
           JSON.stringify(packet.approvalAuthority) ||
-        old.registration.scheduledBackupReceiptSha256 !==
-          backup.receiptSha256 ||
-        old.registration.independentRecoveryReceiptSha256 !==
+        oldRegistration.scheduledBackupReceiptSha256 !== backup.receiptSha256 ||
+        oldRegistration.independentRecoveryReceiptSha256 !==
           recovery.receiptSha256 ||
-        old.registration.appAllocationReceiptId !== app.allocationReceiptId ||
-        old.registration.appSdlHash !== app.appliedSdlHash ||
-        old.registration.appDsnSha256 !== app.appDsnSha256 ||
-        old.registration.serviceDsnSha256 !== app.serviceDsnSha256 ||
-        old.registration.migrationDsnSha256 !== app.migrationDsnSha256 ||
-        old.registration.tlsCaSha256 !== app.tlsCaSha256 ||
-        old.registration.migrationConsumer !== app.migrationConsumer ||
+        oldRegistration.appAllocationReceiptId !== app.allocationReceiptId ||
+        oldRegistration.appSdlHash !== app.appliedSdlHash ||
+        oldRegistration.appDsnSha256 !== app.appDsnSha256 ||
+        oldRegistration.serviceDsnSha256 !== app.serviceDsnSha256 ||
+        oldRegistration.migrationDsnSha256 !== app.migrationDsnSha256 ||
+        oldRegistration.tlsCaSha256 !== app.tlsCaSha256 ||
+        oldRegistration.migrationConsumer !== app.migrationConsumer ||
         (old.binding.nativeControl !== undefined &&
           JSON.stringify(old.binding.nativeControl) !==
             JSON.stringify(control)) ||
-        old.registration.tlsTrustKind !== app.tlsTrustKind ||
-        JSON.stringify(old.registration.runtimePoolLimits) !==
-          JSON.stringify(custody.runtimePoolLimits))
+        oldRegistration.tlsTrustKind !== app.tlsTrustKind ||
+        amendmentTransitionConflict)
     )
       refuse(
         "applied registration cannot replace prior physical identity or audited custody"
       );
-    if (old) {
-      if (!control || old.binding.nativeControl) return validated(previous);
-      // Add genuine installed control to the same admitted identity. No role/login mutation,
-      // invented incident, replacement allocation or rewritten original admission history.
+    if (old && oldRegistration) {
+      const controlChanged = Boolean(control && !old.binding.nativeControl);
+      const amendmentChanged =
+        oldRegistration.roleBudgetAmendmentReceiptSha256 !==
+          amendment?.receiptSha256 ||
+        oldRegistration.roleBudgetAmendmentSequence !== amendment?.sequence ||
+        old.binding.budgetProfile !== custody.budgetProfile ||
+        JSON.stringify(oldRegistration.runtimePoolLimits) !==
+          JSON.stringify(custody.runtimePoolLimits);
+      if (!controlChanged && !amendmentChanged) return validated(previous);
+      // Add genuine installed control or verified day-2 role-budget amendment to the same
+      // admitted identity. No role/login mutation, invented incident, replacement allocation,
+      // or rewritten original admission history/timestamps.
+      const {
+        runtimePoolLimits: _prevPools,
+        roleBudgetAmendmentReceiptSha256: _prevAmendSha,
+        roleBudgetAmendmentSequence: _prevAmendSeq,
+        ...oldRegistrationBase
+      } = oldRegistration;
       const next = AppliedDatabaseCellReceiptsSchema.parse(
         previous.map((receipt) =>
           receipt === old
             ? {
                 ...receipt,
+                registration: {
+                  ...oldRegistrationBase,
+                  ...(custody.runtimePoolLimits
+                    ? { runtimePoolLimits: custody.runtimePoolLimits }
+                    : {}),
+                  ...(amendment
+                    ? {
+                        roleBudgetAmendmentReceiptSha256:
+                          amendment.receiptSha256,
+                        roleBudgetAmendmentSequence: amendment.sequence,
+                      }
+                    : {}),
+                  registeredAt: oldRegistration.registeredAt,
+                },
                 binding: {
                   ...receipt.binding,
-                  nativeControl: control,
-                  probeRole: `probe_${custody.databaseName.slice("cogni_".length)}`,
+                  budgetProfile: custody.budgetProfile,
+                  readyAt: old.binding.readyAt,
+                  ...(controlChanged && control
+                    ? {
+                        nativeControl: control,
+                        probeRole: `probe_${custody.databaseName.slice("cogni_".length)}`,
+                      }
+                    : {}),
                 },
               }
             : receipt
@@ -863,6 +997,12 @@ export class DatabaseCellBinder
           ? {
               schemaEvolutionReceiptSha256:
                 packet.schemaEvolution.receiptSha256,
+            }
+          : {}),
+        ...(amendment
+          ? {
+              roleBudgetAmendmentReceiptSha256: amendment.receiptSha256,
+              roleBudgetAmendmentSequence: amendment.sequence,
             }
           : {}),
         scheduledBackupReceiptSha256: backup.receiptSha256,

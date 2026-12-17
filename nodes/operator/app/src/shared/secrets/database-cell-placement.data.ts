@@ -24,6 +24,8 @@ import {
   DatabaseCellNativeControlFunctionObservationSchema,
   DatabaseCellRoleBoundsSchema,
   DatabaseCellRuntimePoolLimitsSchema,
+  databaseCellBudgetProfileSchema,
+  parseDatabaseBudgetProfiles,
 } from "./database-cell-binding.data";
 
 const executionActor = z
@@ -58,6 +60,11 @@ export const AppliedDatabaseCellReceiptSchema = z
           .string()
           .regex(/^[0-9a-f]{64}$/)
           .optional(),
+        roleBudgetAmendmentReceiptSha256: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/)
+          .optional(),
+        roleBudgetAmendmentSequence: z.number().int().positive().optional(),
         scheduledBackupReceiptSha256: z.string().regex(/^[0-9a-f]{64}$/),
         independentRecoveryReceiptSha256: z.string().regex(/^[0-9a-f]{64}$/),
         appAllocationReceiptId: z.string().uuid(),
@@ -92,7 +99,10 @@ export const AppliedDatabaseCellReceiptSchema = z
           receipt.registration.sourceSystemIdentifier ===
             receipt.binding.systemIdentifier ||
           receipt.registration.manualCutoverPacketSha256 !==
-            receipt.binding.cutover?.packetSha256
+            receipt.binding.cutover?.packetSha256 ||
+          (receipt.registration.roleBudgetAmendmentReceiptSha256 !==
+            undefined) !==
+            (receipt.registration.roleBudgetAmendmentSequence !== undefined)
         : !receipt.initialIncidentId ||
           !receipt.binding.sourceSha ||
           receipt.binding.manualProvenance !== undefined ||
@@ -310,6 +320,29 @@ export const DatabaseCellAppliedRegistrationFactsSchema = z
         currentJournalSha256: digest,
         completedAt: timestamp,
         observedAt: timestamp,
+      })
+      .strict()
+      .optional(),
+    roleBudgetAmendment: z
+      .object({
+        receiptSha256: digest,
+        sequence: z.number().int().positive(),
+        amendedAt: timestamp,
+        initialPriorBudgetProfile: databaseCellBudgetProfileSchema,
+        priorBudgetProfile: databaseCellBudgetProfileSchema,
+        amendedBudgetProfile: databaseCellBudgetProfileSchema,
+        priorRoleBounds: z.array(DatabaseCellRoleBoundsSchema).length(2),
+        amendedRoleBounds: z.array(DatabaseCellRoleBoundsSchema).length(2),
+        amendedRuntimePoolLimits:
+          DatabaseCellRuntimePoolLimitsSchema.optional(),
+        observedAfterApply: z
+          .array(
+            DatabaseCellRoleBoundsSchema.extend({
+              canLogin: z.boolean(),
+              roleReadOnly: z.boolean(),
+            }).strict()
+          )
+          .length(2),
       })
       .strict()
       .optional(),
@@ -572,6 +605,7 @@ export const DatabaseCellAppliedEvidenceBundleSchema = z
               "recovery-data-parity",
               "native-control-qualification",
               "schema-evolution",
+              "role-budget-amendment",
             ]),
             mediaType: z.literal("application/json"),
             sha256: digest,
@@ -744,4 +778,255 @@ export function qualifyAppliedSchemaEvolution(input: unknown) {
   )
     throw new Error("applied_schema_evolution_receipt_chain_mismatch");
   return value;
+}
+
+const ROLE_BOUND_FIELDS = [
+  "connectionLimit",
+  "statementTimeoutMs",
+  "lockTimeoutMs",
+  "idleInTransactionTimeoutMs",
+  "tempFileLimitMiB",
+  "workMemMiB",
+] as const;
+
+export function roleBoundsEqual(
+  left: readonly import("@/types/database-cell").DatabaseCellRoleBounds[],
+  right: readonly import("@/types/database-cell").DatabaseCellRoleBounds[]
+): boolean {
+  if (left.length !== right.length) return false;
+  const leftMap = new Map(left.map((role) => [role.name, role]));
+  const rightMap = new Map(right.map((role) => [role.name, role]));
+  if (leftMap.size !== left.length || rightMap.size !== right.length)
+    return false;
+  for (const [name, expected] of leftMap) {
+    const actual = rightMap.get(name);
+    if (
+      !actual ||
+      ROLE_BOUND_FIELDS.some((field) => actual[field] !== expected[field])
+    )
+      return false;
+  }
+  return true;
+}
+
+export function roleBoundsForBudgetProfile(
+  appRole: string,
+  serviceRole: string,
+  profileName: import("@/types/database-cell").DatabaseCellBudgetProfileName,
+  parsedBudgetProfiles: unknown
+): import("@/types/database-cell").DatabaseCellRoleBounds[] {
+  const profiles = parseDatabaseBudgetProfiles(parsedBudgetProfiles);
+  const profile = profiles[profileName];
+  return [
+    {
+      name: appRole,
+      connectionLimit: profile.roles.app.connection_limit,
+      statementTimeoutMs: profile.roles.app.statement_timeout_ms,
+      lockTimeoutMs: profile.common.lock_timeout_ms,
+      idleInTransactionTimeoutMs:
+        profile.common.idle_in_transaction_session_timeout_ms,
+      tempFileLimitMiB: profile.common.temp_file_limit_mib,
+      workMemMiB: profile.common.work_mem_mib,
+    },
+    {
+      name: serviceRole,
+      connectionLimit: profile.roles.service.connection_limit,
+      statementTimeoutMs: profile.roles.service.statement_timeout_ms,
+      lockTimeoutMs: profile.common.lock_timeout_ms,
+      idleInTransactionTimeoutMs:
+        profile.common.idle_in_transaction_session_timeout_ms,
+      tempFileLimitMiB: profile.common.temp_file_limit_mib,
+      workMemMiB: profile.common.work_mem_mib,
+    },
+  ];
+}
+
+const observedRoleBounds = DatabaseCellRoleBoundsSchema.extend({
+  canLogin: z.boolean(),
+  roleReadOnly: z.boolean(),
+}).strict();
+
+export const RoleBudgetAmendmentStepSchema = z
+  .object({
+    sequence: z.number().int().positive(),
+    amendedAt: timestamp,
+    executionActor,
+    approvalAuthority,
+    delegationArtifact: z
+      .object({
+        mediaType: z.literal("application/json"),
+        sha256: digest,
+        bytesBase64: z.string().min(1).max(262144),
+      })
+      .strict(),
+    priorBudgetProfile: databaseCellBudgetProfileSchema,
+    amendedBudgetProfile: databaseCellBudgetProfileSchema,
+    priorRoleBounds: z.array(DatabaseCellRoleBoundsSchema).length(2),
+    amendedRoleBounds: z.array(DatabaseCellRoleBoundsSchema).length(2),
+    priorRuntimePoolLimits: DatabaseCellRuntimePoolLimitsSchema.optional(),
+    amendedRuntimePoolLimits: DatabaseCellRuntimePoolLimitsSchema.optional(),
+    observedAfterApply: z.array(observedRoleBounds).length(2),
+  })
+  .strict() satisfies z.ZodType<
+  import("@/types/database-cell").DatabaseCellRoleBudgetAmendmentStep
+>;
+
+export const RoleBudgetAmendmentArtifactSchema = z
+  .object({
+    version: z.literal(1),
+    event: z.literal("database_cell_role_budget_amended"),
+    nodeId: z.string().uuid(),
+    nodeSlug: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
+    environment: z.literal("production"),
+    databaseName: z.string().regex(/^cogni_[a-z0-9_]+$/),
+    appRole: z.string().min(1),
+    serviceRole: z.string().min(1),
+    systemIdentifier,
+    amendments: z.array(RoleBudgetAmendmentStepSchema).min(1).max(64),
+  })
+  .strict() satisfies z.ZodType<
+  import("@/types/database-cell").DatabaseCellRoleBudgetAmendmentArtifact
+>;
+
+/** Qualifies append-only day-2 role-budget amendments against injected budget profiles. */
+export function qualifyAppliedRoleBudgetAmendment(
+  raw: unknown,
+  parsedBudgetProfiles: unknown,
+  options?: { readonly nowMs?: number }
+) {
+  const artifact = RoleBudgetAmendmentArtifactSchema.parse(raw);
+  const profiles = parseDatabaseBudgetProfiles(parsedBudgetProfiles);
+  const base = `cogni_${artifact.nodeSlug.replaceAll("-", "_")}`;
+  const suffix = artifact.databaseName.slice("cogni_".length);
+  if (
+    ![base, `${base}_production`].includes(artifact.databaseName) ||
+    artifact.appRole !== `app_${suffix}` ||
+    artifact.serviceRole !== `service_${suffix}`
+  ) {
+    throw new Error("applied_role_budget_amendment_identity_mismatch");
+  }
+  const nowMs = options?.nowMs ?? Date.now();
+  const expectedNames = [artifact.appRole, artifact.serviceRole] as const;
+  const mapRoles = <
+    T extends {
+      readonly name: string;
+    },
+  >(
+    roles: readonly T[]
+  ) => {
+    const byName = new Map(roles.map((role) => [role.name, role]));
+    if (byName.size !== 2 || expectedNames.some((name) => !byName.has(name))) {
+      throw new Error("applied_role_budget_amendment_role_set_mismatch");
+    }
+    return byName;
+  };
+  for (let index = 0; index < artifact.amendments.length; index += 1) {
+    const step = artifact.amendments[index];
+    if (!step || step.sequence !== index + 1) {
+      throw new Error("applied_role_budget_amendment_sequence_mismatch");
+    }
+    const capturedMs = Date.parse(step.approvalAuthority.capturedAt);
+    const amendedMs = Date.parse(step.amendedAt);
+    if (
+      !Number.isFinite(capturedMs) ||
+      !Number.isFinite(amendedMs) ||
+      capturedMs > amendedMs ||
+      amendedMs > nowMs + 5_000
+    ) {
+      throw new Error("applied_role_budget_amendment_chronology_invalid");
+    }
+    if (index > 0) {
+      const prev = artifact.amendments[index - 1];
+      if (!prev || Date.parse(prev.amendedAt) > amendedMs) {
+        throw new Error("applied_role_budget_amendment_chronology_invalid");
+      }
+      if (
+        step.priorBudgetProfile !== prev.amendedBudgetProfile ||
+        !roleBoundsEqual(step.priorRoleBounds, prev.amendedRoleBounds) ||
+        JSON.stringify(step.priorRuntimePoolLimits ?? null) !==
+          JSON.stringify(prev.amendedRuntimePoolLimits ?? null)
+      ) {
+        throw new Error("applied_role_budget_amendment_chain_mismatch");
+      }
+    }
+    const delegationBytes = Buffer.from(
+      step.delegationArtifact.bytesBase64,
+      "base64"
+    );
+    if (
+      delegationBytes.toString("base64") !==
+        step.delegationArtifact.bytesBase64 ||
+      createHash("sha256").update(delegationBytes).digest("hex") !==
+        step.delegationArtifact.sha256 ||
+      step.delegationArtifact.sha256 !== step.approvalAuthority.delegationDigest
+    ) {
+      throw new Error("applied_role_budget_amendment_delegation_mismatch");
+    }
+    let decodedDelegation: unknown;
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(
+        delegationBytes
+      );
+      decodedDelegation = JSON.parse(text);
+    } catch {
+      throw new Error("applied_role_budget_amendment_delegation_invalid_json");
+    }
+    if (
+      !decodedDelegation ||
+      typeof decodedDelegation !== "object" ||
+      Array.isArray(decodedDelegation)
+    ) {
+      throw new Error("applied_role_budget_amendment_delegation_invalid_json");
+    }
+    const priorRoles = mapRoles(step.priorRoleBounds);
+    const amendedRoles = mapRoles(step.amendedRoleBounds);
+    const observedRoles = mapRoles(step.observedAfterApply);
+    for (const name of expectedNames) {
+      const prior = priorRoles.get(name);
+      const amended = amendedRoles.get(name);
+      const observed = observedRoles.get(name);
+      if (
+        !prior ||
+        !amended ||
+        !observed ||
+        amended.connectionLimit < prior.connectionLimit ||
+        !observed.canLogin ||
+        observed.roleReadOnly ||
+        ROLE_BOUND_FIELDS.some((field) => observed[field] !== amended[field])
+      ) {
+        throw new Error("applied_role_budget_amendment_bounds_mismatch");
+      }
+    }
+    const expectedBounds = roleBoundsForBudgetProfile(
+      artifact.appRole,
+      artifact.serviceRole,
+      step.amendedBudgetProfile,
+      profiles
+    );
+    if (!roleBoundsEqual(step.amendedRoleBounds, expectedBounds)) {
+      throw new Error("applied_role_budget_amendment_profile_mismatch");
+    }
+    const pools = step.amendedRuntimePoolLimits;
+    if (pools) {
+      const appCap = amendedRoles.get(artifact.appRole)?.connectionLimit ?? 0;
+      const serviceCap =
+        amendedRoles.get(artifact.serviceRole)?.connectionLimit ?? 0;
+      if (
+        2 * pools.app + 2 > appCap ||
+        2 * (pools.service + pools.read + 1) + 1 > serviceCap
+      ) {
+        throw new Error("applied_role_budget_amendment_overlap_exceeded");
+      }
+    }
+  }
+  const initialStep = artifact.amendments[0];
+  const latestStep = artifact.amendments[artifact.amendments.length - 1];
+  if (!initialStep || !latestStep) {
+    throw new Error("applied_role_budget_amendment_empty");
+  }
+  return {
+    ...artifact,
+    initialStep,
+    latestStep,
+  };
 }
