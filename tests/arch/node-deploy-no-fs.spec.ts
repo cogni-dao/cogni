@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@tests/lint/eslint/node-deploy-no-fs`
+ * Module: `@tests/arch/node-deploy-no-fs`
  * Purpose: Verifies ESLint blocks filesystem imports and preserves feature layer restrictions in non-test node-deploy modules.
  * Scope: Covers fs, node:fs, fs/promises, node:fs/promises, and inherited FEATURES_RESTRICTED_IMPORT_PATTERNS in eslint.config.mjs. Does NOT test dependency-cruiser layer rules.
  * Invariants: Non-test features/node-deploy modules cannot import fs APIs or forbidden layer paths; test files and repo-spec imports stay permitted.
@@ -13,7 +13,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { lintFixture } from "./runEslint";
+import { lintFixture } from "../lint/eslint/runEslint";
 
 describe("node-deploy filesystem import guard", () => {
   it.each([
