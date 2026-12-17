@@ -21,10 +21,11 @@ import {
   nodeWorkloadSpecSchema,
 } from "@cogni/repo-spec";
 import { getSeedDb } from "@tests/_fixtures/db/seed-client";
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PostgresNodeDeployStore } from "@/adapters/server/node-deploy/postgres-store.adapter";
 import {
+  nodeWorkloadAttempts,
   nodeWorkloadDesired,
   nodeWorkloadReleases,
 } from "@/shared/db/node-workloads";
@@ -157,6 +158,17 @@ describe("PostgresNodeDeployStore bundle seal (Component)", () => {
     await Promise.all(
       clients.splice(0).map((db) => db.$client.end({ timeout: 5 }))
     );
+    await seed
+      .delete(nodeWorkloadAttempts)
+      .where(
+        inArray(
+          nodeWorkloadAttempts.releaseId,
+          seed
+            .select({ id: nodeWorkloadReleases.id })
+            .from(nodeWorkloadReleases)
+            .where(eq(nodeWorkloadReleases.nodeId, nodeId))
+        )
+      );
     await seed
       .delete(nodeWorkloadDesired)
       .where(eq(nodeWorkloadDesired.nodeId, nodeId));
@@ -336,20 +348,20 @@ describe("PostgresNodeDeployStore bundle seal (Component)", () => {
   });
 
   it("allocates monotonic exclusive_epoch per workload across releases under pg_advisory_xact_lock", async () => {
-    const { store } = openStore();
-    const nodeId = randomUUID();
+    const a = openStore();
+    const b = openStore();
     const exclusiveSpec = nodeWorkloadSpecSchema.parse({
-      ...sealedSpec("ex", "d"),
+      ...sealedSpec("f", "d"),
       exclusive: true,
     });
     const plainSpec = nodeWorkloadSpecSchema.parse({
-      ...sealedSpec("plain", "d"),
+      ...sealedSpec("0", "d"),
       name: "plain",
       serviceName: "plain",
       exclusive: false,
     });
 
-    const { release: r1 } = await store.recordRelease({
+    const { release: r1 } = await a.store.recordRelease({
       nodeId,
       env: "production",
       workload: "app",
@@ -357,7 +369,7 @@ describe("PostgresNodeDeployStore bundle seal (Component)", () => {
       spec: exclusiveSpec,
       createdBy: "test",
     });
-    const { release: r2 } = await store.recordRelease({
+    const { release: r2 } = await b.store.recordRelease({
       nodeId,
       env: "production",
       workload: "app",
@@ -365,7 +377,7 @@ describe("PostgresNodeDeployStore bundle seal (Component)", () => {
       spec: exclusiveSpec,
       createdBy: "test",
     });
-    const { release: plainRel } = await store.recordRelease({
+    const { release: plainRel } = await a.store.recordRelease({
       nodeId,
       env: "production",
       workload: "plain",
@@ -374,24 +386,72 @@ describe("PostgresNodeDeployStore bundle seal (Component)", () => {
       createdBy: "test",
     });
 
-    const a1 = await store.insertAttempt(r1.id, (n) => `ex:${r1.id}:${n}`);
-    const [a2, a3] = await Promise.all([
-      store.insertAttempt(r1.id, (n) => `ex:${r1.id}:${n}`),
-      store.insertAttempt(r2.id, (n) => `ex:${r2.id}:${n}`),
-    ]);
-    const plainAttempt = await store.insertAttempt(
+    const a1 = await a.store.insertAttempt(r1.id, (n) => `ex:${r1.id}:${n}`);
+    const [pidA] = await a.db.$client`select pg_backend_pid() as pid`;
+    const [pidB] = await b.db.$client`select pg_backend_pid() as pid`;
+    if (!pidA || !pidB) throw new Error("missing connection identity");
+    let competing:
+      | Promise<
+          PromiseSettledResult<
+            Awaited<ReturnType<typeof a.store.insertAttempt>>
+          >[]
+        >
+      | undefined;
+    await seed.transaction(async (tx) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`exclusive-epoch:${nodeId}/production/app`}, 0))`
+      );
+      competing = Promise.allSettled([
+        a.store.insertAttempt(r1.id, (n) => `ex:${r1.id}:${n}`),
+        b.store.insertAttempt(r2.id, (n) => `ex:${r2.id}:${n}`),
+      ]);
+      // Observe both sessions waiting on the workload's advisory lock before releasing it.
+      let waiting = 0;
+      const deadline = Date.now() + 2000;
+      while (waiting !== 2 && Date.now() < deadline) {
+        const rows =
+          await tx.execute(sql`select count(*)::int as waiting from pg_locks
+          where pid in (${pidA.pid}, ${pidB.pid}) and locktype = 'advisory' and not granted`);
+        waiting = Number(rows[0]?.waiting);
+        if (waiting !== 2) await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(waiting).toBe(2);
+    });
+    const settled = await competing;
+    if (!settled) throw new Error("race was not started");
+    expect(settled.every((r) => r.status === "fulfilled")).toBe(true);
+    const [rA, rB] = settled;
+    if (rA?.status !== "fulfilled" || rB?.status !== "fulfilled") {
+      throw new Error("concurrent insertAttempt failed");
+    }
+    const [a2, a3] = [rA.value, rB.value];
+    const plainAttempt = await b.store.insertAttempt(
       plainRel.id,
       (n) => `plain:${plainRel.id}:${n}`
     );
 
     expect(a1.exclusiveEpoch).toBe(1);
-    expect([a2.exclusiveEpoch, a3.exclusiveEpoch].sort()).toEqual([2, 3]);
+    expect(
+      [a2.exclusiveEpoch, a3.exclusiveEpoch].sort((x, y) => (x ?? 0) - (y ?? 0))
+    ).toEqual([2, 3]);
     expect(plainAttempt.exclusiveEpoch).toBeUndefined();
-    const reloaded = await store.attemptsFor({
+    const reloaded = await a.store.attemptsFor({
       nodeId,
       env: "production",
       workload: "app",
     });
-    expect(reloaded.map((a) => a.exclusiveEpoch)).toEqual([3, 2, 1]);
+    expect(reloaded).toHaveLength(3);
+    expect(new Set(reloaded.map((r) => r.exclusiveEpoch))).toEqual(
+      new Set([1, 2, 3])
+    );
+    expect(
+      reloaded
+        .filter((r) => r.releaseId === r1.id)
+        .map((r) => r.attempt)
+        .sort((x, y) => x - y)
+    ).toEqual([1, 2]);
+    expect(
+      reloaded.filter((r) => r.releaseId === r2.id).map((r) => r.attempt)
+    ).toEqual([1]);
   });
 });
