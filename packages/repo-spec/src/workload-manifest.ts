@@ -22,8 +22,6 @@
  *   - EXCLUSIVE_REQUIRED: `cogni.dev/exclusive` must be present and `"true"` or `"false"`; `"true"` lowers
  *     `exclusive: true` on `app`/worker specs (CD6). `COGNI_EXCLUSIVE_EPOCH` and `COGNI_EXCLUSIVE_MODE` are
  *     operator-owned and reserved across `containers.*.variables`. Qualification uses the bounded path/timeout annotations.
- *   - SELECTION_OPT_IN: `cogni.dev/selection` is optional, `"true"` or `"false"`; `"true"` needs `qualification-path`
- *     and lowers `selection: true` (absent otherwise, so a non-opted workload lowers byte-identically; task.5539).
  *   - NO_LITERAL_SECRETS: one scanner covers variables, command and args; it never echoes the value.
  *   - OPERATOR_OWNS_URLS: a dependency output is used only as a whole `variables` value,
  *     `${resources.<key>.url}`; a manifest never builds a URL from parts.
@@ -211,6 +209,8 @@ const ANNOTATION = {
   ephemeralStorage: "cogni.dev/ephemeral-storage",
   qualificationPath: "cogni.dev/qualification-path",
   qualificationTimeout: "cogni.dev/qualification-timeout-ms",
+  // task.5539: optional "true"/"false"; "true" needs qualification-path and lowers `selection: true`
+  // (absent otherwise, so a workload that does not opt in lowers byte-identically).
   selection: "cogni.dev/selection",
   placementCountries: "cogni.dev/placement-countries",
 } as const;
