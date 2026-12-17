@@ -217,8 +217,9 @@ function isPreviewOnDeployVerb(catalogRow: unknown): boolean {
 
 /**
  * Record an env=preview release for every declared app workload at the pushed main sha.
- * Throws when any workload is refused or unreadable so the webhook cannot acknowledge a merge that
- * recorded nothing; a node that declares no app workload is a logged skip.
+ * Logs `skipped_env_not_declared` / `skipped_env_not_admitted` without failing on environment
+ * admission refusals, and throws when any workload is otherwise refused or unreadable so the
+ * webhook cannot acknowledge a merge that recorded nothing; no declared app workloads is a skip.
  */
 async function recordPreviewReleases(
   ctx: NodeMainAdvanceContext,

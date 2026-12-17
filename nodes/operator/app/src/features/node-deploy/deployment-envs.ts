@@ -80,7 +80,10 @@ export function catalogAdmitsEnv(
   if (!isPlainObject(computeApi) || computeApi[env] !== "node-deploy") {
     return false;
   }
-  if (Array.isArray(catalogRow.envs) && !catalogRow.envs.includes(env)) {
+  if (
+    catalogRow.envs !== undefined &&
+    (!Array.isArray(catalogRow.envs) || !catalogRow.envs.includes(env))
+  ) {
     return false;
   }
   return true;
@@ -132,8 +135,9 @@ export function resolveDeploymentEnvRefusal(input: {
 
   if (
     isPlainObject(input.catalogRow) &&
-    Array.isArray(input.catalogRow.envs) &&
-    !input.catalogRow.envs.includes(input.env)
+    input.catalogRow.envs !== undefined &&
+    (!Array.isArray(input.catalogRow.envs) ||
+      !input.catalogRow.envs.includes(input.env))
   ) {
     return notAdmittedRefusal(input.env);
   }

@@ -280,4 +280,35 @@ describe("resolveDeploymentEnvRefusal", () => {
       },
     });
   });
+
+  it("fails closed when catalogRow.envs is present but not an array", () => {
+    expect(
+      catalogAdmitsEnv(
+        {
+          envs: "candidate-a",
+          compute_api: { "candidate-a": "node-deploy" },
+        },
+        "candidate-a"
+      )
+    ).toBe(false);
+
+    expect(
+      resolveDeploymentEnvRefusal({
+        repoSpecText: specWithoutDeploymentEnvs(),
+        catalogRow: {
+          envs: "candidate-a",
+          compute_api: { "candidate-a": "node-deploy" },
+        },
+        env: "candidate-a",
+        isOperatorCanary: false,
+      })
+    ).toEqual({
+      status: 409,
+      body: {
+        error: "env_not_admitted",
+        env: "candidate-a",
+        message: expect.any(String),
+      },
+    });
+  });
 });

@@ -50,5 +50,45 @@ export default [
   },
   ...uiGovernance,
   ...chainGovernance,
+  {
+    files: ["nodes/operator/app/src/features/node-deploy/**/*.{ts,tsx}"],
+    ignores: ["**/*.{test,spec}.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "fs",
+              message:
+                "node-deploy feature modules stay pure; receive catalog or repo-spec data from callers via ports or facades.",
+            },
+            {
+              name: "node:fs",
+              message:
+                "node-deploy feature modules stay pure; receive catalog or repo-spec data from callers via ports or facades.",
+            },
+            {
+              name: "fs/promises",
+              message:
+                "node-deploy feature modules stay pure; receive catalog or repo-spec data from callers via ports or facades.",
+            },
+            {
+              name: "node:fs/promises",
+              message:
+                "node-deploy feature modules stay pure; receive catalog or repo-spec data from callers via ports or facades.",
+            },
+          ],
+          patterns: [
+            {
+              group: ["fs/*", "node:fs/*"],
+              message:
+                "node-deploy feature modules stay pure; receive catalog or repo-spec data from callers via ports or facades.",
+            },
+          ],
+        },
+      ],
+    },
+  },
   ...tests,
 ];
