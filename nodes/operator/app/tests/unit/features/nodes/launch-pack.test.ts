@@ -230,6 +230,19 @@ describe("buildNodeLaunchPack", () => {
     expect(pack.prompt).toContain("`knowledge_<slug>` database");
 
     expect(pack.prompt).toContain(".claude/skills/node-styling/SKILL.md");
+    expect(pack.prompt).toContain(
+      "https://node-template.cognidao.org/knowledge/knowledge-starter-atoms"
+    );
+    expect(pack.prompt).toContain(
+      "https://node-template.cognidao.org/knowledge/node-template-shared-index"
+    );
+    expect(pack.prompt).toContain(
+      "https://cognidao.org/knowledge/operator-service-index"
+    );
+    expect(pack.prompt).toContain(
+      "https://cognidao.org/knowledge/local-agent-development"
+    );
+    expect(pack.prompt).toContain(".claude/skills/local-dev/SKILL.md");
     expect(pack.prompt).not.toContain("node-formation-styling-guide");
     expect(pack.prompt).toContain("agent-first validation");
     expect(pack.prompt).toContain("scorecard");
@@ -262,7 +275,9 @@ describe("buildNodeLaunchPack", () => {
       "cicd-e2e-required-sequence",
       "cogni-domain-taxonomy",
       "langfuse-eval-expert",
+      "local-agent-development",
       "node-ai-traces-read",
+      "operator-service-index",
     ]);
     expect(pack.knowledgeBlock).toEqual({
       id: "cicd-e2e-required-sequence",
