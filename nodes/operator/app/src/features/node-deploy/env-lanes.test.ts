@@ -17,6 +17,7 @@ import { EdgeRouter, edgeHostRegexFor } from "./edge";
 import {
   EnvLaneConfigError,
   EnvLaneSequencers,
+  effectiveLaneRolloutPolicy,
   operatorDomainFor,
   parseSubstrateHosts,
   parseSubstrateTransports,
@@ -79,6 +80,7 @@ describe("resolveEnvLanes", () => {
         meshTailnet: "production",
         rolloutPolicy: {
           retainMs: 600_000,
+          exclusiveRetainMs: 5_000,
           selfHoldDrainMs: 300_000,
           publicStreak: 8,
         },
@@ -413,16 +415,19 @@ describe("rolloutPolicyForEnv", () => {
   it("resolves canonical rollout speed and safety bounds per environment", () => {
     expect(rolloutPolicyForEnv("candidate-a")).toEqual({
       retainMs: 30_000,
+      exclusiveRetainMs: 0,
       selfHoldDrainMs: 15_000,
       publicStreak: 2,
     });
     expect(rolloutPolicyForEnv("preview")).toEqual({
       retainMs: 180_000,
+      exclusiveRetainMs: 5_000,
       selfHoldDrainMs: 90_000,
       publicStreak: 4,
     });
     expect(rolloutPolicyForEnv("production")).toEqual({
       retainMs: 600_000,
+      exclusiveRetainMs: 5_000,
       selfHoldDrainMs: 300_000,
       publicStreak: 8,
     });
@@ -436,5 +441,43 @@ describe("rolloutPolicyForEnv", () => {
       expect(error).toBeInstanceOf(EnvLaneConfigError);
       expect((error as EnvLaneConfigError).code).toBe("environment_invalid");
     }
+  });
+
+  it("effectiveLaneRolloutPolicy clamps non-prod exclusiveRetainMs <= retainMs and protects production overrides", () => {
+    const prod = {
+      environment: "production",
+      rolloutPolicy: rolloutPolicyForEnv("production"),
+    };
+    expect(effectiveLaneRolloutPolicy(prod, "1000")).toEqual({
+      retainMs: 600_000,
+      exclusiveRetainMs: 5_000,
+      selfHoldDrainMs: 300_000,
+      publicStreak: 8,
+    });
+
+    const preview = {
+      environment: "preview",
+      rolloutPolicy: rolloutPolicyForEnv("preview"),
+    };
+    expect(effectiveLaneRolloutPolicy(preview, "1000")).toEqual({
+      retainMs: 1_000,
+      exclusiveRetainMs: 1_000,
+      selfHoldDrainMs: 1_000,
+      publicStreak: 4,
+    });
+    expect(effectiveLaneRolloutPolicy(preview, "   ")).toEqual(
+      rolloutPolicyForEnv("preview")
+    );
+
+    const cand = {
+      environment: "candidate-a",
+      rolloutPolicy: rolloutPolicyForEnv("candidate-a"),
+    };
+    expect(effectiveLaneRolloutPolicy(cand, "10000")).toEqual({
+      retainMs: 10_000,
+      exclusiveRetainMs: 0,
+      selfHoldDrainMs: 10_000,
+      publicStreak: 2,
+    });
   });
 });

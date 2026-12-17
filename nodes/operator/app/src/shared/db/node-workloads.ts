@@ -212,6 +212,12 @@ export const nodeWorkloadAttempts = pgTable(
       revokedAt?: string | undefined;
       secretDeletedAt?: string | undefined;
     }>(),
+    /**
+     * Monotonic per-workload fencing epoch (task.5519), allocated at insert time for `exclusive: true`
+     * attempts under the workload's advisory transaction lock and passed as `COGNI_EXCLUSIVE_EPOCH`.
+     * NULL for `exclusive: false` workloads and attempts that predate migration 0074.
+     */
+    exclusiveEpoch: integer("exclusive_epoch"),
   },
   (table) => [
     unique("node_workload_attempts_cogni_key_uniq").on(table.cogniKey),

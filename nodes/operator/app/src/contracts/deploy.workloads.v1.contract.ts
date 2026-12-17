@@ -171,6 +171,8 @@ export const DeployAttemptViewSchema = z.object({
   steps: z.array(DeployAttemptStepSchema),
   /** How the attempt reaches the shared substrate (task.5431, HR 18); absent on older attempts. */
   transport: z.enum(["egress", "mesh"]).optional(),
+  /** Monotonic fencing epoch for exclusive workloads (task.5519); absent when non-exclusive or pre-0074. */
+  exclusiveEpoch: z.number().int().positive().optional(),
 });
 
 /** Admission is independent of outstanding paid-effect recovery and serving state. */

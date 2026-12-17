@@ -16,13 +16,17 @@ import {
 import { resolveEnvLanes } from "./env-lanes";
 import { deriveMeshPolicy, meshOwner } from "./mesh-policy";
 import {
+  EXCLUSIVE_OWNED_KEYS,
   injectableSecrets,
   nodeAppEnv,
   nodeAppSecretKeys,
   nodeAppSubstrateBinding,
   runtimeOwnedEnvKeys,
+  workerEnv,
 } from "./node-app-env";
+import { toPayerSpec } from "./spec";
 import { SUBSTRATE_PORT_SET, SUBSTRATE_PORTS } from "./substrate-ports";
+import { canaryApp } from "./testing";
 
 const SHA = "a".repeat(40);
 const NODE_ID = "4b06359a-0000-4000-8000-000000000001";
@@ -963,5 +967,165 @@ describe("CD2 one port table (task.5431 temporary exit, closed by task.5432)", (
         );
       }
     }
+  });
+});
+
+describe("exclusive handover env isolation (task.5519)", () => {
+  const input = {
+    env: "production",
+    slug: "poly",
+    nodeId: NODE_ID,
+    sourceSha: SHA,
+    publicHost: "poly.cognidao.org",
+    operatorDomain: "cognidao.org",
+    port: 3200,
+    substrateHost: "cogni.vm.cognidao.org",
+  };
+
+  it("reserves COGNI_EXCLUSIVE_* in runtimeOwnedEnvKeys for both app and worker", () => {
+    for (const key of EXCLUSIVE_OWNED_KEYS) {
+      expect(
+        runtimeOwnedEnvKeys("app", [
+          ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+        ]).has(key)
+      ).toBe(true);
+      expect(runtimeOwnedEnvKeys("worker", []).has(key)).toBe(true);
+    }
+  });
+
+  it("strips forged OpenBao bucket COGNI_EXCLUSIVE_* in both nodeAppEnv and workerEnv, and injects only when exclusiveEpoch is set", () => {
+    const forgedBucket = {
+      ...profileBucket(),
+      COGNI_EXCLUSIVE_EPOCH: "999",
+      COGNI_EXCLUSIVE_MODE: "true",
+    };
+    const nonExclusiveApp = nodeAppEnv({
+      ...input,
+      secretKeys: [
+        ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+        "COGNI_EXCLUSIVE_EPOCH",
+        "COGNI_EXCLUSIVE_MODE",
+      ],
+      secrets: forgedBucket,
+    });
+    expect(nonExclusiveApp.COGNI_EXCLUSIVE_EPOCH).toBeUndefined();
+    expect(nonExclusiveApp.COGNI_EXCLUSIVE_MODE).toBeUndefined();
+
+    const exclusiveApp = nodeAppEnv({
+      ...input,
+      secretKeys: [
+        ...COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
+        "COGNI_EXCLUSIVE_EPOCH",
+        "COGNI_EXCLUSIVE_MODE",
+      ],
+      secrets: forgedBucket,
+      exclusiveEpoch: 7,
+    });
+    expect(exclusiveApp.COGNI_EXCLUSIVE_MODE).toBe("true");
+    expect(exclusiveApp.COGNI_EXCLUSIVE_EPOCH).toBe("7");
+
+    const nonExclusiveWorker = workerEnv({
+      env: "production",
+      sourceSha: SHA,
+      port: 8080,
+      secretKeys: [
+        "TRADER_TOKEN",
+        "COGNI_EXCLUSIVE_EPOCH",
+        "COGNI_EXCLUSIVE_MODE",
+      ],
+      secrets: {
+        TRADER_TOKEN: "ok",
+        COGNI_EXCLUSIVE_EPOCH: "999",
+        COGNI_EXCLUSIVE_MODE: "true",
+      },
+    });
+    expect(nonExclusiveWorker.TRADER_TOKEN).toBe("ok");
+    expect(nonExclusiveWorker.COGNI_EXCLUSIVE_EPOCH).toBeUndefined();
+    expect(nonExclusiveWorker.COGNI_EXCLUSIVE_MODE).toBeUndefined();
+
+    const exclusiveWorker = workerEnv({
+      env: "production",
+      sourceSha: SHA,
+      port: 8080,
+      secretKeys: [
+        "TRADER_TOKEN",
+        "COGNI_EXCLUSIVE_EPOCH",
+        "COGNI_EXCLUSIVE_MODE",
+      ],
+      secrets: {
+        TRADER_TOKEN: "ok",
+        COGNI_EXCLUSIVE_EPOCH: "999",
+        COGNI_EXCLUSIVE_MODE: "true",
+      },
+      exclusiveEpoch: 12,
+    });
+    expect(exclusiveWorker.COGNI_EXCLUSIVE_MODE).toBe("true");
+    expect(exclusiveWorker.COGNI_EXCLUSIVE_EPOCH).toBe("12");
+  });
+
+  it("toPayerSpec strips pre-existing w.env/c.env COGNI_EXCLUSIVE_* and keeps companions isolated", () => {
+    const spec = canaryApp({
+      exclusive: false,
+      env: {
+        SAFE_FLAG: "1",
+        COGNI_EXCLUSIVE_EPOCH: "999",
+        COGNI_EXCLUSIVE_MODE: "true",
+      },
+      companions: [
+        {
+          name: "side",
+          image: canaryApp().image,
+          port: 8181,
+          ready: "/readyz",
+          cpu: 0.25,
+          memoryMi: 256,
+          storageMi: 256,
+          env: {
+            COMPANION_FLAG: "1",
+            COGNI_EXCLUSIVE_EPOCH: "888",
+            COGNI_EXCLUSIVE_MODE: "true",
+          },
+        },
+      ],
+    });
+    const nonExclusivePayer = toPayerSpec(
+      spec,
+      { RELEASE_SHA: SHA },
+      {
+        companionEnvs: {
+          side: {
+            COGNI_EXCLUSIVE_EPOCH: "777",
+            COGNI_EXCLUSIVE_MODE: "true",
+            OTHER: "yes",
+          },
+        },
+      }
+    );
+    expect(nonExclusivePayer.services[0]?.env).toEqual({
+      SAFE_FLAG: "1",
+      RELEASE_SHA: SHA,
+    });
+    expect(nonExclusivePayer.services[1]?.env).toEqual({
+      COMPANION_FLAG: "1",
+      OTHER: "yes",
+    });
+
+    const exclusivePayer = toPayerSpec(
+      { ...spec, exclusive: true },
+      {
+        RELEASE_SHA: SHA,
+        COGNI_EXCLUSIVE_MODE: "true",
+        COGNI_EXCLUSIVE_EPOCH: "3",
+      }
+    );
+    expect(exclusivePayer.services[0]?.env).toEqual({
+      SAFE_FLAG: "1",
+      RELEASE_SHA: SHA,
+      COGNI_EXCLUSIVE_MODE: "true",
+      COGNI_EXCLUSIVE_EPOCH: "3",
+    });
+    expect(exclusivePayer.services[1]?.env).toEqual({
+      COMPANION_FLAG: "1",
+    });
   });
 });

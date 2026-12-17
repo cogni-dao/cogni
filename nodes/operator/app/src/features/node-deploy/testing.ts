@@ -329,10 +329,15 @@ export class MemoryStore implements StorePort {
   async insertAttempt(
     releaseId: string,
     makeKey: (attempt: number) => string,
-    init: { readonly transport?: SubstrateTransport } = {}
+    init: {
+      readonly transport?: SubstrateTransport;
+      readonly exclusive?: boolean;
+    } = {}
   ): Promise<AttemptRow> {
-    if (this.releases.get(releaseId)?.admissionRefusal)
-      throw new Error("release admission refused");
+    const release = this.releases.get(releaseId);
+    if (!release) throw new Error("release missing");
+    if (release.admissionRefusal) throw new Error("release admission refused");
+    const isExclusive = init.exclusive ?? release.spec.exclusive;
     const n =
       Math.max(
         0,
@@ -340,6 +345,22 @@ export class MemoryStore implements StorePort {
           .filter((a) => a.releaseId === releaseId)
           .map((a) => a.attempt)
       ) + 1;
+    let exclusiveEpoch: number | undefined;
+    if (isExclusive) {
+      const workloadEpochs = this.attempts
+        .filter((a) => {
+          const r = this.releases.get(a.releaseId);
+          return (
+            r &&
+            r.nodeId === release.nodeId &&
+            r.env === release.env &&
+            r.workload === release.workload &&
+            a.exclusiveEpoch !== undefined
+          );
+        })
+        .map((a) => a.exclusiveEpoch as number);
+      exclusiveEpoch = Math.max(0, ...workloadEpochs) + 1;
+    }
     const cogniKey = makeKey(n);
     if (this.attempts.some((a) => a.cogniKey === cogniKey))
       throw new Error(`duplicate cogni_key ${cogniKey}`);
@@ -360,6 +381,7 @@ export class MemoryStore implements StorePort {
       updatedAt: now,
       steps: [],
       ...(init.transport ? { transport: init.transport } : {}),
+      ...(exclusiveEpoch !== undefined ? { exclusiveEpoch } : {}),
     };
     this.attempts.push(row);
     return row;

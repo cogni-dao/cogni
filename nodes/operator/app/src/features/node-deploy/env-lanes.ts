@@ -50,9 +50,10 @@ export function secretsNamespaceFor(env: string): string {
   return `${NODE_DEPLOY_SECRETS_NAMESPACE_PREFIX}${env}`;
 }
 
-/** Per-environment rollout speed and soak bounds (task.5518). */
+/** Per-environment rollout speed and soak bounds (task.5518, task.5519). */
 export interface EnvRolloutPolicy {
   readonly retainMs: number;
+  readonly exclusiveRetainMs: number;
   readonly selfHoldDrainMs: number;
   readonly publicStreak: number;
 }
@@ -61,12 +62,19 @@ const ENV_ROLLOUT_POLICIES: Readonly<Record<NodeDeployEnv, EnvRolloutPolicy>> =
   {
     "candidate-a": {
       retainMs: 30_000,
+      exclusiveRetainMs: 0,
       selfHoldDrainMs: 15_000,
       publicStreak: 2,
     },
-    preview: { retainMs: 180_000, selfHoldDrainMs: 90_000, publicStreak: 4 },
+    preview: {
+      retainMs: 180_000,
+      exclusiveRetainMs: 5_000,
+      selfHoldDrainMs: 90_000,
+      publicStreak: 4,
+    },
     production: {
       retainMs: 600_000,
+      exclusiveRetainMs: 5_000,
       selfHoldDrainMs: 300_000,
       publicStreak: 8,
     },
@@ -137,6 +145,32 @@ export function rolloutPolicyForEnv(env: string): EnvRolloutPolicy {
       `environment "${env}" is not one of ${NODE_DEPLOY_ENVS.join("|")}`
     );
   return ENV_ROLLOUT_POLICIES[env];
+}
+
+/**
+ * Effective rollout policy for one lane at boot: honors `NODE_DEPLOY_RETAIN_MS` only on
+ * non-production lanes (protecting production's 600s/5s retention) and clamps `exclusiveRetainMs`
+ * and `selfHoldDrainMs` to `retainMs`.
+ */
+export function effectiveLaneRolloutPolicy(
+  lane: Pick<EnvLane, "environment" | "rolloutPolicy">,
+  rawRetainMs: string | undefined
+): EnvRolloutPolicy {
+  const trimmed = (rawRetainMs ?? "").trim();
+  const parsed = trimmed ? Number(trimmed) : Number.NaN;
+  const retainMs =
+    lane.environment === "production" || !Number.isFinite(parsed)
+      ? lane.rolloutPolicy.retainMs
+      : Math.max(0, parsed);
+  return {
+    retainMs,
+    exclusiveRetainMs:
+      lane.environment === "production"
+        ? lane.rolloutPolicy.exclusiveRetainMs
+        : Math.min(lane.rolloutPolicy.exclusiveRetainMs, retainMs),
+    selfHoldDrainMs: Math.min(lane.rolloutPolicy.selfHoldDrainMs, retainMs),
+    publicStreak: lane.rolloutPolicy.publicStreak,
+  };
 }
 
 /** Parse `env=host,env=host` (whitespace-tolerant). */

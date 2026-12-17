@@ -321,4 +321,60 @@ describe("release state on the read model", () => {
     expect(detail.attempts.map((a) => a.releaseId)).toEqual([first]);
     expect((await view(h)).desired.releaseState).toBe("active");
   });
+
+  it("allocates monotonic exclusiveEpoch per workload across releases and round-trips through DeployAttemptView (task.5519)", async () => {
+    const h = harness();
+    await stateUp(h);
+    const { release: r1 } = await h.release(
+      canaryApp({ exclusive: true }),
+      SHA_1
+    );
+    const a1 = await h.store.insertAttempt(r1.id, (n) => `ex:${r1.id}:${n}`, {
+      exclusive: true,
+    });
+    const a2 = await h.store.insertAttempt(r1.id, (n) => `ex:${r1.id}:${n}`, {
+      exclusive: true,
+    });
+    const { release: r2 } = await h.release(
+      canaryApp({ exclusive: true }),
+      SHA_2
+    );
+    // Inferred from release.spec.exclusive when init.exclusive is omitted.
+    const a3 = await h.store.insertAttempt(r2.id, (n) => `ex:${r2.id}:${n}`);
+    expect([a1.exclusiveEpoch, a2.exclusiveEpoch, a3.exclusiveEpoch]).toEqual([
+      1, 2, 3,
+    ]);
+
+    // Another workload keeps its own independent epoch sequence; non-exclusive stays undefined.
+    const { release: otherRel } = await h.release(
+      canaryApp({ name: "other-ex", exclusive: true }),
+      SHA_1
+    );
+    const otherAttempt = await h.store.insertAttempt(
+      otherRel.id,
+      (n) => `other:${otherRel.id}:${n}`
+    );
+    expect(otherAttempt.exclusiveEpoch).toBe(1);
+
+    const { release: nonEx } = await h.release(
+      canaryApp({ name: "plain", exclusive: false }),
+      SHA_1
+    );
+    const plainAttempt = await h.store.insertAttempt(
+      nonEx.id,
+      (n) => `plain:${nonEx.id}:${n}`
+    );
+    expect(plainAttempt.exclusiveEpoch).toBeUndefined();
+
+    const v = await view(h);
+    expect(DeployWorkloadViewSchema.safeParse(v).success).toBe(true);
+    expect(v.recentAttempts[0]?.exclusiveEpoch).toBe(3);
+
+    const detail = buildReleaseDetail({
+      release: r1,
+      desired: await h.store.getDesired(APP),
+      attemptsNewestFirst: await h.store.attemptsFor(APP),
+    });
+    expect(detail.attempts.map((a) => a.exclusiveEpoch)).toEqual([1, 2]);
+  });
 });

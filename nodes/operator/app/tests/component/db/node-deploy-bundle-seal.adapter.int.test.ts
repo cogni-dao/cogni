@@ -334,4 +334,64 @@ describe("PostgresNodeDeployStore bundle seal (Component)", () => {
     expect(accepted?.resolvedImage).toBe(bundle("c"));
     expect(await fresh.store.attemptsFor(refused)).toEqual([]);
   });
+
+  it("allocates monotonic exclusive_epoch per workload across releases under pg_advisory_xact_lock", async () => {
+    const { store } = openStore();
+    const nodeId = randomUUID();
+    const exclusiveSpec = nodeWorkloadSpecSchema.parse({
+      ...sealedSpec("ex", "d"),
+      exclusive: true,
+    });
+    const plainSpec = nodeWorkloadSpecSchema.parse({
+      ...sealedSpec("plain", "d"),
+      name: "plain",
+      serviceName: "plain",
+      exclusive: false,
+    });
+
+    const { release: r1 } = await store.recordRelease({
+      nodeId,
+      env: "production",
+      workload: "app",
+      sourceSha: SOURCE,
+      spec: exclusiveSpec,
+      createdBy: "test",
+    });
+    const { release: r2 } = await store.recordRelease({
+      nodeId,
+      env: "production",
+      workload: "app",
+      sourceSha: "b".repeat(40),
+      spec: exclusiveSpec,
+      createdBy: "test",
+    });
+    const { release: plainRel } = await store.recordRelease({
+      nodeId,
+      env: "production",
+      workload: "plain",
+      sourceSha: SOURCE,
+      spec: plainSpec,
+      createdBy: "test",
+    });
+
+    const a1 = await store.insertAttempt(r1.id, (n) => `ex:${r1.id}:${n}`);
+    const [a2, a3] = await Promise.all([
+      store.insertAttempt(r1.id, (n) => `ex:${r1.id}:${n}`),
+      store.insertAttempt(r2.id, (n) => `ex:${r2.id}:${n}`),
+    ]);
+    const plainAttempt = await store.insertAttempt(
+      plainRel.id,
+      (n) => `plain:${plainRel.id}:${n}`
+    );
+
+    expect(a1.exclusiveEpoch).toBe(1);
+    expect([a2.exclusiveEpoch, a3.exclusiveEpoch].sort()).toEqual([2, 3]);
+    expect(plainAttempt.exclusiveEpoch).toBeUndefined();
+    const reloaded = await store.attemptsFor({
+      nodeId,
+      env: "production",
+      workload: "app",
+    });
+    expect(reloaded.map((a) => a.exclusiveEpoch)).toEqual([3, 2, 1]);
+  });
 });
