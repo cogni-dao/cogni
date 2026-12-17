@@ -46,6 +46,7 @@ import type {
   RecordReleaseInput,
   ReleaseRow,
   RequestStopResult,
+  SelectionRow,
   StopRecord,
   StorePort,
   SubstrateTransport,
@@ -60,11 +61,25 @@ import {
   nodeWorkloadAttempts,
   nodeWorkloadDesired,
   nodeWorkloadReleases,
+  nodeWorkloadSelection,
 } from "@/shared/db/node-workloads";
 
 type AttemptDb = typeof nodeWorkloadAttempts.$inferSelect;
 type ReleaseDb = typeof nodeWorkloadReleases.$inferSelect;
 type DesiredDb = typeof nodeWorkloadDesired.$inferSelect;
+
+type SelectionDb = typeof nodeWorkloadSelection.$inferSelect;
+
+function toSelection(r: SelectionDb): SelectionRow {
+  return {
+    nodeId: r.nodeId,
+    env: r.env,
+    workload: r.workload,
+    selectedAttemptId: r.selectedAttemptId,
+    seq: r.seq,
+    updatedAt: r.updatedAt,
+  };
+}
 
 function toAttempt(r: AttemptDb): AttemptRow {
   return {
@@ -656,6 +671,53 @@ export class PostgresNodeDeployStore implements StorePort {
       .returning();
     if (!row) throw new Error(`attempt ${id} not found`);
     return toAttempt(row);
+  }
+
+  async selectAttempt(
+    key: WorkloadKey,
+    attemptId: string | null,
+    clockMs: number
+  ): Promise<{ row: SelectionRow; changed: boolean }> {
+    const t = nodeWorkloadSelection;
+    // One statement. A concurrent writer blocks on the row, then re-evaluates the WHERE on the new row, so
+    // two selects of one attempt give one change. Nothing returned = the attempt was already selected.
+    const [written] = await this.db
+      .insert(t)
+      .values({
+        nodeId: key.nodeId,
+        env: key.env,
+        workload: key.workload,
+        selectedAttemptId: attemptId,
+        seq: clockMs,
+      })
+      .onConflictDoUpdate({
+        target: [t.nodeId, t.env, t.workload],
+        set: {
+          selectedAttemptId: attemptId,
+          seq: sql`greatest(${t.seq} + 1, ${clockMs}::bigint)`,
+          updatedAt: sql`now()`,
+        },
+        setWhere: sql`${t.selectedAttemptId} is distinct from ${attemptId}::uuid`,
+      })
+      .returning();
+    if (written) return { row: toSelection(written), changed: true };
+    const current = await this.getSelection(key);
+    if (!current) throw new Error("selection row vanished after upsert");
+    return { row: current, changed: false };
+  }
+
+  async getSelection(key: WorkloadKey): Promise<SelectionRow | undefined> {
+    const [row] = await this.db
+      .select()
+      .from(nodeWorkloadSelection)
+      .where(
+        and(
+          eq(nodeWorkloadSelection.nodeId, key.nodeId),
+          eq(nodeWorkloadSelection.env, key.env),
+          eq(nodeWorkloadSelection.workload, key.workload)
+        )
+      );
+    return row ? toSelection(row) : undefined;
   }
 
   async appendAttemptStep(attemptId: string, step: AttemptStep): Promise<void> {

@@ -562,6 +562,17 @@ export interface RecordReleaseInput extends WorkloadKey {
   readonly createdBy: string;
 }
 
+/** The sequencer's edge-selection row (task.5539). `selectedAttemptId` null = none selected. */
+export interface SelectionRow {
+  readonly nodeId: string;
+  readonly env: string;
+  readonly workload: string;
+  readonly selectedAttemptId: string | null;
+  /** Never decreases for a workload, even if the row is lost: see `selectAttempt`. */
+  readonly seq: number;
+  readonly updatedAt: Date;
+}
+
 export interface StorePort {
   getDesired(key: WorkloadKey): Promise<DesiredRow | undefined>;
   /**
@@ -647,6 +658,18 @@ export interface StorePort {
     }
   ): Promise<AttemptRow>;
   updateAttempt(id: string, patch: AttemptPatch): Promise<AttemptRow>;
+  /**
+   * The ONE writer of the selection row (task.5539, CD4). One atomic upsert: a new row starts at
+   * `clockMs`; a change to a different `attemptId` (null clears) sets `seq = max(seq + 1, clockMs)`;
+   * selecting the already selected attempt changes nothing (`changed: false`). Throws on a store error.
+   */
+  selectAttempt(
+    key: WorkloadKey,
+    attemptId: string | null,
+    clockMs: number
+  ): Promise<{ readonly row: SelectionRow; readonly changed: boolean }>;
+  /** The selection row, or undefined when the workload never had one. */
+  getSelection(key: WorkloadKey): Promise<SelectionRow | undefined>;
   /**
    * Append one step to the attempt's timeline (atomic; keeps the newest `MAX_ATTEMPT_STEPS`).
    * Never changes phase. Ordinary events are best-effort observability; qualification reservation

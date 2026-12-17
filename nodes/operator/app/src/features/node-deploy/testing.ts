@@ -35,6 +35,7 @@ import type {
   ReleaseRow,
   RequestStopResult,
   SecretsPort,
+  SelectionRow,
   SequencerClock,
   SequencerLog,
   StopRecord,
@@ -385,6 +386,36 @@ export class MemoryStore implements StorePort {
     };
     this.attempts.push(row);
     return row;
+  }
+  readonly selections = new Map<string, SelectionRow>();
+  /** Fail the next N selection writes with a store error (task.5539). */
+  failSelectWrites = 0;
+  async selectAttempt(
+    key: WorkloadKey,
+    attemptId: string | null,
+    clockMs: number
+  ): Promise<{ row: SelectionRow; changed: boolean }> {
+    if (this.failSelectWrites > 0) {
+      this.failSelectWrites--;
+      throw new Error("selection store down");
+    }
+    const k = keyString(key);
+    const cur = this.selections.get(k);
+    if (cur && cur.selectedAttemptId === attemptId)
+      return { row: cur, changed: false };
+    const row: SelectionRow = {
+      nodeId: key.nodeId,
+      env: key.env,
+      workload: key.workload,
+      selectedAttemptId: attemptId,
+      seq: cur ? Math.max(cur.seq + 1, clockMs) : clockMs,
+      updatedAt: new Date(this.clock.now()),
+    };
+    this.selections.set(k, row);
+    return { row, changed: true };
+  }
+  async getSelection(key: WorkloadKey): Promise<SelectionRow | undefined> {
+    return this.selections.get(keyString(key));
   }
   /** Fail timeline writes, including the required qualification receipt. */
   failStepAppends = false;

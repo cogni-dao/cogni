@@ -364,6 +364,7 @@ export type {
   ReleaseRow,
   RequestStopResult,
   SecretsPort,
+  SelectionRow,
   SequencerClock,
   SequencerLog,
   StopRecord,

@@ -2388,6 +2388,9 @@ export class NodeDeploySequencer {
             record: rec.id,
             target: rec.content,
           });
+          // A store error here is a cutover failure: the catch rolls back (fail-safe), edge to blue.
+          if (await this.selectionHooked(release, blue))
+            await this.select(key, release, attempt, attempt.id, "edge_moved");
         }
         const firstAt = await this.readPublicOnce(
           host,
@@ -2477,6 +2480,24 @@ export class NodeDeploySequencer {
   ): Promise<void> {
     const edge = this.d.edge;
     const blueIngress = blue ? ingressHostOf(blue.endpoints, host) : undefined;
+    const hooked = await this.selectionHooked(release, blue);
+    if (edge && !blueIngress && hooked) {
+      // Nothing to return the edge to: clear the designation. Best effort, for there is no pending-rollback
+      // marker on this path, so a throw would send the next tick back through cutover.
+      await this.select(key, release, attempt, null, "rollback_no_blue").catch(
+        (e) =>
+          this.d.log.warn(
+            {
+              component: "node-deploy-sequencer",
+              nodeId: key.nodeId,
+              env: key.env,
+              workload: key.workload,
+              error: errText(e).slice(0, 300),
+            },
+            "node_deploy_selection_clear_failed"
+          )
+      );
+    }
     if (edge && blueIngress) {
       // The durable decision first; only then drop the in-memory readback (a failed write keeps it).
       if (!attempt.error?.startsWith(ROLLBACK_PENDING))
@@ -2502,8 +2523,56 @@ export class NodeDeploySequencer {
           target: blueIngress,
         });
       }
+      // The edge is on blue (restored, or it never moved). Runs even when `edge_restored` was skipped, before
+      // `failAttempt` (an attempt is never driven again after it). It throws: the pending-rollback marker is
+      // stored, so the next tick repeats the rollback and this write.
+      if (hooked && blue)
+        await this.select(key, release, attempt, blue.id, "edge_restored");
     }
     await this.failAttempt(key, release, attempt, reason);
+  }
+
+  /**
+   * Edge selection (task.5539, hub `edge-selection-read`). Hooks run only when the new release or the old
+   * blue opted in (`spec.selection`); a workload that opted in on neither runs none of this code.
+   */
+  private async selectionHooked(
+    release: ReleaseRow,
+    blue: AttemptRow | undefined
+  ): Promise<boolean> {
+    if (release.spec.selection) return true;
+    if (!blue) return false;
+    const blueRelease = await this.d.store.getRelease(blue.releaseId);
+    return blueRelease?.spec.selection === true;
+  }
+
+  /** Designate `attemptId` (null clears) as selected; log once per change. Throws on a store error. */
+  private async select(
+    key: WorkloadKey,
+    release: ReleaseRow,
+    attempt: AttemptRow,
+    attemptId: string | null,
+    cause: string
+  ): Promise<void> {
+    const { row, changed } = await this.d.store.selectAttempt(
+      key,
+      attemptId,
+      this.d.clock.now()
+    );
+    if (!changed) return;
+    await this.record("info", "node_deploy_selection_changed", attempt, {
+      component: "node-deploy-sequencer",
+      nodeId: key.nodeId,
+      env: key.env,
+      workload: key.workload,
+      releaseId: release.id,
+      attempt: attempt.attempt,
+      step: "selection_changed",
+      outcome: "ok",
+      selectedAttemptId: row.selectedAttemptId,
+      seq: row.seq,
+      cause,
+    });
   }
 
   /** Persist before proven; read the current subject again before any edge mutation. */

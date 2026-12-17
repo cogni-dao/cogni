@@ -22,6 +22,8 @@
  *   - EXCLUSIVE_REQUIRED: `cogni.dev/exclusive` must be present and `"true"` or `"false"`; `"true"` lowers
  *     `exclusive: true` on `app`/worker specs (CD6). `COGNI_EXCLUSIVE_EPOCH` and `COGNI_EXCLUSIVE_MODE` are
  *     operator-owned and reserved across `containers.*.variables`. Qualification uses the bounded path/timeout annotations.
+ *   - SELECTION_OPT_IN: `cogni.dev/selection` is optional, `"true"` or `"false"`; `"true"` needs `qualification-path`
+ *     and lowers `selection: true` (absent otherwise, so a non-opted workload lowers byte-identically; task.5539).
  *   - NO_LITERAL_SECRETS: one scanner covers variables, command and args; it never echoes the value.
  *   - OPERATOR_OWNS_URLS: a dependency output is used only as a whole `variables` value,
  *     `${resources.<key>.url}`; a manifest never builds a URL from parts.
@@ -209,6 +211,7 @@ const ANNOTATION = {
   ephemeralStorage: "cogni.dev/ephemeral-storage",
   qualificationPath: "cogni.dev/qualification-path",
   qualificationTimeout: "cogni.dev/qualification-timeout-ms",
+  selection: "cogni.dev/selection",
   placementCountries: "cogni.dev/placement-countries",
 } as const;
 
@@ -839,6 +842,21 @@ function checkPolicy(m: ScoreWorkload): WorkloadManifestIssue[] {
   }
   const qp = annotations[ANNOTATION.qualificationPath];
   const qt = annotations[ANNOTATION.qualificationTimeout];
+  // task.5539: edge-selection opt-in. A manifest always lowers an `app` with a public route, so the
+  // remaining requirement is the qualification path; a worker or state workload is refused by the spec schema.
+  const selection = annotations[ANNOTATION.selection];
+  if (selection !== undefined && selection !== "true" && selection !== "false")
+    add({
+      code: "invalid_annotation",
+      path: `metadata.annotations.${ANNOTATION.selection}`,
+      message: `${ANNOTATION.selection} must be "true" or "false"`,
+    });
+  else if (selection === "true" && !qp)
+    add({
+      code: "invalid_annotation",
+      path: `metadata.annotations.${ANNOTATION.selection}`,
+      message: `${ANNOTATION.selection} requires ${ANNOTATION.qualificationPath}`,
+    });
   if (qp !== undefined || qt !== undefined || containers.length > 1) {
     if (
       !qp ||
@@ -1050,6 +1068,10 @@ function lowerValidated(
       ? { placement: { requiredCountryCodes: [...countries] } }
       : {}),
     exclusive: annotations[ANNOTATION.exclusive] === "true",
+    // Absent unless opted in, so a workload that does not opt in lowers byte-identically to before.
+    ...(annotations[ANNOTATION.selection] === "true"
+      ? { selection: true as const }
+      : {}),
     health: {
       version: annotations[ANNOTATION.versionPath] ?? DEFAULT_VERSION_PATH,
       ready: c.readinessProbe?.httpGet?.path,
