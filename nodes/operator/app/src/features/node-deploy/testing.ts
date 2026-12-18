@@ -278,6 +278,14 @@ export class MemoryStore implements StorePort {
   private releaseKey(a: AttemptRow): WorkloadKey | undefined {
     return this.releases.get(a.releaseId);
   }
+  async attemptFor(
+    key: WorkloadKey,
+    attemptId: string
+  ): Promise<AttemptRow | undefined> {
+    const a = this.attempts.find((x) => x.id === attemptId);
+    const r = a && this.releaseKey(a);
+    return a && r && keyString(r) === keyString(key) ? a : undefined;
+  }
   async attemptsFor(key: WorkloadKey): Promise<readonly AttemptRow[]> {
     // Newest first by insertion order (the real store orders by created_at desc).
     return this.attempts
@@ -285,7 +293,8 @@ export class MemoryStore implements StorePort {
         const r = this.releaseKey(a);
         return r && keyString(r) === keyString(key);
       })
-      .reverse();
+      .reverse()
+      .slice(0, 200); // the real store's window (`LIMIT 200`)
   }
   /**
    * Mirrors the Postgres store: closing|failed, `host_not_routed:` error, window, CONFIRMED (the same
@@ -367,7 +376,7 @@ export class MemoryStore implements StorePort {
       throw new Error(`duplicate cogni_key ${cogniKey}`);
     const now = new Date(this.clock.now());
     const row: AttemptRow = {
-      id: `attempt-${this.attempts.length + 1}`,
+      id: `00000000-0000-4000-8000-${String(this.attempts.length + 1).padStart(12, "0")}`,
       releaseId,
       attempt: n,
       cogniKey,

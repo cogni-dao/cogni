@@ -33,7 +33,6 @@ const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ENV_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const WORKLOAD_RE = /^[a-z][a-z0-9-]{0,62}$/;
-const ATTEMPT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 const MAC_RE = /^[0-9a-f]{64}$/;
 /** Longest token the parser looks at: prefix + uuid + env + workload + uuid + mac + 4 dots, with headroom. */
 const MAX_TOKEN_CHARS = 400;
@@ -51,7 +50,7 @@ function claimsValid(c: WorkloadClaims): boolean {
     UUID_RE.test(c.nodeId) &&
     ENV_RE.test(c.env) &&
     WORKLOAD_RE.test(c.workload) &&
-    ATTEMPT_ID_RE.test(c.attemptId)
+    UUID_RE.test(c.attemptId)
   );
 }
 

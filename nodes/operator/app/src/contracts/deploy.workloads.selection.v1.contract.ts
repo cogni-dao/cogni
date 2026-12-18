@@ -26,11 +26,11 @@ export const DeploySelectionReadSchema = z.object({
   env: z.string(),
   workload: z.string(),
   /** The caller's own attempt id, from the token. */
-  attemptId: z.string().min(1),
+  attemptId: z.string().uuid(),
   /** The sequencer's change counter for this workload (ms-clock based, never decreases). 0 = no row yet. */
   seq: z.number().int().nonnegative(),
   /** The attempt the sequencer designated, or null when none is. */
-  selectedAttemptId: z.string().min(1).nullable(),
+  selectedAttemptId: z.string().uuid().nullable(),
   /** `selectedAttemptId === attemptId`. */
   selected: z.boolean(),
 });

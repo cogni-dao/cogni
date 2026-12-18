@@ -130,9 +130,9 @@ export const GET = wrapRouteHandlerWithLogging(
       const store = createNodeDeployStore();
       const { attempt, row } = await withDeadline(
         (async () => {
-          // attemptsFor is keyed by node, env and workload: an attempt of another workload is never found.
-          const attempts = await store.attemptsFor(key);
-          const found = attempts.find((a) => a.id === attemptId);
+          // One primary-key read scoped to node, env and workload: an attempt of another workload is never found,
+          // and a long run of newer attempts cannot push the live one out of a window.
+          const found = await store.attemptFor(key, attemptId);
           if (!found || !WORKLOAD_TOKEN_LIVE_PHASES.has(found.phase))
             return { attempt: found, row: undefined };
           return { attempt: found, row: await store.getSelection(key) };

@@ -45,7 +45,6 @@ import {
 import { EdgeRouter, edgeHostRegexFor } from "./edge";
 import { deriveLeaseMetricsToken } from "./lease-metrics";
 import { nodeAppEnv, workerEnv } from "./node-app-env";
-import { mintWorkloadToken } from "./workload-identity";
 import { releasePlacementRefusal } from "./node-catalog-policy";
 import {
   buildReleaseDetail,
@@ -77,6 +76,7 @@ import {
   SHA_3,
   WORKLOAD_ZONE,
 } from "./testing";
+import { mintWorkloadToken } from "./workload-identity";
 
 const POLY_ID = "4b06359a-0000-4000-8000-0000000000aa";
 const SUBSTRATE = "cogni.vm.cognidao.org";

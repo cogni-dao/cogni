@@ -29,13 +29,15 @@ const claims = {
 const env: { WORKLOAD_IDENTITY_ROOT: string | undefined } = {
   WORKLOAD_IDENTITY_ROOT: ROOT,
 };
-const attemptsFor = vi.fn();
+const attemptFor = vi.fn();
+const storeOverride: { current: unknown } = { current: undefined };
 const getSelection = vi.fn();
 const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
 vi.mock("@/shared/env", () => ({ serverEnv: () => env }));
 vi.mock("@/bootstrap/capabilities/node-deploy-store", () => ({
-  createNodeDeployStore: () => ({ attemptsFor, getSelection }),
+  createNodeDeployStore: () =>
+    storeOverride.current ?? { attemptFor, getSelection },
 }));
 vi.mock("@/bootstrap/http", () => ({
   wrapRouteHandlerWithLogging:
@@ -65,11 +67,12 @@ const row = (selectedAttemptId: string | null, seq = 1_700_000_000_000) => ({
 });
 
 beforeEach(() => {
+  storeOverride.current = undefined;
   env.WORKLOAD_IDENTITY_ROOT = ROOT;
-  attemptsFor.mockReset();
+  attemptFor.mockReset();
   getSelection.mockReset();
   for (const fn of Object.values(log)) fn.mockReset();
-  attemptsFor.mockResolvedValue([attempt("active")]);
+  attemptFor.mockResolvedValue(attempt("active"));
   getSelection.mockResolvedValue(row(ATTEMPT));
 });
 
@@ -87,11 +90,40 @@ describe("GET /api/v1/deploy/workloads/selection", () => {
       selectedAttemptId: ATTEMPT,
       selected: true,
     });
-    expect(attemptsFor).toHaveBeenCalledWith({
+    expect(attemptFor).toHaveBeenCalledWith(
+      { nodeId: NODE, env: "candidate-a", workload: "app" },
+      ATTEMPT
+    );
+  });
+
+  it("200 for the live attempt even with more than 200 newer attempts of the workload", async () => {
+    const { MemoryStore, FakeClock, canaryApp } = await import(
+      "@/features/node-deploy/testing"
+    );
+    const store = new MemoryStore(new FakeClock());
+    const { release } = await store.recordRelease({
       nodeId: NODE,
       env: "candidate-a",
       workload: "app",
+      sourceSha: "a".repeat(40),
+      spec: canaryApp(),
+      createdBy: "test",
     });
+    const live = await store.insertAttempt(release.id, (n) => `k-${n}`);
+    await store.updateAttempt(live.id, { phase: "active" });
+    for (let i = 0; i < 250; i++) {
+      const a = await store.insertAttempt(release.id, (n) => `k-${n}`);
+      await store.updateAttempt(a.id, { phase: "failed" });
+    }
+    await store.selectAttempt(
+      { nodeId: NODE, env: "candidate-a", workload: "app" },
+      live.id,
+      1_700_000_000_000
+    );
+    storeOverride.current = store;
+    const res = await get(bearer({ ...claims, attemptId: live.id }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ selected: true });
   });
 
   it("200 not selected: another attempt is selected", async () => {
@@ -117,7 +149,7 @@ describe("GET /api/v1/deploy/workloads/selection", () => {
     "active",
     "retiring",
   ])("reads in phase %s", async (phase) => {
-    attemptsFor.mockResolvedValue([attempt(phase)]);
+    attemptFor.mockResolvedValue(attempt(phase));
     expect((await get(bearer())).status).toBe(200);
   });
 
@@ -129,7 +161,7 @@ describe("GET /api/v1/deploy/workloads/selection", () => {
     "failed",
     "lost",
   ])("401 for an attempt in phase %s, with no selection read", async (phase) => {
-    attemptsFor.mockResolvedValue([attempt(phase)]);
+    attemptFor.mockResolvedValue(attempt(phase));
     const res = await get(bearer());
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: "workload_unauthorized" });
@@ -137,16 +169,16 @@ describe("GET /api/v1/deploy/workloads/selection", () => {
   });
 
   it("401 for an attempt the workload does not have (cross-workload or unknown)", async () => {
-    attemptsFor.mockResolvedValue([attempt("active", OTHER)]);
+    attemptFor.mockResolvedValue(undefined);
     const res = await get(bearer());
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: "workload_unauthorized" });
     expect(getSelection).not.toHaveBeenCalled();
   });
 
-  it("401 for a token of another workload: it reads that workload's attempts, so it never finds this one's", async () => {
-    attemptsFor.mockImplementation(async (key: { workload: string }) =>
-      key.workload === "app" ? [attempt("active")] : []
+  it("401 for a token of another workload: the lookup is scoped to the token's workload, so it never finds this one's", async () => {
+    attemptFor.mockImplementation(async (key: { workload: string }) =>
+      key.workload === "app" ? attempt("active") : undefined
     );
     const res = await get(bearer({ ...claims, workload: "worker" }));
     expect(res.status).toBe(401);
@@ -161,13 +193,13 @@ describe("GET /api/v1/deploy/workloads/selection", () => {
     const res = await get(header);
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: "workload_unauthorized" });
-    expect(attemptsFor).not.toHaveBeenCalled();
+    expect(attemptFor).not.toHaveBeenCalled();
   });
 
   it("401 and no store read for a token minted under another root (forged)", async () => {
     const res = await get(bearer(claims, "b".repeat(64)));
     expect(res.status).toBe(401);
-    expect(attemptsFor).not.toHaveBeenCalled();
+    expect(attemptFor).not.toHaveBeenCalled();
   });
 
   it("503 with no root for a well-formed token, never reading the store; a malformed one stays 401", async () => {
@@ -175,12 +207,12 @@ describe("GET /api/v1/deploy/workloads/selection", () => {
     const res = await get(bearer());
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: "selection_not_configured" });
-    expect(attemptsFor).not.toHaveBeenCalled();
+    expect(attemptFor).not.toHaveBeenCalled();
     expect((await get("Bearer cogni_wl_v1_nope")).status).toBe(401);
   });
 
   it("503 on a store error, so the node keeps its last state", async () => {
-    attemptsFor.mockRejectedValue(new Error("db down"));
+    attemptFor.mockRejectedValue(new Error("db down"));
     const res = await get(bearer());
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: "selection_unavailable" });
@@ -190,7 +222,7 @@ describe("GET /api/v1/deploy/workloads/selection", () => {
     const authorization = bearer();
     await get(authorization);
     await get("Bearer cogni_wl_v1_nope");
-    attemptsFor.mockRejectedValue(new Error("db down"));
+    attemptFor.mockRejectedValue(new Error("db down"));
     await get(authorization);
     expect(log.info).toHaveBeenCalledWith(
       expect.objectContaining({

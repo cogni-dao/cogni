@@ -107,8 +107,9 @@ function hasAgentBearer(req: NextRequest): boolean {
 function hasWorkloadBearer(req: NextRequest): boolean {
   const authorization = req.headers.get("authorization");
   if (!authorization) return false;
+  const lowered = authorization.toLowerCase();
   return WORKLOAD_BEARER_PREFIXES.some((prefix) =>
-    authorization.startsWith(prefix)
+    lowered.startsWith(prefix.toLowerCase())
   );
 }
 
