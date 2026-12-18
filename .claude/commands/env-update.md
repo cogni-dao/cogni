@@ -67,7 +67,7 @@ is actually read (`envFrom` is read once, at container start).
 ## What you do NOT touch (retired surfaces)
 
 `deploy-infra.sh` REQUIRED_SECRETS/heredoc · `provision-env.yml` per-secret `env:` maps ·
-`NODE_BASELINE_KEYS` · `SETUP_DESIGN.md` secret lists · per-key ExternalSecret YAML · pod specs.
+`SETUP_DESIGN.md` secret lists · per-key ExternalSecret YAML · pod specs.
 If you find yourself editing any of these to add a secret, the catalog-SSOT wiring has regressed —
 file it, do not hand-patch around it.
 

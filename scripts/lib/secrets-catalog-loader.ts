@@ -104,7 +104,7 @@ export type SyncTarget = SecretSyncTarget;
  * - `database-reliability-readmitter`: a separate human-command process whose bucket
  *   contains the readmit-only Postgres DSN and narrow command bearer.
  *
- * These are NOT nodes: they receive no node DNS, no node DB, and no NODE_BASELINE_KEYS
+ * These are NOT nodes: they receive no node DNS, no node DB, and no node-bucket
  * fan-out. `_node_gets_key` already drops a `service:`-pinned key from every node whose name
  * does not match, so declaring one here cannot leak it into a node bucket.
  */
@@ -113,6 +113,22 @@ export const PLATFORM_SERVICES: ReadonlySet<string> = new Set([
   "database-reliability-actuator",
   "database-reliability-readmitter",
 ]);
+
+/**
+ * RESIDUE (CD9 YELLOW; exit item task.5541, owner flock-leader, expires 2027-02-28):
+ * node-bucket names the catalog cannot mark. The three DSNs have no catalog entry
+ * (the sole OpenBao writer composes them) and their three password inputs are
+ * truthfully `consumedBy: [compose]`. Order is load-bearing: each input precedes
+ * the DSN that composes from it. Everything else in a node bucket is catalog-derived.
+ */
+export const NODE_COMPOSED_KEYS: readonly string[] = [
+  "APP_DB_PASSWORD",
+  "APP_DB_SERVICE_PASSWORD",
+  "DOLTGRES_PASSWORD",
+  "DATABASE_URL",
+  "DATABASE_SERVICE_URL",
+  "DOLTGRES_URL",
+];
 
 /** setup-secrets must never mirror private platform-service values to GitHub. */
 export function isSetupSecretsManaged(
@@ -185,11 +201,32 @@ export interface LoadOptions {
   nodesDir?: string;
   /** Single operator-domain catalog file. */
   operatorCatalogPath?: string;
+  /** Load entries only from this node's own catalog (plus the operator catalog).
+   *  The full `nodes/` directory is STILL read for `knownNodes` validation, so
+   *  operator `service:` allowlisting is unchanged. */
+  onlyNode?: string;
 }
 
 export interface LoadResult {
   secrets: Secret[];
   routing: Record<string, SecretRouting>;
+}
+
+/** `type: node` names in infra/catalog/*.yaml: the registry NODE_TARGETS reads (image-tags.sh). */
+function registryNodeNames(repoRoot: string): Set<string> {
+  const dir = join(repoRoot, "infra", "catalog");
+  const names = new Set<string>();
+  if (!existsSync(dir)) return names;
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith(".yaml")) continue;
+    const doc = parseYaml(readFileSync(join(dir, f), "utf-8")) as {
+      name?: string;
+      type?: string;
+    } | null;
+    if (doc?.type === "node" && typeof doc.name === "string")
+      names.add(doc.name);
+  }
+  return names;
 }
 
 export function loadSecretsCatalog(opts: LoadOptions): LoadResult {
@@ -199,10 +236,25 @@ export function loadSecretsCatalog(opts: LoadOptions): LoadResult {
 
   const allEntries: { entry: CatalogEntry; source: string }[] = [];
 
+  // onlyNode fails closed (task.5540): a bad root, a missing operator catalog or
+  // an unknown node must never degrade into an empty-but-valid key list.
+  if (opts.onlyNode !== undefined) {
+    const operatorPath = join(opts.repoRoot, operatorCatalogPath);
+    if (!existsSync(operatorPath))
+      throw new Error(
+        `onlyNode=${opts.onlyNode}: operator catalog not found at ${operatorPath}`
+      );
+    if (!registryNodeNames(opts.repoRoot).has(opts.onlyNode))
+      throw new Error(
+        `onlyNode=${opts.onlyNode}: unknown node (not a type: node entry in ${join(opts.repoRoot, "infra", "catalog")})`
+      );
+  }
+
   // 1. Walk per-node files: nodes/<node>/.cogni/secrets-catalog.yaml
   const nodesAbsDir = join(opts.repoRoot, nodesDir);
   if (existsSync(nodesAbsDir)) {
     for (const nodeName of readdirSync(nodesAbsDir)) {
+      if (opts.onlyNode !== undefined && nodeName !== opts.onlyNode) continue;
       const filePath = join(
         nodesAbsDir,
         nodeName,

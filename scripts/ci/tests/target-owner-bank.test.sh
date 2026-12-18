@@ -131,7 +131,7 @@ sleep() { :; } # Error-path retries are finite; do not spend wall time in a fixt
   load_function scripts/ci/secret-materialize.sh inherited_key_value
   INHERITED_OWNERS_JSON="$(pnpm --dir "$REPO_ROOT" exec tsx "$REPO_ROOT/scripts/lib/print-secret-inheritance.ts" \
     "$REPO_ROOT" "$DEPLOY_ENVIRONMENT" "$SECRETS_CONTROL_ENV")"
-  NODE_BASELINE_KEYS=(POSTHOG_API_KEY POSTHOG_HOST TAVILY_API_KEY)
+  node_bucket_keys="POSTHOG_API_KEY POSTHOG_HOST TAVILY_API_KEY"
   DSN_DEFER_KEYS=' '
   COMPOSED_DSN_KEYS=' '
   _cat_field() {
@@ -144,7 +144,7 @@ sleep() { :; } # Error-path retries are finite; do not spend wall time in a fixt
   key_is_agent_generated() { echo 'unexpected generation path' >&2; exit 1; }
   inherit_shared_value() { echo 'unexpected legacy path' >&2; exit 1; }
   _resolve_node_value() { echo 'unexpected target fallback' >&2; exit 1; }
-  baseline_loop=$(sed -n '/^for k in "${NODE_BASELINE_KEYS\[@\]}"; do$/,/^done$/p' "$REPO_ROOT/scripts/ci/secret-materialize.sh")
+  baseline_loop=$(sed -n '/^for k in $node_bucket_keys; do$/,/^done$/p' "$REPO_ROOT/scripts/ci/secret-materialize.sh")
   [[ -n "$baseline_loop" ]]
   mkdir -p "$CACHE_DIR/__owners__/production/operator"
   printf '%s' owner-posthog > "$CACHE_DIR/__owners__/production/operator/POSTHOG_API_KEY"

@@ -76,21 +76,8 @@ seed_node_app_secrets node-template
 seed_node_app_secrets poly
 seed_node_app_secrets operator
 
-# Identity-attestation signing material is generated into the operator bank
-# only. Relying nodes receive public JWKS, never the private seed.
-r=0
-seeded operator IDENTITY_ATTESTATION_PRIVATE_KEY || r=1
-seeded node-template IDENTITY_ATTESTATION_PRIVATE_KEY && r=1
-seeded poly IDENTITY_ATTESTATION_PRIVATE_KEY && r=1
-assert "$r" "identity attestation key auto-materializes only to operator"
-
-# git-review signing seed (task.5448): same custody. Operator bank only, 64 hex characters.
-r=0
-seeded operator GIT_REVIEW_SIGNING_SEED || r=1
-seeded node-template GIT_REVIEW_SIGNING_SEED && r=1
-seeded poly GIT_REVIEW_SIGNING_SEED && r=1
-[[ "$(val_for operator GIT_REVIEW_SIGNING_SEED)" =~ ^[0-9a-f]{64}$ ]] || r=1
-assert "$r" "git-review signing seed auto-materializes only to operator as 64 hex chars"
+# Operator-only custody (identity attestation, review signing seed, ...) is asserted
+# catalog-driven in node-bucket-keys.test.sh.
 
 # 1. AUTH_SECRET distinct per node (the headline isolation invariant).
 nt_auth=$(val_for node-template AUTH_SECRET); cn_auth=$(val_for poly AUTH_SECRET)
@@ -196,24 +183,11 @@ seed_node_app_secrets node-template
 r=0; [[ "$(val_for node-template AUTH_SECRET)" == "PRESERVED-EXISTING" ]] || r=1
 assert "$r" "existing OpenBao value preserved on re-run"
 
-# 9. Drift guard: every NODE_BASELINE_KEY is classifiable — in the catalog, or
-#    one of the two composed DSNs. Catches a baseline key added without a catalog
-#    entry (would silently passthrough → shared secret leak).
-drift=0
-for k in "${NODE_BASELINE_KEYS[@]}"; do
-  case "$k" in DATABASE_URL|DATABASE_SERVICE_URL|DOLTGRES_URL) continue ;; esac
-  if [[ -z "$(yq -N "(.secrets[] | select(.name == \"$k\") | .name) // \"\"" "$CATALOG_FILE")" ]]; then
-    printf '  drift: %s not in catalog\n' "$k"; drift=1
-  fi
-done
-assert "$drift" "every NODE_BASELINE_KEY is catalog-classified (no silent passthrough)"
-
 # ── 10. Catalog-derived pod-key universe (scripts/lib/print-pod-keys.ts) ──────
 #    Invariant 14 CATALOG_IS_THE_ONE_READER. Anchors to REAL pod consumers
-#    (server-env.ts reads + the dual-consumed OPENROUTER_API_KEY), NOT the legacy
-#    hand-list — which is itself buggy (it omits GH_REVIEW_APP_*, the live prod
-#    governance-publish miss a correct emitter auto-heals). This is the green-gate
-#    for retiring NODE_BASELINE_KEYS in reconcile-secrets.sh (its own PR).
+#    (server-env.ts reads + the dual-consumed OPENROUTER_API_KEY). The node-bucket
+#    key list derives from this catalog (task.5540); node-bucket-keys.test.sh
+#    guards it against the 53 legacy names.
 TSX="$REPO_ROOT/node_modules/.bin/tsx"
 # Preserve the emitter's exit status and diagnostics: a schema failure must not
 # turn into an unexplained empty universe through process substitution.
@@ -248,21 +222,6 @@ for k in APP_DB_PASSWORD APP_DB_SERVICE_PASSWORD DOLTGRES_PASSWORD COGNI_NODE_EN
   r=0; in_derived "$k" && r=1
   assert "$r" "compose-only $k is NOT pod-derived"
 done
-
-# 10d. No regression vs today's hand-list (minus the composed DSNs the catalog
-#      cannot value, and minus their per-node password INPUTS — APP_DB_PASSWORD /
-#      APP_DB_SERVICE_PASSWORD are materialized to the node path for the DSN
-#      composition + db-provision, but are compose-consumed, not pod-derived; 10c
-#      asserts exactly that). After the swap, NODE_BASELINE pod keys == DERIVED.
-miss=0
-for k in "${NODE_BASELINE_KEYS[@]}"; do
-  case "$k" in
-    DATABASE_URL | DATABASE_SERVICE_URL | DOLTGRES_URL) continue ;;
-    APP_DB_PASSWORD | APP_DB_SERVICE_PASSWORD | DOLTGRES_PASSWORD) continue ;;
-  esac
-  in_derived "$k" || { printf '  regression: baseline %s not derived\n' "$k"; miss=1; }
-done
-assert "$miss" "derived ⊇ current NODE_BASELINE_KEYS (minus composed DSNs + their pw inputs)"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ "$fail" -eq 0 ]]
