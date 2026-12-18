@@ -295,6 +295,13 @@ export const deploymentEnvNameSchema = z.enum([
 
 export type DeploymentEnvName = z.infer<typeof deploymentEnvNameSchema>;
 
+const deploymentEnvsSchema = z
+  .array(deploymentEnvNameSchema)
+  .min(1, "deployment envs must list at least one environment")
+  .refine((envs) => new Set(envs).size === envs.length, {
+    message: "Duplicate deployment environment names",
+  });
+
 const serviceEnvKeySchema = z
   .string()
   .regex(
@@ -399,7 +406,7 @@ export const nodeServiceSpecSchema = z
      * PRIVATE service may carry it — the sole public service must reach every environment, so
      * gating it out would break ONE_PUBLIC_SERVICE (rejected in the deployment refinement below).
      */
-    envs: z.array(deploymentEnvNameSchema).min(1).optional(),
+    envs: deploymentEnvsSchema.optional(),
     /** Explicit non-provider compatibility selector; absent stays generic. */
     runtime_profile: nodeServiceRuntimeProfileSchema.optional(),
     /**
@@ -764,6 +771,8 @@ export type NodeWorkloadSpec = z.infer<typeof nodeWorkloadSpecSchema>;
  */
 export const nodeDeploymentSchema = z
   .object({
+    /** Optional per-node target environments; omitted keeps existing defaults. */
+    envs: deploymentEnvsSchema.optional(),
     services: z.array(nodeServiceSpecSchema).min(1).max(8),
   })
   .strict()

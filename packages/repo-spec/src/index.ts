@@ -49,6 +49,7 @@ export {
   extractLedgerConfig,
   extractNodeBrandColor,
   extractNodeBrandIcon,
+  extractNodeDeploymentEnvs,
   extractNodeHook,
   extractNodeId,
   extractNodeMission,

@@ -161,6 +161,11 @@ describe("envNotServed: the served env set and the fleet (CD4 a, b)", () => {
     );
   });
 
+  it("ignores catalog.envs so DELETE stops stay served when catalog.envs omits the target env", () => {
+    const shrunkEnvs = { ...AKASH_NODE, envs: ["candidate-a"] };
+    expect(envNotServed("production", TOKS5_ID, shrunkEnvs)).toBeUndefined();
+  });
+
   it("is a 503 when the deployment serves no env at all", async () => {
     env.DEPLOY_ENVIRONMENT = undefined;
     env.NODE_DEPLOY_ENVS = undefined;
@@ -246,6 +251,13 @@ describe("nodeNotOnDeployVerb: ONE_WRITER_PER_NODE_LANE (CD4 c)", () => {
   it("exempts the operator's own canary (in-repo, no compute_api row)", () => {
     expect(
       nodeNotOnDeployVerb("production", OPERATOR_ID, OPERATOR_ROW)
+    ).toBeUndefined();
+  });
+
+  it("admits a lane when catalog.envs omits env while compute_api is node-deploy (keeps DELETE stops unblocked)", () => {
+    const shrunkEnvs = { ...AKASH_NODE, envs: ["candidate-a"] };
+    expect(
+      nodeNotOnDeployVerb("production", TOKS5_ID, shrunkEnvs)
     ).toBeUndefined();
   });
 });

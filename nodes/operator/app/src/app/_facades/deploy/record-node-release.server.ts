@@ -42,6 +42,10 @@
  *     `placement_country_refused` when the set names a fleet-refused country, and 409
  *     `placement_source_conflict` when the node's image-catalog row also has
  *     `required_placement_countries.<env>` (one writer, CD4). No release row is written.
+ *   - DEPLOYMENT_ENV_ADMISSION (story.5176, task.5527): before placement, reset, test-env cloning, or secret
+ *     generation, reads `createNodeCatalog().entryFor(node.id)` once (shared with placement) and calls
+ *     `resolveDeploymentEnvRefusal`: refuses `422 env_not_declared` when declared `deployment.envs` omits
+ *     `env`, or `409 env_not_admitted` when operator catalog admission fails. Operator canary bypasses.
  *   - TEST_ENV (story.5159): with a `testEnv` input (only `POST /api/v2/test-envs` passes one) the writer resolves the
  *     node's declared `app`, copies it under the key `te<6 letters>` on its own host (`test-env.ts`), refuses a
  *     copy that is not a plain stateless http app (422 `test_env_unsupported`), refuses over the cap (409
@@ -77,6 +81,7 @@ import {
   generatedSecretRecipes,
   resolveWorkloadDeclaration,
 } from "@/features/node-deploy/declarations";
+import { resolveDeploymentEnvRefusal } from "@/features/node-deploy/deployment-envs";
 import { releasePlacementRefusal } from "@/features/node-deploy/node-catalog-policy";
 import {
   readWorkloadDeclarations,
@@ -252,10 +257,21 @@ export async function recordNodeRelease(
     throw error;
   }
 
+  const catalogEntry = await createNodeCatalog().entryFor(node.id);
+  const catalogRow = catalogEntry?.row;
+  const isOperatorCanary = node.id.toLowerCase() === getNodeId().toLowerCase();
+  const envRefusal = resolveDeploymentEnvRefusal({
+    repoSpecText: read.repoSpecText,
+    catalogRow,
+    env,
+    isOperatorCanary,
+  });
+  if (envRefusal) return refused(envRefusal.status, envRefusal.body);
+
   if (spec.placement) {
     const placementRefusal = releasePlacementRefusal({
       spec,
-      catalogRow: (await createNodeCatalog().entryFor(node.id))?.row,
+      catalogRow,
       env,
     });
     if (placementRefusal)
