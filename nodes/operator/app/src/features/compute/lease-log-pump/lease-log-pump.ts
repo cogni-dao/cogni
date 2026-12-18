@@ -33,6 +33,10 @@
  *     count and bytes, with bounded concurrency. One slow, oversized or rejected stream fails
  *     alone and never starves the others (bug.5516: one all-streams POST of ~7.4k lines
  *     failed `fetch failed` on 52/53 ticks and silenced lease logs fleet-wide).
+ *   - BOUNDED_PARALLEL_READS (bug.5591): lease windows are read through a small worker pool.
+ *     Each read waits at least the provider idle window, so serial reads made a tick last
+ *     80-140 s and logs reached Loki minutes late. Cursors are keyed per lease and emitter,
+ *     so parallel reads never share a cursor.
  *   - SILENCE_IS_DETECTABLE: every newly seen stream gets one synthetic attach marker, so
  *     "no app output" and "pump never attached" are distinguishable in Loki.
  * Side-effects: none directly (IO via injected seams)
@@ -77,6 +81,8 @@ export interface LeaseLogPumpDeps {
   readonly maxPushBytes?: number;
   /** Streams pushed in parallel. Default 4. */
   readonly pushConcurrency?: number;
+  /** Lease log windows read in parallel. Default 6 (bug.5591). */
+  readonly readConcurrency?: number;
 }
 
 interface StreamCursor {
@@ -175,7 +181,24 @@ function describePushError(error: unknown): Record<string, unknown> {
       typeof detail?.message === "string"
         ? detail.message.slice(0, 300)
         : undefined,
+    causeAttempts: describeConnectAttempts(cause),
   };
+}
+
+/**
+ * Node's address-family race (happy eyeballs) fails with an AggregateError whose `errors`
+ * hold one connect error per address tried. Its message is empty, so without the attempts
+ * the log cannot tell a timed-out IPv4 connect from an unroutable IPv6 one (bug.5591).
+ * Output: `CODE address` per attempt, at most 4. Addresses are the public Loki endpoint.
+ */
+function describeConnectAttempts(cause: unknown): string[] | undefined {
+  const attempts = (cause as { errors?: unknown } | undefined)?.errors;
+  if (!Array.isArray(attempts) || attempts.length === 0) return undefined;
+  return attempts.slice(0, 4).map((attempt) => {
+    const a = attempt as { code?: unknown; address?: unknown };
+    const code = typeof a.code === "string" ? a.code : "unknown";
+    return typeof a.address === "string" ? `${code} ${a.address}` : code;
+  });
 }
 
 export class LeaseLogPump {
@@ -189,6 +212,7 @@ export class LeaseLogPump {
   private readonly maxPushLines: number;
   private readonly maxPushBytes: number;
   private readonly pushConcurrency: number;
+  private readonly readConcurrency: number;
 
   constructor(private readonly deps: LeaseLogPumpDeps) {
     this.now = deps.now ?? (() => new Date());
@@ -200,6 +224,7 @@ export class LeaseLogPump {
     this.maxPushLines = Math.max(1, deps.maxPushLines ?? 1000);
     this.maxPushBytes = Math.max(1, deps.maxPushBytes ?? 1_000_000);
     this.pushConcurrency = Math.max(1, deps.pushConcurrency ?? 4);
+    this.readConcurrency = Math.max(1, deps.readConcurrency ?? 6);
   }
 
   /** One bounded cycle. Never throws: every failure is logged and absorbed. */
@@ -232,7 +257,9 @@ export class LeaseLogPump {
     let skippedSources = 0;
     let skippedEmitters = 0;
 
-    for (const source of snapshot.sources) {
+    // BOUNDED_PARALLEL_READS: `collect` is synchronous, so it never interleaves with another
+    // worker's `collect`; pending order may vary, which is safe because streams are independent.
+    const readOne = async (source: AkashTxLeaseLogSource): Promise<void> => {
       try {
         const lines = await this.deps.readLogs({
           providerHostUri: source.providerHostUri,
@@ -257,7 +284,23 @@ export class LeaseLogPump {
           "lease_log_pump_source_read_failed"
         );
       }
-    }
+    };
+    let nextSource = 0;
+    const reader = async (): Promise<void> => {
+      for (
+        let source = snapshot.sources[nextSource++];
+        source;
+        source = snapshot.sources[nextSource++]
+      ) {
+        await readOne(source);
+      }
+    };
+    await Promise.all(
+      Array.from(
+        { length: Math.min(this.readConcurrency, snapshot.sources.length) },
+        reader
+      )
+    );
 
     this.pruneCursors(snapshot.sources);
 

@@ -31,8 +31,10 @@
  * @internal
  */
 
+import { setDefaultResultOrder } from "node:dns";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { setDefaultAutoSelectFamily } from "node:net";
 
 import pino from "pino";
 
@@ -42,6 +44,15 @@ import {
   ProviderProxyLogsClient,
 } from "@/adapters/server";
 import { LeaseLogPump } from "@/features/compute/lease-log-pump/lease-log-pump";
+
+// IPV4_DIRECT_CONNECT (bug.5591): Node 22 races address families and drops each attempt
+// after 250 ms. The Loki push host is in Singapore; its IPv4 connect from the prod VM often
+// takes longer, and the pod cannot route the IPv6 fallback (EHOSTUNREACH), so most pushes
+// failed as `fetch failed` / AggregateError ETIMEDOUT and logs reached Loki minutes late.
+// Every host this process calls has an IPv4 address; each request's own abort timeout still
+// bounds the connect. Process-wide on purpose: this process is the pump and nothing else.
+setDefaultAutoSelectFamily(false);
+setDefaultResultOrder("ipv4first");
 
 const LISTEN_PORT = 8080;
 const CREDENTIAL_DIR = "/var/run/secrets/lease-log-pump";
