@@ -119,6 +119,11 @@ export interface LeaseLogPumpTickReport {
   readonly skippedEmitters: number;
   /** True when at least one stream shipped this cycle. */
   readonly pushed: boolean;
+  /** Phase timings (ms) so a slow tick names its phase (bug.5591). */
+  readonly sourcesMs: number;
+  readonly readMs: number;
+  readonly pushMs: number;
+  readonly durationMs: number;
 }
 
 const utf8 = new TextEncoder();
@@ -230,6 +235,7 @@ export class LeaseLogPump {
   /** One bounded cycle. Never throws: every failure is logged and absorbed. */
   async tick(): Promise<LeaseLogPumpTickReport> {
     this.tick_ += 1;
+    const startedAt = Date.now();
     let snapshot: AkashTxLeaseLogSources;
     try {
       // WIRE_IS_THE_CONTRACT: a drifted actuator fails loudly here, not mid-cycle.
@@ -250,9 +256,15 @@ export class LeaseLogPump {
         skippedSources: 0,
         skippedEmitters: 0,
         pushed: false,
+        sourcesMs: Date.now() - startedAt,
+        readMs: 0,
+        pushMs: 0,
+        durationMs: Date.now() - startedAt,
       };
     }
 
+    const readStartedAt = Date.now();
+    const sourcesMs = readStartedAt - startedAt;
     const pending: PendingStream[] = [];
     let skippedSources = 0;
     let skippedEmitters = 0;
@@ -304,7 +316,9 @@ export class LeaseLogPump {
 
     this.pruneCursors(snapshot.sources);
 
+    const pushStartedAt = Date.now();
     const shipped = await this.pushAll(pending);
+    const finishedAt = Date.now();
 
     const report: LeaseLogPumpTickReport = {
       sources: snapshot.sources.length,
@@ -315,6 +329,10 @@ export class LeaseLogPump {
       skippedSources,
       skippedEmitters,
       pushed: shipped.pushedStreams > 0,
+      sourcesMs,
+      readMs: pushStartedAt - readStartedAt,
+      pushMs: finishedAt - pushStartedAt,
+      durationMs: finishedAt - startedAt,
     };
     this.deps.log.info({ ...report }, "lease_log_pump_tick");
     return report;
