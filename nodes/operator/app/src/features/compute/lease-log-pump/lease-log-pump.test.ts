@@ -385,6 +385,79 @@ describe("LeaseLogPump.tick", () => {
     expect(JSON.stringify(fields)).not.toMatch(/jwt|authorization|password/i);
   });
 
+  it("logs each connect attempt of a happy-eyeballs AggregateError (bug.5591)", async () => {
+    const errors: { fields: Record<string, unknown>; message: string }[] = [];
+    const pump = new LeaseLogPump({
+      sources: async () => snapshot([POLY_SOURCE]),
+      readLogs: async () => [{ name: "app-abc12-x", message: "hello" }],
+      push: async () => {
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(
+            new AggregateError([
+              Object.assign(new Error("connect ETIMEDOUT"), {
+                code: "ETIMEDOUT",
+                address: "54.251.81.84",
+              }),
+              Object.assign(new Error("connect EHOSTUNREACH"), {
+                code: "EHOSTUNREACH",
+                address: "2406:da18::1",
+              }),
+            ]),
+            { code: "ETIMEDOUT" }
+          ),
+        });
+      },
+      log: {
+        ...silentLog(),
+        error: (fields, message) => errors.push({ fields, message }),
+      },
+    });
+
+    await pump.tick();
+    expect(errors[0]?.fields).toMatchObject({
+      causeCode: "ETIMEDOUT",
+      causeName: "AggregateError",
+      causeAttempts: ["ETIMEDOUT 54.251.81.84", "EHOSTUNREACH 2406:da18::1"],
+    });
+  });
+
+  it("reads lease windows in parallel up to readConcurrency, and every source still ships (bug.5591)", async () => {
+    const sources = Array.from({ length: 5 }, (_, i) => ({
+      ...POLY_SOURCE,
+      dseq: `80${i}`,
+    }));
+    let inFlight = 0;
+    let peak = 0;
+    const pushes: LeaseLogStream[][] = [];
+    const pump = new LeaseLogPump({
+      sources: async () => snapshot(sources),
+      readLogs: async (input) => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        inFlight -= 1;
+        if (input.dseq === "802") throw new Error("provider down");
+        return [{ name: "app-abc12-x", message: `line ${input.dseq}` }];
+      },
+      push: async (streams) => {
+        pushes.push([...streams]);
+      },
+      log: silentLog(),
+      now: () => new Date(1_700_000_000_000),
+      readConcurrency: 3,
+    });
+
+    const report = await pump.tick();
+    expect(peak).toBe(3);
+    expect(report.skippedSources).toBe(1);
+    expect(report.pushedStreams).toBe(4);
+    expect(
+      shippedLines(pushes)
+        .filter((l) => l.startsWith("line "))
+        .sort()
+    ).toEqual(["line 800", "line 801", "line 803", "line 804"]);
+  });
+
   it("ships only new lines once a stream outgrows the retained tail (bug.5516)", async () => {
     const lines = (from: number, to: number): ProviderLeaseLogLine[] =>
       Array.from({ length: to - from }, (_, i) => ({
