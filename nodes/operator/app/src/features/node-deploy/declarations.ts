@@ -43,11 +43,14 @@
  *     the sequencer's `databaseBinding: "none"` for a worker true by construction.
  *   - PLACEMENT_FOLLOWS_ENV (story.5141): the app carries the manifest's placement set for `env`
  *     (`placement.requiredCountryCodes`), frozen into the release with the rest of the spec (CD3).
- *   - SERVICE_PARTITION (bug.5666): when the node has an app workload with companions or a qualification,
+ *   - SERVICE_PARTITION (bug.5666, bug.5692): for each app workload with companions or a qualification,
  *     every repo-spec service is a container of that workload OR the single container of one separate
- *     worker workload (a workload whose NAME is the service name), never both and never neither. This is
- *     the ONE place the rule is enforced: the release selection (artifact-selection.ts) only prunes to the
- *     workload's own frozen services and adds no second guard. A node whose app is plain skips the check.
+ *     worker workload (a workload whose NAME is the service name), never both and never neither. Exception:
+ *     another app workload named for the public main service is a replica lane on its own host (APP_REPLICA,
+ *     e.g. a canary beside `app`); a companion claimed twice is still refused. Several qualifying workloads
+ *     are allowed only while none has companions; no two workloads share a host. This is the ONE place the
+ *     rule is enforced: the release selection (artifact-selection.ts) only prunes to the workload's own
+ *     frozen services and adds no second guard. A node whose app is plain skips the check.
  *   - HOST_FOLLOWS_ENV: a manifest names its PRODUCTION host; other environments get the
  *     `-test` (candidate-a) / `-preview` / `-dev` sibling of its first label, so one manifest serves
  *     every environment without a per-env copy.
@@ -81,7 +84,7 @@ import {
   isNodeOwnedSecretKey,
   isOffClusterWorkloadSecretKey,
 } from "@/shared/secrets/node-secrets-reserved.data";
-import { hostForEnv, hostOwnedBy, siblingLabel } from "./edge";
+import { hostForEnv, hostOwnedBy, sameHostname, siblingLabel } from "./edge";
 import { isWorkerSecretKey, runtimeOwnedEnvKeys } from "./node-app-env";
 import { hasCompanionsOrQualification } from "./spec";
 
@@ -114,6 +117,7 @@ export const REFUSAL = {
   twoApps:
     "a node with companions may have only one workload with companions or a qualification",
   noWorkload: "a repo-spec service is in no workload",
+  sharedHost: "two workloads of a node may not name the same public host",
   doubleClaim:
     "a repo-spec service is in the app workload and claimed by another workload",
   workerShape:
@@ -213,12 +217,19 @@ export function resolveWorkloadDeclaration(input: {
       "workload_not_declared",
       `workload ${input.workload} is not declared by any .cogni/workloads/*.yaml manifest`
     );
-  // ONE_COMPANION_APP (bug.5666, bug.5692): when a workload has companions, it is the only workload with
-  // companions or a qualification, so its companions never run in two lanes. Qualifying workloads without
-  // companions (an app and its canary) may be several; each is its own lane of the app.
+  // ONE_COMPANION_APP (bug.5666, bug.5692): a workload with companions is the only one with companions or
+  // a qualification, so its companions never run in two lanes. Several qualifying workloads with no
+  // companions (an app and its canary) are allowed; each is its own lane of the app.
   const qualifying = workloads.filter(hasCompanionsOrQualification);
   if (qualifying.length > 1 && qualifying.some((w) => w.companions?.length))
     throw new DeclarationError("workload_manifest_refused", REFUSAL.twoApps);
+  // ONE_HOST_PER_WORKLOAD (bug.5692): the edge keeps one record per host, so two lanes on one host would
+  // be two writers and a plain lane could skip the qualified lane's gate. The message quotes no host.
+  const hosts = workloads.flatMap((w) =>
+    "http" in w.expose ? [w.expose.http.host] : []
+  );
+  if (hosts.some((h, i) => hosts.slice(i + 1).some((o) => sameHostname(h, o))))
+    throw new DeclarationError("workload_manifest_refused", REFUSAL.sharedHost);
   // Validate the complete Score/declaration bridge BEFORE the environment cascade.
   for (const workload of workloads) {
     if (
@@ -268,9 +279,13 @@ export function resolveWorkloadDeclaration(input: {
         (w) => w !== workload && w.name === service.name
       );
       if (scoreNames.has(service.name)) {
-        // APP_REPLICA (bug.5692): another workload named for the public main service is a lane of the app on
-        // its own host, not a second owner of it; any other claimed service is still a double claim.
-        if (service.name !== main.name && claims.length > 0)
+        // APP_REPLICA (bug.5692): a plain app workload named for the public main service is a lane of the
+        // app on its own host (hosts are unique per workload), not a second owner; any other claim is a double claim.
+        const replica = (w: (typeof workloads)[number]) =>
+          service.name === main.name &&
+          w.kind === "app" &&
+          (w.serviceName ?? w.name) === main.name;
+        if (claims.some((w) => !replica(w)))
           throw new DeclarationError(
             "workload_manifest_refused",
             REFUSAL.doubleClaim

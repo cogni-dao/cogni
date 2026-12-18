@@ -1,3 +1,4 @@
+# Fixture for bug.5692. Source: cogni-dao/node-template@ce1cd43d, .cogni/workloads/sandbox.yaml, verbatim below this line.
 # Workload manifest (hub `workload-manifest`): this node's code-execution sandbox (OpenSandbox execd
 # behind Caddy, services/sandbox) as its OWN lease, so a sandbox resize or re-mint never touches the app.
 # It is a worker: the operator gives it ONLY the catalog keys whose `workloads` names `sandbox`

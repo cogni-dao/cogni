@@ -466,18 +466,6 @@ ${containers}${route(host, port)}`,
     expect(resolvePoly({ manifests, workload: "canary" }).name).toBe("canary");
   });
 
-  it("a plain workload named `app` is accepted beside the qualified companion app: a replica lane (bug.5692)", () => {
-    const lane = manifest(
-      "app",
-      container("app", 3200),
-      "poly.cognidao.org",
-      3200
-    );
-    const manifests = [POLY, SANDBOX_MANIFEST, lane];
-    expect(resolvePoly({ manifests }).companions).toHaveLength(1);
-    expect(resolvePoly({ manifests, workload: "app" }).name).toBe("app");
-  });
-
   type PoyOver = Parameters<typeof resolvePoly>[0];
   const REFUSAL_CASES: [string, PoyOver, string][] = [
     [
@@ -606,6 +594,17 @@ ${containers}${route(host, port)}`,
       },
       REFUSAL.twoApps,
     ],
+    [
+      "a plain app lane on the same host as the qualified companion app (bug.5692)",
+      {
+        manifests: [
+          POLY,
+          SANDBOX_MANIFEST,
+          manifest("app", container("app", 3200), "poly.cognidao.org", 3200),
+        ],
+      },
+      REFUSAL.sharedHost,
+    ],
   ];
   /** Requesting the worker also refuses (the whole set is checked), unless its manifest is the missing one. */
   const declaresSandbox = (over: PoyOver) =>
@@ -624,7 +623,7 @@ ${containers}${route(host, port)}`,
     );
   });
 
-  it("the five refusals throw five different messages, and the one for an unowned service names it only in issues", () => {
+  it("every refusal throws its own different message, and the one for an unowned service names it only in issues", () => {
     const thrown = REFUSAL_CASES.map(([, over]) => {
       try {
         resolvePoly(over);
@@ -1020,6 +1019,7 @@ describe("node-template#542 as declared (bug.5692 fixture: the real app.yaml, ca
         `    cogni.dev/ephemeral-storage: 4Gi\n${QUALIFICATION}`
       )
     );
+  const secretsCatalogText = read("secrets-catalog.yaml");
   const resolveReal = (
     workload: string,
     env: string,
@@ -1035,6 +1035,7 @@ describe("node-template#542 as declared (bug.5692 fixture: the real app.yaml, ca
       workload,
       pendingImage: `ghcr.io/cogni-dao/node-template:sha-${"c".repeat(40)}`,
       sourceRepository: "cogni-dao/node-template",
+      secretsCatalogText,
     });
 
   it.each([
@@ -1049,6 +1050,16 @@ describe("node-template#542 as declared (bug.5692 fixture: the real app.yaml, ca
     ]);
     expect(resolveReal("app", env).name).toBe("app");
     expect(resolveReal("sandbox", env).runtimeProfile).toBe("worker");
+  });
+
+  it("the sandbox gets only its catalog key and the canary carries the app keys", () => {
+    expect(resolveReal("sandbox", "candidate-a").secretKeys).toEqual([
+      "SANDBOX_EXECD_TOKEN",
+    ]);
+    const canary = resolveReal("canary", "candidate-a").secretKeys ?? [];
+    expect(canary.length).toBeGreaterThan(0);
+    expect(canary).toContain("SANDBOX_EXECD_TOKEN"); // catalog: workloads [app, sandbox]
+    expect(canary).toEqual(resolveReal("app", "candidate-a").secretKeys);
   });
 
   it("qualifying app.yaml too resolves both lanes and the sandbox", () => {

@@ -1,3 +1,4 @@
+# Fixture for bug.5692. Source: cogni-dao/node-template@ce1cd43d, .cogni/repo-spec.yaml, verbatim below this line.
 # Node Template — repo-spec
 #
 # Identity for the hub's node-template deployment; node_id MUST match

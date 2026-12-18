@@ -1,3 +1,4 @@
+# Fixture for bug.5692. Source: cogni-dao/node-template@ce1cd43d, .cogni/workloads/canary.yaml, verbatim below this line.
 # Workload manifest (task.5480, story.5159): the canary lane. A SECOND workload of this node, same
 # image and node-app profile as `app`, on its own host `node-template-canary[-test]`. A release is keyed
 # {node, env, workload}, so a canary release and an app release never supersede each other.

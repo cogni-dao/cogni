@@ -38,8 +38,10 @@ import {
 } from "./mesh-attempt";
 
 /**
- * The node's "app workload with companions" test (bug.5666): a manifest with private companions or a
- * qualification annotation. ONE spelling, shared by the declaration partition and the sequencer.
+ * The node's "app workload with companions or a qualification" test (bug.5666): a manifest with private
+ * companions or a qualification annotation. ONE spelling, shared by the declaration partition and the
+ * sequencer. A node may have several qualifying workloads (app + canary lanes, bug.5692) while none has
+ * companions; companions stay in one workload.
  */
 export function hasCompanionsOrQualification(w: NodeWorkloadSpec): boolean {
   return Boolean(w.companions?.length || w.health?.qualification);

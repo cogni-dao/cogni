@@ -1,3 +1,4 @@
+# Fixture for bug.5692. Source: cogni-dao/node-template@ce1cd43d, .cogni/workloads/app.yaml, verbatim below this line.
 # Workload manifest (hub `workload-manifest`, story.5137): this node's app on the operator's
 # node-deploy verb. `POST /api/v1/deploy/workloads {nodeId, env, workload: "app", sourceSha}`
 # reads this file at sourceSha. Image "." = the image this repo's CI built at that sha.
