@@ -390,11 +390,14 @@ export class MemoryStore implements StorePort {
   readonly selections = new Map<string, SelectionRow>();
   /** Fail the next N selection writes with a store error (task.5539). */
   failSelectWrites = 0;
+  /** Every `selectAttempt` call, including failed ones. */
+  selectCalls = 0;
   async selectAttempt(
     key: WorkloadKey,
     attemptId: string | null,
     clockMs: number
   ): Promise<{ row: SelectionRow; changed: boolean }> {
+    this.selectCalls++;
     if (this.failSelectWrites > 0) {
       this.failSelectWrites--;
       throw new Error("selection store down");

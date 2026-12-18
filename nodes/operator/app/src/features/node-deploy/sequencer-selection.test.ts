@@ -121,7 +121,68 @@ describe("edge selection hooks (task.5539)", () => {
     await settle(h);
     expect((await h.store.attemptsFor(APP))[0]?.phase).toBe("active");
     expect(h.store.selections.size).toBe(0);
+    expect(h.store.selectCalls).toBe(0);
     expect(changes(h)).toHaveLength(0);
+  });
+
+  it("a failing blue lookup never changes a non-opted cutover: it activates, writes no row, warns once", async () => {
+    const h = harness();
+    await withBlue(h, false);
+    const blue = (await h.store.attemptsFor(APP))[0];
+    const getRelease = h.store.getRelease.bind(h.store);
+    let fail = true; // only the selection lookup (first blue read in cutover); later reads are the sequencer's own
+    h.store.getRelease = async (id) => {
+      if (fail && id === blue?.releaseId) {
+        fail = false;
+        throw new Error("release read down");
+      }
+      return getRelease(id);
+    };
+    await h.release(opted(false), SHA_2);
+    await settle(h);
+    expect((await h.store.attemptsFor(APP))[0]?.phase).toBe("active");
+    expect(h.store.selectCalls).toBe(0);
+    expect(h.store.selections.size).toBe(0);
+    expect(
+      h.log.lines.filter((l) => l.msg === "node_deploy_selection_lookup_failed")
+    ).not.toHaveLength(0);
+  });
+
+  it("a failing blue lookup never blocks a non-opted rollback: the edge returns to blue and green closes", async () => {
+    const h = harness({ publicStreak: 8, publicMs: 20_000 });
+    await withBlue(h, false);
+    const blue = (await h.store.attemptsFor(APP))[0];
+    const getRelease = h.store.getRelease.bind(h.store);
+    h.store.getRelease = async (id) => {
+      if (id === blue?.releaseId) throw new Error("release read down");
+      return getRelease(id);
+    };
+    breakGreen(h);
+    await h.release(opted(false), SHA_2);
+    for (let i = 0; i < 40; i++) {
+      h.clock.advance(h.config.pollMs);
+      await h.seq.step(APP).catch(() => undefined);
+      if ((await h.store.attemptsFor(APP))[0]?.phase === "failed") break;
+    }
+    expect((await h.store.attemptsFor(APP))[0]?.phase).toBe("failed");
+    expect([...h.dns.records.values()][0]?.content).toBe(BLUE_TARGET);
+    expect(h.store.selectCalls).toBe(0);
+    expect(h.store.selections.size).toBe(0);
+  });
+
+  it("a non-opted release over a non-opted blue that rolls back writes no row", async () => {
+    const h = harness({ publicStreak: 8, publicMs: 20_000 });
+    await withBlue(h, false);
+    breakGreen(h);
+    await h.release(opted(false), SHA_2);
+    for (let i = 0; i < 40; i++) {
+      h.clock.advance(h.config.pollMs);
+      await h.seq.step(APP).catch(() => undefined);
+      if ((await h.store.attemptsFor(APP))[0]?.phase === "failed") break;
+    }
+    expect((await h.store.attemptsFor(APP))[0]?.phase).toBe("failed");
+    expect(h.store.selectCalls).toBe(0);
+    expect(h.store.selections.size).toBe(0);
   });
 
   it("selects green at edge_moved, once per change, with seq above the clock", async () => {
