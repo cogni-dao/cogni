@@ -466,6 +466,32 @@ ${containers}${route(host, port)}`,
     expect(resolvePoly({ manifests, workload: "canary" }).name).toBe("canary");
   });
 
+  it("a plain `lane` workload (container `app`) on its own host is accepted beside the qualified companion app (bug.5692)", () => {
+    // A workload named `app` may only own the node's host (siblingLabel), which the companion app holds,
+    // so a distinct-host replica cannot be named `app` here.
+    const lane = manifest(
+      "lane",
+      container("app", 3200),
+      "poly-lane.cognidao.org",
+      3200
+    );
+    const manifests = [POLY, SANDBOX_MANIFEST, lane];
+    expect(resolvePoly({ manifests }).companions).toHaveLength(1);
+    expect(resolvePoly({ manifests, workload: "lane" }).name).toBe("lane");
+  });
+
+  it("a workload named `app` whose container is not the main service is not a replica: still a double claim (bug.5692)", () => {
+    const notReplica = manifest(
+      "app",
+      container("sandbox", 8080, DIGEST_IMAGE),
+      "poly-app.cognidao.org",
+      8080
+    );
+    expect(() =>
+      resolvePoly({ manifests: [POLY, SANDBOX_MANIFEST, notReplica] })
+    ).toThrow(refusal(REFUSAL.doubleClaim));
+  });
+
   type PoyOver = Parameters<typeof resolvePoly>[0];
   const REFUSAL_CASES: [string, PoyOver, string][] = [
     [
