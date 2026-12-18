@@ -205,9 +205,10 @@ export function gatePrereqStatus(status: string): PrereqStatusGate {
   switch (status as NodeStatus) {
     case "published":
     case "wallet_ready":
+    case "active":
+      // task.5504: an `active` catalog-born row records its repo-spec wallet + DAO (null columns only).
       return { action: "read" };
     case "payments_ready":
-    case "active":
       return { action: "no_change" };
     default:
       return { action: "invalid_state" };

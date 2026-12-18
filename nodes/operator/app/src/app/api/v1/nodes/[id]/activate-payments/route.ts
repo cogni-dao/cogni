@@ -32,7 +32,8 @@ import { resolveRouteIdentity } from "@/app/_lib/auth/route-identity";
 import { getSessionUser } from "@/app/_lib/auth/session";
 import { resolveNodeAndAuthorize } from "@/app/_lib/node-rbac";
 import { createNodeRepoWriter } from "@/bootstrap/capabilities/node-repo-write";
-import { resolveServiceDb } from "@/bootstrap/container";
+import { stubVcsCapability } from "@/bootstrap/capabilities/vcs";
+import { getContainer, resolveServiceDb } from "@/bootstrap/container";
 import { nodeIdOrSlug } from "@/features/nodes/node-lookup";
 import { resolveNodeSpecLocation } from "@/features/nodes/payment-prereqs";
 import { nodes } from "@/shared/db/nodes";
@@ -122,15 +123,13 @@ export async function POST(_request: Request, routeArgs: RouteParams) {
     }
   }
 
-  // Idempotent: already active means return without re-opening (mirror publish's already-published short).
-  if (node.status === "active") {
-    return NextResponse.json({
-      node: activationNodePayload(node),
-      alreadyActive: true,
-    });
-  }
-
-  if (node.status !== "wallet_ready" && node.status !== "payments_ready") {
+  // task.5504: an `active` row (e.g. a catalog-born node) can still lack payments in its repo-spec.
+  // The writer is idempotent (`no_changes` when the spec is already active), so it decides, not status.
+  if (
+    node.status !== "wallet_ready" &&
+    node.status !== "payments_ready" &&
+    node.status !== "active"
+  ) {
     return NextResponse.json(
       {
         error: "invalid state for payment activation",
@@ -223,8 +222,34 @@ export async function POST(_request: Request, routeArgs: RouteParams) {
     );
   }
 
+  // task.5504: the operator validates and merges its own activation PR. Auto-merge (or the merge
+  // queue) lands it when the node repo's required checks pass; no human or agent handoff.
+  let autoMerge: "enqueued" | "merged" | "unavailable" | "failed" =
+    "unavailable";
+  if (result.status === "pr_opened") {
+    const vcs = getContainer().vcsCapability;
+    if (vcs !== stubVcsCapability) {
+      try {
+        const merge = await vcs.mergePr({
+          owner: mintOwner,
+          repo: node.slug,
+          prNumber: result.prNumber,
+          method: "squash",
+        });
+        autoMerge = merge.merged
+          ? "merged"
+          : merge.enqueued
+            ? "enqueued"
+            : "failed";
+      } catch {
+        autoMerge = "failed";
+      }
+    }
+  }
+
   return NextResponse.json({
     node: activationNodePayload(node),
     activation: result,
+    autoMerge,
   });
 }
