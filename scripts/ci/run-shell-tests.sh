@@ -49,6 +49,7 @@ PARALLEL=(
   smoke-candidate.test.sh
   openbao-clobber-proof.test.sh
   secrets-fanout.test.sh
+  node-bucket-keys.test.sh
   secret-materialize.test.sh
   openbao-kv-http-read.test.sh
   runtime-watchdog-maintenance.test.sh

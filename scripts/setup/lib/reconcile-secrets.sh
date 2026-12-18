@@ -356,9 +356,17 @@ _compose_node_value() {
 # Key names written to one node's bucket, one per line, from the typed catalog
 # emitter (password inputs precede their DSNs). Fails closed: no list, no writes.
 node_baseline_keys() {
-  pnpm --dir "$REPO_ROOT" exec tsx "$REPO_ROOT/scripts/lib/print-pod-keys.ts" \
-    --node-bucket --node "$1" --repo-root "${APP_SOURCE_DIR:-$REPO_ROOT}" \
+  local out n
+  out="$(pnpm --dir "$REPO_ROOT" exec tsx "$REPO_ROOT/scripts/lib/print-pod-keys.ts" \
+    --node-bucket --node "$1" --repo-root "${APP_SOURCE_DIR:-$REPO_ROOT}")" \
     || { echo "node_baseline_keys: catalog emitter failed for node '$1'" >&2; return 1; }
+  # Sentinel: a catalog-derived bucket is dozens of names; a short list means a bad read.
+  n=$(printf '%s\n' "$out" | grep -c .) || true
+  if [[ "$n" -lt 20 ]]; then
+    echo "node_baseline_keys: implausibly short key list (${n}) for node '$1'" >&2
+    return 1
+  fi
+  printf '%s\n' "$out"
 }
 
 # Fan the node-bucket keys to one node's OpenBao path with per-node values.

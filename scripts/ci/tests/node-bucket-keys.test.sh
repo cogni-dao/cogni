@@ -195,6 +195,39 @@ mkdir -p "$TMPROOT/bad/infra" "$TMPROOT/bad/nodes"
 assert "$(pnpm --dir "$REPO_ROOT" exec tsx "$REPO_ROOT/scripts/lib/print-pod-keys.ts" --node-bucket --node operator --repo-root "$TMPROOT/bad" >/dev/null 2>&1 && echo 1 || echo 0)" \
   "typed catalog schema rejects appliesTo: payments + service: operator"
 
+# ── Emitter exclusions asserted directly on the emitter output ───────────────
+# Platform-service keys and syncTo: litellm-virtual-key keys are owned by other
+# loops; neither may appear in ANY node bucket, even with consumedBy: [pod].
+EXCLUDED="$(yq -N '.secrets[] | select(.syncTo == "litellm-virtual-key" or .service == "akash-tx-actuator" or .service == "database-reliability-actuator" or .service == "database-reliability-readmitter") | .name' "$FIX/infra/secrets-catalog.yaml")"
+assert "$([[ "$EXCLUDED" == *LITELLM_VIRTUAL_KEY* && "$EXCLUDED" == *FIXTURE_PLATFORM_SERVICE_KEY* ]] && echo 0 || echo 1)" \
+  "fixture precondition: excluded set holds a syncTo key and a platform-service key"
+r=0
+for node in operator poly node-template; do
+  use_target "$node"
+  keys="$(node_baseline_keys "$node")"
+  for k in $EXCLUDED; do grep -qx "$k" <<<"$keys" && { echo "  excluded key in $node bucket: $k"; r=1; }; done
+done
+assert "$r" "platform-service and syncTo keys are absent from operator, poly and node-template buckets"
+
+# ── Fail closed: a bad catalog read writes nothing ───────────────────────────
+r=0
+for bad in /nonexistent "$TMPROOT/empty-root"; do
+  mkdir -p "$TMPROOT/empty-root"
+  : >"$SEED_LOG"
+  ( APP_SOURCE_DIR="$bad"; seed_node_app_secrets operator ) 2>/dev/null && r=1
+  [[ ! -s "$SEED_LOG" ]] || r=1
+done
+assert "$r" "missing operator catalog: seed fails and writes nothing"
+r=0
+: >"$SEED_LOG"
+( seed_node_app_secrets no-such-node ) 2>/dev/null && r=1
+[[ ! -s "$SEED_LOG" ]] || r=1
+assert "$r" "unknown node: seed fails and writes nothing"
+r=0
+pnpm --dir "$REPO_ROOT" exec tsx "$REPO_ROOT/scripts/lib/print-pod-keys.ts" --node-bucket --node operator --repo-root /nonexistent >"$TMPROOT/emit.out" 2>/dev/null && r=1
+[[ ! -s "$TMPROOT/emit.out" ]] || r=1
+assert "$r" "emitter exits nonzero with empty stdout on a missing catalog"
+
 # ── 3. Order: each DSN is written after its password input ────────────────────
 use_target operator
 order="$(node_baseline_keys operator)"

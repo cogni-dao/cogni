@@ -128,7 +128,7 @@ jobs:
       POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
       # External integration secrets (A1/A2, source: human) consumed by the
       # node-app POD via OpenBao→ESO. provision-env-vm.sh Phase 5c fans these
-      # through the catalog-gated seed (reconcile-secrets.sh NODE_BASELINE_KEYS);
+      # through the catalog-gated seed (reconcile-secrets.sh node_baseline_keys);
       # gating drops what a node didn't ask for (PRIVY_* → payments/poly only).
       # Unset on a given env = empty = skipped (gate-by-presence; the feature
       # stays disabled). Names mirror the GH Environment Secret names 1:1.

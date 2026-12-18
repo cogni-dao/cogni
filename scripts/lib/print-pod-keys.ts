@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 /**
  * Module: `@scripts/lib/print-pod-keys`
- * Purpose: Emit the secret KEY NAMES that fan out to a node's pod, derived ONLY from the secrets catalog (spec.secrets-management Invariant 14 CATALOG_IS_THE_ONE_READER) — the single reader the bash provisioning side consumes to retire the hand-maintained NODE_BASELINE_KEYS array.
+ * Purpose: Emit the secret KEY NAMES that fan out to a node's pod, derived ONLY from the secrets catalog (spec.secrets-management Invariant 14 CATALOG_IS_THE_ONE_READER) — the single reader the bash provisioning side consumes for node-bucket key names (the former hand-kept list is retired; task.5540).
  * Scope: Pure read + filter over the loaded catalog routing. Prints to stdout; does NOT shell out, write files, or touch OpenBao/git state.
  * Invariants: pod-consumed iff `pod ∈ consumedBy`, else an A1/A2 entry with an OpenBao pod path.
  * Side-effects: IO (stdout write; reads catalog YAML transitively via loadSecretsCatalog)
@@ -95,8 +95,15 @@ function main(): void {
       process.stderr.write("--node-bucket requires --node <target>\n");
       process.exit(2);
     }
-    for (const k of nodeBucketKeys(repoRoot, node))
-      process.stdout.write(`${k}\n`);
+    // Fail closed: any load error exits nonzero with NO stdout, never a partial list.
+    let keys: string[];
+    try {
+      keys = nodeBucketKeys(repoRoot, node);
+    } catch (e) {
+      process.stderr.write(`print-pod-keys: ${(e as Error).message}\n`);
+      process.exit(1);
+    }
+    for (const k of keys) process.stdout.write(`${k}\n`);
     return;
   }
   for (const k of podKeyUniverse(repoRoot)) process.stdout.write(`${k}\n`);

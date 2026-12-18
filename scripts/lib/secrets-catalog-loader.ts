@@ -212,12 +212,35 @@ export interface LoadResult {
   routing: Record<string, SecretRouting>;
 }
 
+/** Canonical node domains whose repos live outside this tree (no nodes/<n> dir here). */
+const ONLY_NODE_CANONICAL: ReadonlySet<string> = new Set([
+  "operator",
+  "poly",
+  "resy",
+  "node-template",
+]);
+
 export function loadSecretsCatalog(opts: LoadOptions): LoadResult {
   const nodesDir = opts.nodesDir ?? "nodes";
   const operatorCatalogPath =
     opts.operatorCatalogPath ?? "infra/secrets-catalog.yaml";
 
   const allEntries: { entry: CatalogEntry; source: string }[] = [];
+
+  // onlyNode fails closed (task.5540): a bad root, a missing operator catalog or
+  // an unknown node must never degrade into an empty-but-valid key list.
+  if (opts.onlyNode !== undefined) {
+    const operatorPath = join(opts.repoRoot, operatorCatalogPath);
+    if (!existsSync(operatorPath))
+      throw new Error(
+        `onlyNode=${opts.onlyNode}: operator catalog not found at ${operatorPath}`
+      );
+    const nodeDir = join(opts.repoRoot, nodesDir, opts.onlyNode);
+    if (!existsSync(nodeDir) && !ONLY_NODE_CANONICAL.has(opts.onlyNode))
+      throw new Error(
+        `onlyNode=${opts.onlyNode}: unknown node (no ${nodeDir}, not a canonical node domain)`
+      );
+  }
 
   // 1. Walk per-node files: nodes/<node>/.cogni/secrets-catalog.yaml
   const nodesAbsDir = join(opts.repoRoot, nodesDir);
