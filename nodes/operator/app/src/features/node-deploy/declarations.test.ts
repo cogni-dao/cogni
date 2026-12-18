@@ -466,6 +466,18 @@ ${containers}${route(host, port)}`,
     expect(resolvePoly({ manifests, workload: "canary" }).name).toBe("canary");
   });
 
+  it("a plain workload named `app` is accepted beside the qualified companion app: a replica lane (bug.5692)", () => {
+    const lane = manifest(
+      "app",
+      container("app", 3200),
+      "poly.cognidao.org",
+      3200
+    );
+    const manifests = [POLY, SANDBOX_MANIFEST, lane];
+    expect(resolvePoly({ manifests }).companions).toHaveLength(1);
+    expect(resolvePoly({ manifests, workload: "app" }).name).toBe("app");
+  });
+
   type PoyOver = Parameters<typeof resolvePoly>[0];
   const REFUSAL_CASES: [string, PoyOver, string][] = [
     [
@@ -982,6 +994,76 @@ describe("poly#338 as declared (bug.5666 fixture: the real poly.yaml, sandbox.ya
         message: REFUSAL.noWorkload,
       })
     );
+  });
+});
+
+describe("node-template#542 as declared (bug.5692 fixture: the real app.yaml, canary.yaml, sandbox.yaml and repo-spec.yaml at ce1cd43d)", () => {
+  const dir = path.join(
+    ROOT,
+    "nodes/operator/app/tests/_fixtures/node-deploy/node-template-542"
+  );
+  const read = (f: string) => readFileSync(path.join(dir, f), "utf8");
+  const NODE_ID = "b927a9dd-6132-4fc9-a51e-e3cee2568e3c";
+  const manifestOf = (name: string, text = read(`${name}.yaml`)) => ({
+    path: `.cogni/workloads/${name}.yaml`,
+    text,
+  });
+  const QUALIFICATION = `    cogni.dev/qualification-path: /api/v1/deploy/qualification
+    cogni.dev/qualification-timeout-ms: "15000"
+`;
+  // The same app.yaml with the canary's release gate added.
+  const qualifiedApp = () =>
+    manifestOf(
+      "app",
+      read("app.yaml").replace(
+        "    cogni.dev/ephemeral-storage: 4Gi\n",
+        `    cogni.dev/ephemeral-storage: 4Gi\n${QUALIFICATION}`
+      )
+    );
+  const resolveReal = (
+    workload: string,
+    env: string,
+    manifests = [manifestOf("app"), manifestOf("canary"), manifestOf("sandbox")]
+  ) =>
+    resolveWorkloadDeclaration({
+      workloadZone: WORKLOAD_ZONE,
+      nodeSlug: "node-template",
+      repoSpecText: read("repo-spec.yaml"),
+      manifests,
+      nodeId: NODE_ID,
+      env,
+      workload,
+      pendingImage: `ghcr.io/cogni-dao/node-template:sha-${"c".repeat(40)}`,
+      sourceRepository: "cogni-dao/node-template",
+    });
+
+  it.each([
+    "candidate-a",
+    "production",
+  ])("the qualified canary resolves with an artifact plan beside the plain app and the sandbox worker in %s", (env) => {
+    const canary = resolveReal("canary", env);
+    expect(canary.serviceName).toBe("app");
+    expect(canary.artifactPlan?.services.map((s) => s.name)).toEqual([
+      "app",
+      "sandbox",
+    ]);
+    expect(resolveReal("app", env).name).toBe("app");
+    expect(resolveReal("sandbox", env).runtimeProfile).toBe("worker");
+  });
+
+  it("qualifying app.yaml too resolves both lanes and the sandbox", () => {
+    const manifests = [
+      qualifiedApp(),
+      manifestOf("canary"),
+      manifestOf("sandbox"),
+    ];
+    for (const workload of ["app", "canary", "sandbox"])
+      expect(resolveReal(workload, "candidate-a", manifests).name).toBe(
+        workload
+      );
+    expect(
+      resolveReal("app", "candidate-a", manifests).artifactPlan
+    ).toBeDefined();
   });
 });
 

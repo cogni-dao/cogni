@@ -112,7 +112,7 @@ export class DeclarationError extends Error {
  */
 export const REFUSAL = {
   twoApps:
-    "a node may have only one app workload with companions or a qualification",
+    "a node with companions may have only one workload with companions or a qualification",
   noWorkload: "a repo-spec service is in no workload",
   doubleClaim:
     "a repo-spec service is in the app workload and claimed by another workload",
@@ -213,9 +213,11 @@ export function resolveWorkloadDeclaration(input: {
       "workload_not_declared",
       `workload ${input.workload} is not declared by any .cogni/workloads/*.yaml manifest`
     );
-  // ONE_APP_WITH_COMPANIONS (bug.5666): the app workload is the one whose manifest has companions or a
-  // qualification; a node has at most one, so "the services of the app workload" is never ambiguous.
-  if (workloads.filter(hasCompanionsOrQualification).length > 1)
+  // ONE_COMPANION_APP (bug.5666, bug.5692): when a workload has companions, it is the only workload with
+  // companions or a qualification, so its companions never run in two lanes. Qualifying workloads without
+  // companions (an app and its canary) may be several; each is its own lane of the app.
+  const qualifying = workloads.filter(hasCompanionsOrQualification);
+  if (qualifying.length > 1 && qualifying.some((w) => w.companions?.length))
     throw new DeclarationError("workload_manifest_refused", REFUSAL.twoApps);
   // Validate the complete Score/declaration bridge BEFORE the environment cascade.
   for (const workload of workloads) {
@@ -266,7 +268,9 @@ export function resolveWorkloadDeclaration(input: {
         (w) => w !== workload && w.name === service.name
       );
       if (scoreNames.has(service.name)) {
-        if (claims.length > 0)
+        // APP_REPLICA (bug.5692): another workload named for the public main service is a lane of the app on
+        // its own host, not a second owner of it; any other claimed service is still a double claim.
+        if (service.name !== main.name && claims.length > 0)
           throw new DeclarationError(
             "workload_manifest_refused",
             REFUSAL.doubleClaim
