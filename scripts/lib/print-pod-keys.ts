@@ -69,6 +69,8 @@ export function nodeBucketKeys(repoRoot: string, node: string): string[] {
     repoRoot,
     onlyNode: node,
   });
+  if (secrets.length === 0)
+    throw new Error("operator catalog parsed but holds zero secrets");
   const meta = new Map(secrets.map((s) => [s.name, s]));
   const derived = Object.entries(routing)
     .filter(([name, r]) => {

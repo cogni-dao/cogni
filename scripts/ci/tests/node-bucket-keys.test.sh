@@ -25,6 +25,8 @@ SEED_LOG="$TMPROOT/seed.log"
 FIX="$TMPROOT/ws"
 mkdir -p "$FIX/infra" "$FIX/nodes/fixnode/.cogni"
 cp "$REPO_ROOT/infra/secrets-catalog.yaml" "$FIX/infra/secrets-catalog.yaml"
+cp -R "$REPO_ROOT/infra/catalog" "$FIX/infra/catalog"
+printf 'name: fixnode\ntype: node\n' >"$FIX/infra/catalog/fixnode.yaml"
 cat >>"$FIX/infra/secrets-catalog.yaml" <<'YAML'
 
   - name: FIXTURE_PLATFORM_SERVICE_KEY
@@ -227,6 +229,16 @@ r=0
 pnpm --dir "$REPO_ROOT" exec tsx "$REPO_ROOT/scripts/lib/print-pod-keys.ts" --node-bucket --node operator --repo-root /nonexistent >"$TMPROOT/emit.out" 2>/dev/null && r=1
 [[ ! -s "$TMPROOT/emit.out" ]] || r=1
 assert "$r" "emitter exits nonzero with empty stdout on a missing catalog"
+
+# ── Every registry node (infra/catalog type: node) yields a usable bucket list ─
+use_target operator
+while read -r n; do
+  c=0; out="$(node_baseline_keys "$n" 2>/dev/null)" || c=1
+  cnt=$(printf '%s\n' "$out" | grep -c .) || true
+  printf '  %s: %s keys\n' "$n" "$cnt"
+  [[ "$c" -eq 0 && "$cnt" -ge 20 ]] || c=1
+  assert "$c" "registry node $n: node_baseline_keys exits 0 with >= 20 keys"
+done < <(yq -N 'select(.type == "node") | .name' "$REPO_ROOT"/infra/catalog/*.yaml)
 
 # ── 3. Order: each DSN is written after its password input ────────────────────
 use_target operator

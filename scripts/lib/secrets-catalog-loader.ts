@@ -212,13 +212,22 @@ export interface LoadResult {
   routing: Record<string, SecretRouting>;
 }
 
-/** Canonical node domains whose repos live outside this tree (no nodes/<n> dir here). */
-const ONLY_NODE_CANONICAL: ReadonlySet<string> = new Set([
-  "operator",
-  "poly",
-  "resy",
-  "node-template",
-]);
+/** `type: node` names in infra/catalog/*.yaml: the registry NODE_TARGETS reads (image-tags.sh). */
+function registryNodeNames(repoRoot: string): Set<string> {
+  const dir = join(repoRoot, "infra", "catalog");
+  const names = new Set<string>();
+  if (!existsSync(dir)) return names;
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith(".yaml")) continue;
+    const doc = parseYaml(readFileSync(join(dir, f), "utf-8")) as {
+      name?: string;
+      type?: string;
+    } | null;
+    if (doc?.type === "node" && typeof doc.name === "string")
+      names.add(doc.name);
+  }
+  return names;
+}
 
 export function loadSecretsCatalog(opts: LoadOptions): LoadResult {
   const nodesDir = opts.nodesDir ?? "nodes";
@@ -235,10 +244,9 @@ export function loadSecretsCatalog(opts: LoadOptions): LoadResult {
       throw new Error(
         `onlyNode=${opts.onlyNode}: operator catalog not found at ${operatorPath}`
       );
-    const nodeDir = join(opts.repoRoot, nodesDir, opts.onlyNode);
-    if (!existsSync(nodeDir) && !ONLY_NODE_CANONICAL.has(opts.onlyNode))
+    if (!registryNodeNames(opts.repoRoot).has(opts.onlyNode))
       throw new Error(
-        `onlyNode=${opts.onlyNode}: unknown node (no ${nodeDir}, not a canonical node domain)`
+        `onlyNode=${opts.onlyNode}: unknown node (not a type: node entry in ${join(opts.repoRoot, "infra", "catalog")})`
       );
   }
 
