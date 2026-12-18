@@ -439,6 +439,10 @@ export const serverSchema = z.object({
   // refused with a typed 503 when unset; the operator's own reviews never read it.
   GIT_REVIEW_SIGNING_SEED: optionalString,
 
+  // Dedicated HMAC root of every workload identity token (task.5539), 32 bytes hex. Operator-only. Never derived from
+  // METRICS_TOKEN or a signing seed. Unset: the selection route answers 503 and the sequencer injects no token.
+  WORKLOAD_IDENTITY_ROOT: optionalString,
+
   // GitHub OAuth client used by the identity broker to AUTHENTICATE a GitHub
   // account for a relying node. One credential pair PER ENVIRONMENT — never per
   // node (a node fleet cannot be served by GitHub's callback-URL cardinality, and

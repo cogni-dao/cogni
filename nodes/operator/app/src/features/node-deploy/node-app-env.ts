@@ -86,6 +86,7 @@ import {
 } from "./bindings";
 import { NODE_METRICS_READ_PREFIX } from "./lease-metrics-read";
 import { SUBSTRATE_PORTS, type SubstrateType } from "./substrate-ports";
+import { workloadSelectionUrl } from "./workload-identity";
 
 /** Database pool maxes from the node's catalog `database.<env>.runtimePoolLimits` (public policy). */
 export interface NodeAppPoolLimits {
@@ -100,6 +101,12 @@ export interface NodeAppLokiPush {
   readonly url: string;
   readonly user: string;
   readonly password: string;
+}
+
+export interface NodeAppWorkloadSelection {
+  readonly attemptId: string;
+  readonly token: string;
+  readonly domain: string;
 }
 
 export interface NodeAppEnvInput {
@@ -144,6 +151,13 @@ export interface NodeAppEnvInput {
    * production sequencer releases carries the test operator's `DOMAIN`, an operator with a different root.
    */
   readonly metricsReadDomain?: string | undefined;
+  /**
+   * Edge-selection identity of ONE attempt of an opted-in app (task.5539, `cogni.dev/selection`). The sequencer
+   * passes it from `doCreate` only: a pre-attempt probe, a worker and an app that did not opt in get none of the
+   * three keys. `domain` is the issuing sequencer's own operator host (the one holding the root and the attempt
+   * store), NOT `operatorDomain`; `token` is `mintWorkloadToken(root, ...)`.
+   */
+  readonly workloadSelection?: NodeAppWorkloadSelection | undefined;
   /**
    * The release's declared secret KEY names (`NodeWorkloadSpec.secretKeys`); absent = the profile keys
    * only. Only these keys are ever injected.
@@ -303,6 +317,13 @@ const METRICS_READ_FIELDS = {
   PROMETHEUS_READ_USERNAME: (i: NodeAppMetricsRead) => i.nodeId,
   PROMETHEUS_READ_PASSWORD: (i: NodeAppMetricsRead) => i.token,
 };
+/** The operator-minted identity of an opted-in attempt (task.5539). Reserved: no node declares or sets these keys. */
+const SELECTION_FIELDS = {
+  COGNI_WORKLOAD_TOKEN: (i: NodeAppWorkloadSelection) => i.token,
+  COGNI_ATTEMPT_ID: (i: NodeAppWorkloadSelection) => i.attemptId,
+  COGNI_SELECTION_URL: (i: NodeAppWorkloadSelection) =>
+    workloadSelectionUrl(i.domain),
+};
 const APP_IDENTITY_FIELDS = {
   DOMAIN: (i: NodeAppEnvInput) => i.operatorDomain,
   COGNI_NODE_ID: (i: NodeAppEnvInput) => i.nodeId,
@@ -381,6 +402,7 @@ export function runtimeOwnedEnvKeys(
           LOKI_FIELDS,
           METRICS_FIELDS,
           METRICS_READ_FIELDS,
+          SELECTION_FIELDS,
           APP_IDENTITY_FIELDS,
           RELEASE_FIELDS,
           MIGRATION_REQUEST_FIELDS,
@@ -563,6 +585,11 @@ export function nodeAppEnv(input: NodeAppEnvInput): Record<string, string> {
         token: input.metricsToken,
       })
     );
+  // task.5539: the identity keys are operator-owned. Strip a forged bucket value, then inject only for an attempt of
+  // an opted-in app (the caller passes `workloadSelection` for no other).
+  for (const key of Object.keys(SELECTION_FIELDS)) delete e[key];
+  if (input.workloadSelection)
+    Object.assign(e, fieldValues(SELECTION_FIELDS, input.workloadSelection));
   // CANDIDATE_DATA_FOLLOWS_BUILD (explicit-only): after the bucket, drop every migrator key a bucket may carry
   // (a declared secret named MIGRATION_DIVERGENCE would turn automatic reset back on; a forged request id would
   // wipe without a request). Then only a reset release on candidate-a carries its own request id.

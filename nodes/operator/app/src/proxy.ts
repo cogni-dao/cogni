@@ -6,7 +6,8 @@
  * Purpose: Next.js 16 proxy (formerly middleware) for route protection.
  * Scope: Root-level proxy. Enforces session auth on /api/v1/* routes and page-level routing (redirect unauthenticated users away from app routes, redirect authenticated users from landing to /chat). Does not handle public infrastructure endpoints (e.g., /api/metrics, /api/health).
  * Invariants: /api/v1/public/* accessible without auth; /api/v1/* with cogni_ag_sk_v1_ bearer
- *   passes through (route handler validates token); other /api/v1/* require session.
+ *   passes through (route handler validates token); other /api/v1/* require session. A cogni_wl_v1_ workload
+ *   bearer passes only for GET /api/v1/deploy/workloads/selection and is 401 on every other path.
  *   Single authority for auth routing — no client-side redirect logic.
  * Side-effects: none
  * Links: src/app/_lib/auth/request-identity.ts
@@ -60,6 +61,12 @@ const AGENT_BEARER_PREFIXES = [
   "Bearer cogni_ag_sk_v1_",
   `Bearer ${REVOCABLE_KEY_PREFIX}`,
 ];
+// Workload identity bearer (task.5539, hub `workload-identity-token`): a node allocation's own token, NOT an agent key, so it
+// is listed apart and agent resolution never sees it. Admitted for GET on the exact paths below and refused (401)
+// on every other /api/v1 path, session or not. A new workload call adds its path here in its own change.
+// The prefix and path mirror `features/node-deploy/workload-identity.ts`; the proxy does not import it (no node:crypto here).
+const WORKLOAD_BEARER_PREFIXES = ["Bearer cogni_wl_v1_"];
+const WORKLOAD_BEARER_PATHS = ["/api/v1/deploy/workloads/selection"];
 const SIGN_IN_PARAM = "signIn";
 const CALLBACK_PARAM = "callbackUrl";
 
@@ -94,6 +101,24 @@ function hasAgentBearer(req: NextRequest): boolean {
   if (!authorization) return false;
   return AGENT_BEARER_PREFIXES.some((prefix) =>
     authorization.startsWith(prefix)
+  );
+}
+
+function hasWorkloadBearer(req: NextRequest): boolean {
+  const authorization = req.headers.get("authorization");
+  if (!authorization) return false;
+  const lowered = authorization.toLowerCase();
+  return WORKLOAD_BEARER_PREFIXES.some((prefix) =>
+    lowered.startsWith(prefix.toLowerCase())
+  );
+}
+
+/** A workload bearer is admitted only for GET on an exact listed path: no HEAD, no trailing slash, no encoded segment. */
+function isWorkloadBearerAdmitted(req: NextRequest): boolean {
+  return (
+    req.method === "GET" &&
+    WORKLOAD_BEARER_PATHS.includes(req.nextUrl.pathname) &&
+    !req.nextUrl.pathname.includes("%")
   );
 }
 
@@ -156,6 +181,13 @@ export async function proxy(req: NextRequest): Promise<NextResponse> {
   const { pathname } = req.nextUrl;
   const isPublicApi = isPublicApiRoute(pathname);
   const isAgentBearerRequest = isAgentApiRoute(pathname) && hasAgentBearer(req);
+
+  // Workload bearer: exact path only; anywhere else in /api/v1 it is refused here, even with a session cookie and on a public path.
+  if (isAgentApiRoute(pathname) && hasWorkloadBearer(req)) {
+    if (isWorkloadBearerAdmitted(req)) return NextResponse.next();
+    logPerimeterDenial(req, "bad_key_format");
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
 
   // Allow public namespace without authentication
   if (isPublicApi) {

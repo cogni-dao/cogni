@@ -130,6 +130,11 @@ export const EVENT_NAMES = {
   // status, errorCode, nodeId, env, kind, preset, queryChars, durationMs. Never query text or results.
   NODE_OBSERVABILITY_METRICS_COMPLETE:
     "feature.node_observability_metrics.complete",
+  // GET /api/v1/deploy/workloads/selection (task.5539): ONE event per request from an opted-in allocation.
+  // info on a read: nodeId, env, workload, attemptId, seq, selected, durationMs. warn on a refusal: a bounded `reason`
+  // code only. Never the token, and never a claim of a token that did not verify.
+  NODE_DEPLOY_SELECTION_READ: "node_deploy_selection_read",
+  NODE_DEPLOY_SELECTION_REFUSED: "node_deploy_selection_refused",
 } as const;
 
 export type EventName = (typeof EVENT_NAMES)[keyof typeof EVENT_NAMES];

@@ -179,6 +179,7 @@ import type { NodeSubstrateGrant } from "./mesh-policy";
 import {
   exclusiveRuntimeEnv,
   MIGRATION_OWNED_KEYS,
+  type NodeAppWorkloadSelection,
   nodeAppEnv,
   nodeAppSecretKeys,
   nodeAppSubstrateBinding,
@@ -207,6 +208,7 @@ import {
 } from "./spec";
 import { TERMINAL_ATTEMPT_PHASES } from "./stop-plan";
 import { expiredTestEnvs, TEST_ENV_ENV } from "./test-env";
+import { mintWorkloadToken } from "./workload-identity";
 
 export interface SequencerConfig {
   /** The Kubernetes namespace the sequencer runs in; part of every cogniKey. */
@@ -337,6 +339,17 @@ export interface NodeAppRuntimeDeps {
    * another env is that env's operator and cannot verify a token derived from this root.
    */
   readonly metricsReadDomain?: string | undefined;
+  /**
+   * The operator's own `WORKLOAD_IDENTITY_ROOT` (task.5539): the dedicated HMAC root of every workload identity
+   * token. Never `METRICS_TOKEN` and never a fallback. Absent = an opted-in (`cogni.dev/selection`) create is refused
+   * with `selection_root_missing`; a workload that did not opt in is unaffected.
+   */
+  readonly workloadIdentityRoot?: string | undefined;
+  /**
+   * The public host of the operator this process IS: `COGNI_SELECTION_URL` points there, because it holds the root
+   * and the attempt store (same issuer rule as `metricsReadDomain`). NOT `operatorDomain`.
+   */
+  readonly selectionDomain?: string | undefined;
 }
 
 /**
@@ -1244,7 +1257,9 @@ export class NodeDeploySequencer {
     key: WorkloadKey,
     release: ReleaseRow,
     transport: SubstrateTransport = "egress",
-    exclusiveEpoch?: number | undefined
+    exclusiveEpoch?: number | undefined,
+    /** The attempt being created (`doCreate` only). Absent for a pre-attempt probe: no identity env then. */
+    attemptId?: string | undefined
   ): Promise<ResolvedRuntime> {
     const w = release.spec;
     const refusal = this.d.httpAdmissionRefusal;
@@ -1262,7 +1277,8 @@ export class NodeDeploySequencer {
         key,
         release,
         transport,
-        scopedEpoch
+        scopedEpoch,
+        attemptId
       );
       if (node) {
         Object.assign(env, node.env);
@@ -1334,7 +1350,8 @@ export class NodeDeploySequencer {
     key: WorkloadKey,
     release: ReleaseRow,
     transport: SubstrateTransport = "egress",
-    exclusiveEpoch?: number | undefined
+    exclusiveEpoch?: number | undefined,
+    attemptId?: string | undefined
   ): Promise<
     | {
         env: Record<string, string>;
@@ -1437,6 +1454,31 @@ export class NodeDeploySequencer {
       secrets: bucket,
       boundEnvNames,
     };
+    // task.5539: an attempt of an opted-in app gets its identity. A missing root or issuer refuses the create
+    // (`selection_root_missing`), never a half env; an app that did not opt in is untouched.
+    let workloadSelection: NodeAppWorkloadSelection | undefined;
+    if (w.selection) {
+      // Checked by the pre-attempt probe too (no attempt id yet): the release waits unpaid, with no attempt row.
+      if (!rt.workloadIdentityRoot || !rt.selectionDomain)
+        throw new DependencyNotReady("selection_root_missing");
+    }
+    if (
+      w.selection &&
+      attemptId &&
+      rt.workloadIdentityRoot &&
+      rt.selectionDomain
+    ) {
+      workloadSelection = {
+        attemptId,
+        domain: rt.selectionDomain,
+        token: mintWorkloadToken(rt.workloadIdentityRoot, {
+          nodeId: key.nodeId,
+          env: key.env,
+          workload: key.workload,
+          attemptId,
+        }),
+      };
+    }
     try {
       return {
         env: nodeAppEnv({
@@ -1464,6 +1506,7 @@ export class NodeDeploySequencer {
           ...(rt.metricsReadDomain
             ? { metricsReadDomain: rt.metricsReadDomain }
             : {}),
+          ...(workloadSelection ? { workloadSelection } : {}),
           ...(w.exclusive && exclusiveEpoch !== undefined
             ? { exclusiveEpoch }
             : {}),
@@ -1749,7 +1792,8 @@ export class NodeDeploySequencer {
         key,
         release,
         attempt.transport ?? "egress",
-        w.exclusive ? attempt.exclusiveEpoch : undefined
+        w.exclusive ? attempt.exclusiveEpoch : undefined,
+        attempt.id
       );
     } catch (error) {
       return this.failAttempt(key, release, attempt, errText(error), {

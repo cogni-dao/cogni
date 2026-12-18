@@ -76,6 +76,7 @@ import {
   SHA_3,
   WORKLOAD_ZONE,
 } from "./testing";
+import { mintWorkloadToken } from "./workload-identity";
 
 const POLY_ID = "4b06359a-0000-4000-8000-0000000000aa";
 const SUBSTRATE = "cogni.vm.cognidao.org";
@@ -3687,5 +3688,78 @@ describe("exclusive handover through nodeAppRuntime and companions (task.5519)",
       COGNI_EXCLUSIVE_MODE: "true",
       COGNI_EXCLUSIVE_EPOCH: "1",
     });
+  });
+});
+
+describe("workload identity env on create (task.5539)", () => {
+  const ROOT = "w".repeat(64);
+  const KEYS = [
+    "COGNI_WORKLOAD_TOKEN",
+    "COGNI_ATTEMPT_ID",
+    "COGNI_SELECTION_URL",
+  ] as const;
+  type Rt = { workloadIdentityRoot?: string; selectionDomain?: string };
+
+  async function releaseOpted(h: H, selection: boolean) {
+    await stateUp(h, POLY_ID);
+    await h.store.recordRelease({
+      nodeId: POLY_ID,
+      env: ENV,
+      workload: "canary",
+      sourceSha: SHA_1,
+      spec: canaryApp({
+        secretKeys: DECLARED,
+        ...(selection ? { selection: true } : {}),
+        expose: { http: { host: POLY_HOST } },
+      }),
+      createdBy: "test",
+    });
+    return h.seq.step(h.key(POLY_ID, "canary"));
+  }
+
+  it("gives an opted-in attempt its token, id and the issuing operator's URL; the root never reaches the lease", async () => {
+    const h = harness();
+    (h.runtime as Rt).workloadIdentityRoot = ROOT;
+    (h.runtime as Rt).selectionDomain = "releasing.example";
+    await releaseOpted(h, true);
+    const env = appCreates(h)[0]?.spec.services[0]?.env ?? {};
+    const attempt = (await h.store.attemptsFor(h.key(POLY_ID, "canary")))[0];
+    expect(env.COGNI_ATTEMPT_ID).toBe(attempt?.id);
+    expect(env.COGNI_WORKLOAD_TOKEN).toBe(
+      mintWorkloadToken(ROOT, {
+        nodeId: POLY_ID,
+        env: ENV,
+        workload: "canary",
+        attemptId: attempt?.id ?? "",
+      })
+    );
+    // the lane's DOMAIN is this env's issuer; the selection read host is the operator that holds the root
+    expect(env.DOMAIN).toBe("operator.example");
+    expect(env.COGNI_SELECTION_URL).toBe(
+      "https://releasing.example/api/v1/deploy/workloads/selection"
+    );
+    expect(JSON.stringify(env)).not.toContain(ROOT);
+  });
+
+  it("gives an app that did not opt in none of the keys, root or not", async () => {
+    const h = harness();
+    (h.runtime as Rt).workloadIdentityRoot = ROOT;
+    (h.runtime as Rt).selectionDomain = "releasing.example";
+    await releaseOpted(h, false);
+    const env = appCreates(h)[0]?.spec.services[0]?.env ?? {};
+    for (const key of KEYS) expect(env).not.toHaveProperty(key);
+  });
+
+  it("waits unpaid with no create when an opted-in app has no root (fail closed), and never falls back to METRICS_TOKEN", async () => {
+    const h = harness();
+    (h.runtime as { metricsTokenRoot?: string }).metricsTokenRoot = "m".repeat(
+      40
+    );
+    (h.runtime as Rt).selectionDomain = "releasing.example";
+    await releaseOpted(h, true);
+    expect(appCreates(h)).toHaveLength(0);
+    const desired = await h.store.getDesired(h.key(POLY_ID, "canary"));
+    const row = desired && (await h.store.getRelease(desired.releaseId));
+    expect(row?.dependencyWait?.reason).toContain("selection_root_missing");
   });
 });

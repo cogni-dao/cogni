@@ -483,6 +483,30 @@ export class PostgresNodeDeployStore implements StorePort {
     });
   }
 
+  async attemptFor(
+    key: WorkloadKey,
+    attemptId: string
+  ): Promise<AttemptRow | undefined> {
+    // Primary-key lookup (node_workload_attempts.id) joined to its release for the node/env/workload scope.
+    const rows = await this.db
+      .select({ a: nodeWorkloadAttempts })
+      .from(nodeWorkloadAttempts)
+      .innerJoin(
+        nodeWorkloadReleases,
+        eq(nodeWorkloadAttempts.releaseId, nodeWorkloadReleases.id)
+      )
+      .where(
+        and(
+          eq(nodeWorkloadAttempts.id, attemptId),
+          eq(nodeWorkloadReleases.nodeId, key.nodeId),
+          eq(nodeWorkloadReleases.env, key.env),
+          eq(nodeWorkloadReleases.workload, key.workload)
+        )
+      )
+      .limit(1);
+    return rows[0] ? toAttempt(rows[0].a) : undefined;
+  }
+
   async attemptsFor(key: WorkloadKey): Promise<readonly AttemptRow[]> {
     const rows = await this.db
       .select({ a: nodeWorkloadAttempts })

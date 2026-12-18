@@ -632,6 +632,15 @@ export interface StorePort {
   /** Every attempt of the workload across releases, newest first (created_at desc). */
   attemptsFor(key: WorkloadKey): Promise<readonly AttemptRow[]>;
   /**
+   * ONE attempt by id, scoped to its workload (task.5539): undefined when the id is unknown OR belongs to another
+   * node, env or workload. A single primary-key row read; unlike `attemptsFor` it is not a bounded window, so a
+   * workload with many newer attempts still finds its live one.
+   */
+  attemptFor(
+    key: WorkloadKey,
+    attemptId: string
+  ): Promise<AttemptRow | undefined>;
+  /**
    * FLEET_HOST_MEMORY (bug.5586): distinct providers that failed an attempt `host_not_routed` on ANY
    * lane of this store (every node, env and workload) whose attempt changed phase at or after `since`,
    * newest strike first, at most `limit`. CONFIRMED only: the struck attempt's release also has an
