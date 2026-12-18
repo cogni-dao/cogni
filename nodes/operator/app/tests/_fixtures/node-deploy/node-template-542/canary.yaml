@@ -1,0 +1,48 @@
+# Fixture for bug.5692. Source: cogni-dao/node-template@ce1cd43d, .cogni/workloads/canary.yaml, verbatim below this line.
+# Workload manifest (task.5480, story.5159): the canary lane. A SECOND workload of this node, same
+# image and node-app profile as `app`, on its own host `node-template-canary[-test]`. A release is keyed
+# {node, env, workload}, so a canary release and an app release never supersede each other.
+# `POST /api/v1/deploy/workloads {nodeId, env: "candidate-a", workload: "canary", sourceSha}` reads this
+# file at sourceSha. In candidate-a it shares the app lane's database, so it is briefly volatile while
+# db migrations apply. The host MUST differ from app.yaml's: two workloads cannot share one host.
+# Image "." = the image this repo's CI built at that sha.
+apiVersion: score.dev/v1b1
+metadata:
+  name: canary
+  annotations:
+    cogni.dev/exclusive: "false"
+    cogni.dev/ephemeral-storage: 4Gi
+    # Workload selection (task.0278, operator task.5539): the operator injects COGNI_* keys, qualifies each release
+    # through the path below, and reads the version path for readiness, cutover and health. The probe route answers
+    # 404 unless SELECTION_PROBE_ENABLED is "1", which only this file sets.
+    cogni.dev/selection: "true"
+    cogni.dev/qualification-path: /api/v1/deploy/qualification
+    cogni.dev/qualification-timeout-ms: "15000"
+    cogni.dev/version-path: /selection-probe
+containers:
+  app:
+    image: .
+    variables:
+      SELECTION_PROBE_ENABLED: "1"
+      SELECTION_PROBE_BREAK_PUBLIC: "0"
+      SELECTION_PROBE_BLOCK_READS: "0"
+    resources:
+      requests:
+        cpu: "2"
+        memory: 2048Mi
+    readinessProbe:
+      httpGet:
+        path: /readyz
+        port: 3200
+service:
+  ports:
+    web:
+      port: 80
+      targetPort: 3200
+resources:
+  web:
+    type: route
+    params:
+      host: node-template-canary.cognidao.org
+      path: /
+      port: 80

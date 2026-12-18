@@ -466,6 +466,32 @@ ${containers}${route(host, port)}`,
     expect(resolvePoly({ manifests, workload: "canary" }).name).toBe("canary");
   });
 
+  it("a plain `lane` workload (container `app`) on its own host is accepted beside the qualified companion app (bug.5692)", () => {
+    // A workload named `app` may only own the node's host (siblingLabel), which the companion app holds,
+    // so a distinct-host replica cannot be named `app` here.
+    const lane = manifest(
+      "lane",
+      container("app", 3200),
+      "poly-lane.cognidao.org",
+      3200
+    );
+    const manifests = [POLY, SANDBOX_MANIFEST, lane];
+    expect(resolvePoly({ manifests }).companions).toHaveLength(1);
+    expect(resolvePoly({ manifests, workload: "lane" }).name).toBe("lane");
+  });
+
+  it("a workload named `app` whose container is not the main service is not a replica: still a double claim (bug.5692)", () => {
+    const notReplica = manifest(
+      "app",
+      container("sandbox", 8080, DIGEST_IMAGE),
+      "poly-app.cognidao.org",
+      8080
+    );
+    expect(() =>
+      resolvePoly({ manifests: [POLY, SANDBOX_MANIFEST, notReplica] })
+    ).toThrow(refusal(REFUSAL.doubleClaim));
+  });
+
   type PoyOver = Parameters<typeof resolvePoly>[0];
   const REFUSAL_CASES: [string, PoyOver, string][] = [
     [
@@ -594,6 +620,17 @@ ${containers}${route(host, port)}`,
       },
       REFUSAL.twoApps,
     ],
+    [
+      "a plain app lane on the same host as the qualified companion app (bug.5692)",
+      {
+        manifests: [
+          POLY,
+          SANDBOX_MANIFEST,
+          manifest("app", container("app", 3200), "poly.cognidao.org", 3200),
+        ],
+      },
+      REFUSAL.sharedHost,
+    ],
   ];
   /** Requesting the worker also refuses (the whole set is checked), unless its manifest is the missing one. */
   const declaresSandbox = (over: PoyOver) =>
@@ -612,7 +649,7 @@ ${containers}${route(host, port)}`,
     );
   });
 
-  it("the five refusals throw five different messages, and the one for an unowned service names it only in issues", () => {
+  it("every refusal throws its own different message, and the one for an unowned service names it only in issues", () => {
     const thrown = REFUSAL_CASES.map(([, over]) => {
       try {
         resolvePoly(over);
@@ -982,6 +1019,88 @@ describe("poly#338 as declared (bug.5666 fixture: the real poly.yaml, sandbox.ya
         message: REFUSAL.noWorkload,
       })
     );
+  });
+});
+
+describe("node-template#542 as declared (bug.5692 fixture: the real app.yaml, canary.yaml, sandbox.yaml and repo-spec.yaml at ce1cd43d)", () => {
+  const dir = path.join(
+    ROOT,
+    "nodes/operator/app/tests/_fixtures/node-deploy/node-template-542"
+  );
+  const read = (f: string) => readFileSync(path.join(dir, f), "utf8");
+  const NODE_ID = "b927a9dd-6132-4fc9-a51e-e3cee2568e3c";
+  const manifestOf = (name: string, text = read(`${name}.yaml`)) => ({
+    path: `.cogni/workloads/${name}.yaml`,
+    text,
+  });
+  const QUALIFICATION = `    cogni.dev/qualification-path: /api/v1/deploy/qualification
+    cogni.dev/qualification-timeout-ms: "15000"
+`;
+  // The same app.yaml with the canary's release gate added.
+  const qualifiedApp = () =>
+    manifestOf(
+      "app",
+      read("app.yaml").replace(
+        "    cogni.dev/ephemeral-storage: 4Gi\n",
+        `    cogni.dev/ephemeral-storage: 4Gi\n${QUALIFICATION}`
+      )
+    );
+  const secretsCatalogText = read("secrets-catalog.yaml");
+  const resolveReal = (
+    workload: string,
+    env: string,
+    manifests = [manifestOf("app"), manifestOf("canary"), manifestOf("sandbox")]
+  ) =>
+    resolveWorkloadDeclaration({
+      workloadZone: WORKLOAD_ZONE,
+      nodeSlug: "node-template",
+      repoSpecText: read("repo-spec.yaml"),
+      manifests,
+      nodeId: NODE_ID,
+      env,
+      workload,
+      pendingImage: `ghcr.io/cogni-dao/node-template:sha-${"c".repeat(40)}`,
+      sourceRepository: "cogni-dao/node-template",
+      secretsCatalogText,
+    });
+
+  it.each([
+    "candidate-a",
+    "production",
+  ])("the qualified canary resolves with an artifact plan beside the plain app and the sandbox worker in %s", (env) => {
+    const canary = resolveReal("canary", env);
+    expect(canary.serviceName).toBe("app");
+    expect(canary.artifactPlan?.services.map((s) => s.name)).toEqual([
+      "app",
+      "sandbox",
+    ]);
+    expect(resolveReal("app", env).name).toBe("app");
+    expect(resolveReal("sandbox", env).runtimeProfile).toBe("worker");
+  });
+
+  it("the sandbox gets only its catalog key and the canary carries the app keys", () => {
+    expect(resolveReal("sandbox", "candidate-a").secretKeys).toEqual([
+      "SANDBOX_EXECD_TOKEN",
+    ]);
+    const canary = resolveReal("canary", "candidate-a").secretKeys ?? [];
+    expect(canary.length).toBeGreaterThan(0);
+    expect(canary).toContain("SANDBOX_EXECD_TOKEN"); // catalog: workloads [app, sandbox]
+    expect(canary).toEqual(resolveReal("app", "candidate-a").secretKeys);
+  });
+
+  it("qualifying app.yaml too resolves both lanes and the sandbox", () => {
+    const manifests = [
+      qualifiedApp(),
+      manifestOf("canary"),
+      manifestOf("sandbox"),
+    ];
+    for (const workload of ["app", "canary", "sandbox"])
+      expect(resolveReal(workload, "candidate-a", manifests).name).toBe(
+        workload
+      );
+    expect(
+      resolveReal("app", "candidate-a", manifests).artifactPlan
+    ).toBeDefined();
   });
 });
 

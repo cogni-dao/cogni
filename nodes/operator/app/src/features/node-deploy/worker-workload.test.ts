@@ -20,7 +20,7 @@ import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import type { NodeCatalogPort, NodeRuntimeSecretsPort } from "@/ports";
 import { NodeRuntimeSecretsError } from "@/ports";
-import { resolveWorkloadDeclaration } from "./declarations";
+import { REFUSAL, resolveWorkloadDeclaration } from "./declarations";
 import { EdgeRouter, edgeHostRegexFor } from "./edge";
 import { workerEnv } from "./node-app-env";
 import {
@@ -172,16 +172,29 @@ describe("declaring a worker workload", () => {
   });
 
   it("fails safe: with no distinct node-app service, a profile-less service stays the node app", () => {
+    const repoSpecText = redSpec({}, { runtime_profile: undefined });
+    const sandbox = manifest(
+      "sandbox",
+      8080,
+      "red.cognidao.org",
+      SANDBOX_IMAGE
+    );
     const w = resolve({
-      repoSpecText: redSpec({}, { runtime_profile: undefined }),
-      manifests: [
-        APP,
-        manifest("sandbox", 8080, "red.cognidao.org", SANDBOX_IMAGE),
-      ],
+      repoSpecText,
+      manifests: [sandbox],
       workload: "sandbox",
     });
     expect(w.runtimeProfile).toBeUndefined();
     expect(w.expose).toEqual({ http: { host: "red.cognidao.org" } });
+    // bug.5692: the app and this service on one host would be two edge writers, so the set is refused.
+    expect(() =>
+      resolve({ repoSpecText, manifests: [APP, sandbox], workload: "sandbox" })
+    ).toThrow(
+      expect.objectContaining({
+        code: "workload_manifest_refused",
+        message: REFUSAL.sharedHost,
+      })
+    );
   });
 
   it("refuses a repo-spec that still carries secret_refs, with the fixed catalog message, never stripping it (bug.5254)", () => {
