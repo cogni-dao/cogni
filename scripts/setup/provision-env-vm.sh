@@ -1713,7 +1713,7 @@ else
 
   # Re-run idempotency (bug.5081): pull existing values from OpenBao + VM
   # so Phase 2's regenerated randoms don't overwrite live state. Lib also
-  # exports NODE_TEMPLATE_KEYS + SCHEDULER_WORKER_KEYS for the seed loop.
+  # defines node_baseline_keys + SCHEDULER_WORKER_KEYS for the seed loop.
   # shellcheck source=lib/reconcile-secrets.sh
   source "$REPO_ROOT/scripts/setup/lib/reconcile-secrets.sh"
   reconcile_secrets_on_rerun

@@ -205,10 +205,10 @@ export LOKI_LEASE_PUSH_USER="${LOKI_LEASE_PUSH_USER:-${GRAFANA_CLOUD_LOKI_USER:-
 export LOKI_LEASE_PUSH_TOKEN="${LOKI_LEASE_PUSH_TOKEN:-${GRAFANA_CLOUD_LOKI_API_KEY:-}}"
 
 # shellcheck source=../setup/lib/reconcile-secrets.sh
-# Provides NODE_BASELINE_KEYS, derive_secret, and _resolve_node_value
-# (preserve-existing + per-node generate; no blind ancestor scan). External
-# mirrors are discovered separately from catalog syncTo declarations below;
-# they do not extend the legacy NODE_BASELINE_KEYS list.
+# Provides node_baseline_keys (catalog-emitted node-bucket names), derive_secret,
+# and _resolve_node_value (preserve-existing + per-node generate; no blind
+# ancestor scan). External mirrors are discovered separately from catalog syncTo
+# declarations below.
 # Sourced FIRST so the token-bound bao_get_field/seed_kv below override the lib's
 # ROOT_TOKEN/ssh variants.
 source "$REPO_ROOT/scripts/setup/lib/reconcile-secrets.sh"
@@ -377,7 +377,7 @@ key_is_agent_generated() {
 #     passwords (source:agent at cogni/<env>/<node>);
 #   DOLTGRES_URL                         from DOLTGRES_PASSWORD — the LANE env's Doltgres
 #     superuser (cogni/<lane>/operator, story.5098) on the lane's own host, materialized
-#     per-node just above it in NODE_BASELINE_KEYS (the pod connects as that superuser because
+#     per-node just above it in the node-bucket key list (the pod connects as that superuser because
 #     Doltgres 0.56.3 RBAC is table-DML-only — https://cognidao.org/knowledge/database-state-cell-lifecycle §5.2).
 # Nothing is deferred: materialize is the SOLE OpenBao writer of all per-node DSNs,
 # reconcile is read-only. The DSN_DEFER mechanism is retained (empty) so a future
@@ -551,7 +551,8 @@ fi
 log "materializing node-owned OpenBao values for ${DEPLOY_ENVIRONMENT}/${TARGET_NODE} (key names only)"
 created=0
 unchanged=0
-for k in "${NODE_BASELINE_KEYS[@]}"; do
+node_bucket_keys="$(node_baseline_keys "$TARGET_NODE")" || fail "catalog node-bucket key resolution failed"
+for k in $node_bucket_keys; do
   case "$DSN_DEFER_KEYS" in *" $k "*) continue ;; esac
   _node_gets_key "$TARGET_NODE" "$k" || continue
   # Composed DSN: recompose authoritatively (bypass _resolve's preserve-existing)
