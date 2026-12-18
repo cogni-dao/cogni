@@ -108,6 +108,8 @@ export const SUBSTRATE_RESERVED_KEYS: ReadonlySet<string> = new Set<string>([
   // public half is published at /.well-known/jwks.json and trusted by each linked node, so a
   // self-serve write would silently break every linked-node review (task.5448).
   "GIT_REVIEW_SIGNING_SEED",
+  // Operator-only HMAC root of every workload identity token (task.5539). A self-serve write would 401 every live token.
+  "WORKLOAD_IDENTITY_ROOT",
 ]);
 
 /**
@@ -239,6 +241,7 @@ export const OFF_CLUSTER_WORKLOAD_DENIED_KEYS: ReadonlySet<string> = new Set([
   // is one GitHub App installed across every node repo.
   "IDENTITY_ATTESTATION_PRIVATE_KEY",
   "GIT_REVIEW_SIGNING_SEED", // signs git-review's calls to linked nodes (task.5448)
+  "WORKLOAD_IDENTITY_ROOT", // roots every workload identity token (task.5539)
   "GH_REVIEW_APP_ID",
   "GH_REVIEW_APP_PRIVATE_KEY_BASE64",
   // Substrate-owned database role material (https://cognidao.org/knowledge/secrets-management Invariant 15).

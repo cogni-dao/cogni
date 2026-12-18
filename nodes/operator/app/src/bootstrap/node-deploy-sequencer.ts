@@ -135,15 +135,24 @@ const readCredential = (name: string): Promise<string> =>
     .then((value) => value.trim())
     .catch(() => "");
 
-const [actuatorToken, databaseUrl, cfToken, cfZone, metricsTokenRoot] =
-  await Promise.all([
-    readCredential("AKASH_TX_ACTUATOR_TOKEN"),
-    readCredential("DATABASE_URL"),
-    readCredential("CLOUDFLARE_API_TOKEN"),
-    readCredential("CLOUDFLARE_ZONE_ID"),
-    // OPTIONAL (bug.5641): the operator's METRICS_TOKEN, the root of every lane's derived scrape token.
-    readCredential("METRICS_TOKEN"),
-  ]);
+const [
+  actuatorToken,
+  databaseUrl,
+  cfToken,
+  cfZone,
+  metricsTokenRoot,
+  workloadIdentityRoot,
+] = await Promise.all([
+  readCredential("AKASH_TX_ACTUATOR_TOKEN"),
+  readCredential("DATABASE_URL"),
+  readCredential("CLOUDFLARE_API_TOKEN"),
+  readCredential("CLOUDFLARE_ZONE_ID"),
+  // OPTIONAL (bug.5641): the operator's METRICS_TOKEN, the root of every lane's derived scrape token.
+  readCredential("METRICS_TOKEN"),
+  // OPTIONAL (task.5539): the dedicated root of every workload identity token. Never METRICS_TOKEN. Absent = an
+  // opted-in (cogni.dev/selection) create is refused with selection_root_missing; nothing else changes.
+  readCredential("WORKLOAD_IDENTITY_ROOT"),
+]);
 
 if (!actuatorToken) {
   log.fatal(
@@ -343,6 +352,9 @@ const composed = await composeNodeDeployLanes({
         ...(selfOperatorDomain
           ? { metricsReadDomain: selfOperatorDomain }
           : {}),
+        // task.5539: COGNI_SELECTION_URL points at this operator too: it holds the root and the attempt store.
+        ...(workloadIdentityRoot ? { workloadIdentityRoot } : {}),
+        ...(selfOperatorDomain ? { selectionDomain: selfOperatorDomain } : {}),
       },
       ...(chain ? { chain } : {}),
       clock: {
