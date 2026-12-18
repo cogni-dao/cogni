@@ -28,6 +28,9 @@ export const RUN_STREAM_BLOCK_MS = 5_000;
 /** Default TTL in seconds for stream expiry after terminal event. */
 export const RUN_STREAM_DEFAULT_TTL_SECONDS = 3_600;
 
+/** Default maximum serialized UTF-8 byte size for a single run stream event. */
+export const RUN_STREAM_MAX_EVENT_BYTES = 32_768;
+
 /** A single entry in a run's event stream. */
 export interface RunStreamEntry {
   /** Stream entry ID (Redis stream ID, e.g. "1710000000000-0"). */

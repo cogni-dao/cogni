@@ -13,9 +13,20 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { NodeEventBase } from "../src/node-event.js";
-import { NODE_STREAM_MAXLEN } from "../src/node-stream.port.js";
-import { RedisNodeStreamAdapter } from "../src/redis-node-stream.adapter.js";
+import type {
+  CiStatusEvent,
+  NodeEventBase,
+  NodeEventTruncatedEvent,
+} from "../src/node-event.js";
+import {
+  NODE_STREAM_MAX_EVENT_BYTES,
+  NODE_STREAM_MAXLEN,
+} from "../src/node-stream.port.js";
+import {
+  boundNodeEventForStream,
+  RedisNodeStreamAdapter,
+  sanitizeRedisError,
+} from "../src/redis-node-stream.adapter.js";
 
 // -- Mock helpers (pattern from redis-run-stream.adapter.spec.ts) --
 
@@ -102,6 +113,123 @@ describe("RedisNodeStreamAdapter", () => {
         "*",
         "data",
         expect.any(String)
+      );
+    });
+
+    it("clips long commitMessage with multi-byte UTF-8 and JSON escaping while preserving commitSha", async () => {
+      const event: CiStatusEvent = {
+        type: "ci_status",
+        timestamp: "2026-04-05T00:00:00.000Z",
+        source: "github-actions",
+        branch: "main",
+        conclusion: "success",
+        workflowName: "CI",
+        runUrl: "https://github.com/org/repo/actions/runs/1",
+        commitSha: "abcdef1234567890",
+        commitMessage: Array.from(
+          { length: 20_000 },
+          () => '"\\\n\u0001😀'
+        ).join(""),
+      };
+
+      await adapter.publish(streamKey, event);
+
+      const xaddCall = redisMock.xadd.mock.calls[0];
+      const payload = xaddCall?.[6] as string;
+      expect(Buffer.byteLength(payload, "utf8")).toBeLessThanOrEqual(
+        NODE_STREAM_MAX_EVENT_BYTES
+      );
+      const parsed = JSON.parse(payload) as CiStatusEvent;
+      expect(parsed.type).toBe("ci_status");
+      expect(parsed.commitSha).toBe("abcdef1234567890");
+      expect(parsed.source).toBe("github-actions");
+      expect(parsed.commitMessage).toContain("…");
+    });
+
+    it("falls back to node_event_truncated when non-prose fields exceed budget", async () => {
+      const hugeEvent = {
+        ...makeEvent("health"),
+        extraArray: Array.from({ length: 10_000 }, (_, i) => `item-${i}`),
+      } as NodeEventBase & { extraArray: string[] };
+
+      const bounded = boundNodeEventForStream(hugeEvent);
+      expect(Buffer.byteLength(bounded.data, "utf8")).toBeLessThanOrEqual(
+        NODE_STREAM_MAX_EVENT_BYTES
+      );
+      const fallback = bounded.event as NodeEventTruncatedEvent;
+      expect(fallback.type).toBe("node_event_truncated");
+      expect(fallback.originalType).toBe("health");
+      expect(fallback.truncated).toBe(true);
+      expect(fallback.originalBytes).toBeGreaterThan(
+        NODE_STREAM_MAX_EVENT_BYTES
+      );
+
+      await adapter.publish(streamKey, hugeEvent);
+      const xaddPayload = redisMock.xadd.mock.calls[0]?.[6] as string;
+      expect(Buffer.byteLength(xaddPayload, "utf8")).toBeLessThanOrEqual(
+        NODE_STREAM_MAX_EVENT_BYTES
+      );
+    });
+
+    it("sanitizes Redis errors on publish, subscribe, and streamLength", async () => {
+      const agg = new AggregateError(
+        [
+          Object.assign(new Error("connect ECONNREFUSED"), {
+            code: "ECONNREFUSED",
+          }),
+        ],
+        ""
+      );
+      Object.assign(agg, {
+        command: { name: "xadd", args: ["huge".repeat(10_000)] },
+        cause: new Error("root"),
+      });
+
+      const direct = sanitizeRedisError(agg, "xadd") as Error & {
+        command?: unknown;
+        cause?: unknown;
+        code?: string;
+      };
+      expect("command" in direct).toBe(false);
+      expect("cause" in direct).toBe(false);
+      expect(direct.code).toBe("ECONNREFUSED");
+      expect(Buffer.byteLength(direct.message, "utf8")).toBeLessThanOrEqual(
+        512
+      );
+
+      redisMock.xadd.mockRejectedValueOnce(agg);
+      await expect(
+        adapter.publish(streamKey, makeEvent("health"))
+      ).rejects.toSatisfy(
+        (e: Error & { command?: unknown; cause?: unknown; code?: string }) =>
+          e.message.includes("Redis xadd failed") &&
+          e.code === "ECONNREFUSED" &&
+          !("command" in e) &&
+          !("cause" in e)
+      );
+
+      redisMock.xrange.mockRejectedValueOnce(agg);
+      await expect(
+        collectAsync(
+          adapter.subscribe(streamKey, new AbortController().signal, "0-0")
+        )
+      ).rejects.toThrow("Redis xrange failed");
+
+      redisMock.duplicate.mockImplementationOnce(() => {
+        throw agg;
+      });
+      await expect(
+        collectAsync(adapter.subscribe(streamKey, new AbortController().signal))
+      ).rejects.toThrow("Redis duplicate failed");
+
+      blockMock.xread.mockRejectedValueOnce(agg);
+      await expect(
+        collectAsync(adapter.subscribe(streamKey, new AbortController().signal))
+      ).rejects.toThrow("Redis xread failed");
+
+      redisMock.xlen.mockRejectedValueOnce(agg);
+      await expect(adapter.streamLength(streamKey)).rejects.toThrow(
+        "Redis xlen failed"
       );
     });
   });

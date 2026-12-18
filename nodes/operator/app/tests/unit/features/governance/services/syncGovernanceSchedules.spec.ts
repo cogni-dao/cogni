@@ -25,6 +25,7 @@ import {
 } from "@cogni/scheduler-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  GOVERNANCE_PRUNE_PAUSE_NOTE,
   type GovernanceScheduleSyncDeps,
   governanceScheduleId,
   isLegacyGovernanceScheduleId,
@@ -67,6 +68,7 @@ function makeMockDeps(
     },
     listGovernanceScheduleIds: vi.fn().mockResolvedValue([]),
     disableSchedule: vi.fn().mockResolvedValue(undefined),
+    enableSchedule: vi.fn().mockResolvedValue(undefined),
     log: { info: vi.fn(), warn: vi.fn() },
     ...overrides,
   };
@@ -118,13 +120,19 @@ function makeMatchingDesc(
   scheduleId: string,
   cron: string,
   entrypoint: string,
-  opts?: { isPaused?: boolean; timezone?: string; dbScheduleId?: string | null }
+  opts?: {
+    isPaused?: boolean;
+    pauseNote?: string | null;
+    timezone?: string;
+    dbScheduleId?: string | null;
+  }
 ): ScheduleDescription {
   return {
     scheduleId,
     nextRunAtIso: "2026-02-15T06:00:00Z",
     lastRunAtIso: null,
     isPaused: opts?.isPaused ?? false,
+    ...(opts?.pauseNote !== undefined ? { pauseNote: opts.pauseNote } : {}),
     cron,
     timezone: opts?.timezone ?? "UTC",
     input: { message: entrypoint, model: "kimi-k2.5" },
@@ -140,13 +148,18 @@ function makeDriftedDesc(
   scheduleId: string,
   cron: string,
   entrypoint: string,
-  opts?: { isPaused?: boolean; dbScheduleId?: string | null }
+  opts?: {
+    isPaused?: boolean;
+    pauseNote?: string | null;
+    dbScheduleId?: string | null;
+  }
 ): ScheduleDescription {
   return {
     scheduleId,
     nextRunAtIso: "2026-02-15T06:00:00Z",
     lastRunAtIso: null,
     isPaused: opts?.isPaused ?? false,
+    ...(opts?.pauseNote !== undefined ? { pauseNote: opts.pauseNote } : {}),
     cron,
     timezone: "UTC",
     // Stale: missing model field (the bug we're fixing)
@@ -517,12 +530,12 @@ describe("syncGovernanceSchedules", () => {
     );
   });
 
-  it("updates and resumes a paused schedule with changed config", async () => {
+  it("updates and resumes an auto-pruned paused schedule with changed config", async () => {
     const driftedPaused = makeDriftedDesc(
       sid("COMMUNITY"),
       "0 */6 * * *",
       "COMMUNITY",
-      { isPaused: true }
+      { isPaused: true, pauseNote: GOVERNANCE_PRUNE_PAUSE_NOTE }
     );
 
     deps.scheduleControl.createSchedule = vi
@@ -539,18 +552,20 @@ describe("syncGovernanceSchedules", () => {
     const result = await syncGovernanceSchedules(config, deps);
 
     expect(result.updated).toEqual([sid("COMMUNITY")]);
+    expect(result.paused).toEqual([]);
     expect(deps.scheduleControl.updateSchedule).toHaveBeenCalledOnce();
     expect(deps.scheduleControl.resumeSchedule).toHaveBeenCalledWith(
       sid("COMMUNITY")
     );
+    expect(deps.enableSchedule).toHaveBeenCalledWith(sid("COMMUNITY"));
   });
 
-  it("resumes paused schedule when config matches", async () => {
+  it("resumes an auto-pruned paused schedule when config matches", async () => {
     const pausedDesc = makeMatchingDesc(
       sid("COMMUNITY"),
       "0 */6 * * *",
       "COMMUNITY",
-      { isPaused: true }
+      { isPaused: true, pauseNote: GOVERNANCE_PRUNE_PAUSE_NOTE }
     );
 
     deps.scheduleControl.createSchedule = vi
@@ -567,13 +582,69 @@ describe("syncGovernanceSchedules", () => {
     const result = await syncGovernanceSchedules(config, deps);
 
     expect(result.resumed).toEqual([sid("COMMUNITY")]);
+    expect(result.paused).toEqual([]);
     expect(deps.scheduleControl.resumeSchedule).toHaveBeenCalledWith(
       sid("COMMUNITY")
     );
+    expect(deps.enableSchedule).toHaveBeenCalledWith(sid("COMMUNITY"));
     expect(deps.scheduleControl.updateSchedule).not.toHaveBeenCalled();
   });
 
-  it("pauses stale governance schedules not in config", async () => {
+  it("preserves explicit incident/manual pause without drift (never resumes, disables DB row)", async () => {
+    for (const pauseNote of ["incident: bug.5518", null] as const) {
+      const localDeps = makeMockDeps();
+      localDeps.scheduleControl.createSchedule = vi
+        .fn()
+        .mockRejectedValue(new ScheduleControlConflictError(sid("COMMUNITY")));
+      localDeps.scheduleControl.describeSchedule = vi.fn().mockResolvedValue(
+        makeMatchingDesc(sid("COMMUNITY"), "0 */6 * * *", "COMMUNITY", {
+          isPaused: true,
+          pauseNote,
+        })
+      );
+
+      const config = makeConfig([
+        { charter: "COMMUNITY", cron: "0 */6 * * *", entrypoint: "COMMUNITY" },
+      ]);
+
+      const result = await syncGovernanceSchedules(config, localDeps);
+
+      expect(result.paused).toEqual([sid("COMMUNITY")]);
+      expect(result.resumed).toEqual([]);
+      expect(result.updated).toEqual([]);
+      expect(localDeps.scheduleControl.resumeSchedule).not.toHaveBeenCalled();
+      expect(localDeps.enableSchedule).not.toHaveBeenCalled();
+      expect(localDeps.disableSchedule).toHaveBeenCalledWith(sid("COMMUNITY"));
+    }
+  });
+
+  it("preserves explicit pause when spec drifted (updates definition, does not resume, pushes updated and paused)", async () => {
+    deps.scheduleControl.createSchedule = vi
+      .fn()
+      .mockRejectedValue(new ScheduleControlConflictError(sid("COMMUNITY")));
+    deps.scheduleControl.describeSchedule = vi.fn().mockResolvedValue(
+      makeDriftedDesc(sid("COMMUNITY"), "0 */6 * * *", "COMMUNITY", {
+        isPaused: true,
+        pauseNote: "incident: bug.5518",
+      })
+    );
+
+    const config = makeConfig([
+      { charter: "COMMUNITY", cron: "0 */6 * * *", entrypoint: "COMMUNITY" },
+    ]);
+
+    const result = await syncGovernanceSchedules(config, deps);
+
+    expect(result.updated).toEqual([sid("COMMUNITY")]);
+    expect(result.paused).toEqual([sid("COMMUNITY")]);
+    expect(result.resumed).toEqual([]);
+    expect(deps.scheduleControl.updateSchedule).toHaveBeenCalledOnce();
+    expect(deps.scheduleControl.resumeSchedule).not.toHaveBeenCalled();
+    expect(deps.enableSchedule).not.toHaveBeenCalled();
+    expect(deps.disableSchedule).toHaveBeenCalledWith(sid("COMMUNITY"));
+  });
+
+  it("pauses stale governance schedules not in config with GOVERNANCE_PRUNE_PAUSE_NOTE", async () => {
     deps = makeMockDeps({
       listGovernanceScheduleIds: vi
         .fn()
@@ -587,9 +658,53 @@ describe("syncGovernanceSchedules", () => {
     const result = await syncGovernanceSchedules(config, deps);
 
     expect(result.paused).toEqual([sid("OLD-CHARTER")]);
-    expect(deps.scheduleControl.pauseSchedule).toHaveBeenCalledWith(
+    expect(deps.scheduleControl.describeSchedule).toHaveBeenCalledWith(
       sid("OLD-CHARTER")
     );
+    expect(deps.scheduleControl.pauseSchedule).toHaveBeenCalledWith(
+      sid("OLD-CHARTER"),
+      GOVERNANCE_PRUNE_PAUSE_NOTE
+    );
+    expect(deps.disableSchedule).toHaveBeenCalledWith(sid("OLD-CHARTER"));
+  });
+
+  it("Step 3 Prune keeps existing explicit pause note untouched without overwriting with prune note", async () => {
+    deps = makeMockDeps({
+      listGovernanceScheduleIds: vi
+        .fn()
+        .mockResolvedValue([sid("INCIDENT-PAUSED"), sid("ALREADY-PRUNED")]),
+    });
+    deps.scheduleControl.describeSchedule = vi
+      .fn()
+      .mockImplementation(async (scheduleId: string) => {
+        if (scheduleId === sid("INCIDENT-PAUSED")) {
+          return makeMatchingDesc(scheduleId, "0 * * * *", "INCIDENT", {
+            isPaused: true,
+            pauseNote: "incident: bug.5518",
+          });
+        }
+        return makeMatchingDesc(scheduleId, "0 * * * *", "PRUNED", {
+          isPaused: true,
+          pauseNote: GOVERNANCE_PRUNE_PAUSE_NOTE,
+        });
+      });
+
+    const result = await syncGovernanceSchedules(makeConfig([]), deps);
+
+    expect(result.paused).toEqual([
+      sid("INCIDENT-PAUSED"),
+      sid("ALREADY-PRUNED"),
+    ]);
+    expect(deps.scheduleControl.pauseSchedule).not.toHaveBeenCalledWith(
+      sid("INCIDENT-PAUSED"),
+      expect.anything()
+    );
+    expect(deps.scheduleControl.pauseSchedule).toHaveBeenCalledWith(
+      sid("ALREADY-PRUNED"),
+      GOVERNANCE_PRUNE_PAUSE_NOTE
+    );
+    expect(deps.disableSchedule).toHaveBeenCalledWith(sid("INCIDENT-PAUSED"));
+    expect(deps.disableSchedule).toHaveBeenCalledWith(sid("ALREADY-PRUNED"));
   });
 
   it("handles externally deleted schedules during prune gracefully", async () => {
@@ -897,6 +1012,10 @@ describe("GRAPH_CHARTER — governance schedule `graph:` (task.5282)", () => {
     expect(deps.scheduleControl.createSchedule).not.toHaveBeenCalled();
     expect(result.skipped).toEqual(["governance:work_prioritizer"]);
     expect(result.paused).toEqual(["governance:work_prioritizer"]);
+    expect(deps.scheduleControl.pauseSchedule).toHaveBeenCalledWith(
+      "governance:work_prioritizer",
+      GOVERNANCE_PRUNE_PAUSE_NOTE
+    );
   });
 });
 

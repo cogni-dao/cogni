@@ -14,10 +14,16 @@
 import type { AiEvent } from "@cogni/ai-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { RedisRunStreamAdapter } from "@/adapters/server/ai/redis-run-stream.adapter";
+import {
+  boundAiEventForStream,
+  RedisRunStreamAdapter,
+  sanitizeRedisError,
+} from "@/adapters/server/ai/redis-run-stream.adapter";
 import {
   RUN_STREAM_BLOCK_MS,
+  RUN_STREAM_DEFAULT_TTL_SECONDS,
   RUN_STREAM_KEY_PREFIX,
+  RUN_STREAM_MAX_EVENT_BYTES,
   RUN_STREAM_MAXLEN,
 } from "@/ports";
 
@@ -28,6 +34,7 @@ function createMockRedis() {
     xadd: vi.fn().mockResolvedValue("1-0"),
     xrange: vi.fn().mockResolvedValue([]),
     xread: vi.fn().mockResolvedValue(null),
+    xlen: vi.fn().mockResolvedValue(0),
     expire: vi.fn().mockResolvedValue(1),
     duplicate: vi.fn(),
     disconnect: vi.fn(),
@@ -79,10 +86,12 @@ describe("RedisRunStreamAdapter", () => {
   });
 
   describe("publish", () => {
-    it("calls XADD with correct key, MAXLEN, and serialized event", async () => {
-      const event = makeEvent("text_delta", { delta: "hello" });
+    it("calls XADD with correct key, MAXLEN, serialized event, and sets first-publish TTL once", async () => {
+      const event1 = makeEvent("text_delta", { delta: "hello" });
+      const event2 = makeEvent("text_delta", { delta: " world" });
 
-      await adapter.publish(runId, event);
+      await adapter.publish(runId, event1);
+      await adapter.publish(runId, event2);
 
       expect(redisMock.xadd).toHaveBeenCalledWith(
         expectedKey,
@@ -91,7 +100,204 @@ describe("RedisRunStreamAdapter", () => {
         String(RUN_STREAM_MAXLEN),
         "*",
         "data",
-        JSON.stringify(event)
+        JSON.stringify(event1)
+      );
+      expect(redisMock.expire).toHaveBeenCalledTimes(1);
+      expect(redisMock.expire).toHaveBeenCalledWith(
+        expectedKey,
+        RUN_STREAM_DEFAULT_TTL_SECONDS
+      );
+    });
+
+    it("does not cache runId in ttlAppliedRunIds when expire() fails and evicts oldest at capacity (10_000)", async () => {
+      redisMock.expire.mockRejectedValueOnce(
+        new Error("expire transient error")
+      );
+      await expect(
+        adapter.publish("fail-run", makeEvent("text_delta", { delta: "a" }))
+      ).rejects.toThrow("Redis expire failed");
+
+      // Next publish for fail-run retries expire() because it was not cached on error
+      redisMock.expire.mockResolvedValue(1);
+      await adapter.publish(
+        "fail-run",
+        makeEvent("text_delta", { delta: "b" })
+      );
+      expect(redisMock.expire).toHaveBeenCalledTimes(2);
+
+      // Fill cache to 10_000 entries -> "fail-run" is oldest and gets evicted
+      for (let i = 0; i < 10_000; i++) {
+        await adapter.publish(
+          `run-${i}`,
+          makeEvent("status", { phase: "thinking" })
+        );
+      }
+      const callsBeforeRevisit = redisMock.expire.mock.calls.length;
+      await adapter.publish(
+        "fail-run",
+        makeEvent("text_delta", { delta: "c" })
+      );
+      expect(redisMock.expire).toHaveBeenCalledTimes(callsBeforeRevisit + 1);
+    });
+
+    it("bounds oversized payloads via boundAiEventForStream before XADD", async () => {
+      const oversized = makeEvent("assistant_final", {
+        content: "😀".repeat(20_000),
+      });
+      await adapter.publish(runId, oversized);
+
+      const xaddCall = redisMock.xadd.mock.calls[0];
+      const serialized = xaddCall?.[6] as string;
+      expect(Buffer.byteLength(serialized, "utf8")).toBeLessThanOrEqual(
+        RUN_STREAM_MAX_EVENT_BYTES
+      );
+      expect(JSON.parse(serialized).content).toContain("\n…[truncated]");
+    });
+
+    it("strips command/cause and bounds AggregateError on publish failure", async () => {
+      const replyErr = Object.assign(new Error("OOM command not allowed"), {
+        name: "ReplyError",
+        code: "OOM",
+        command: { name: "xadd", args: ["huge", "x".repeat(50_000)] },
+        cause: new Error("underlying cause"),
+      });
+      redisMock.xadd.mockRejectedValueOnce(replyErr);
+
+      let caught: unknown;
+      try {
+        await adapter.publish(runId, makeEvent("text_delta", { delta: "hi" }));
+      } catch (e) {
+        caught = e;
+      }
+
+      expect(caught).toBeInstanceOf(Error);
+      const err = caught as Error & {
+        command?: unknown;
+        cause?: unknown;
+        code?: string;
+      };
+      expect("command" in err).toBe(false);
+      expect("cause" in err).toBe(false);
+      expect(err.code).toBe("OOM");
+      expect(err.message).toContain("Redis xadd failed");
+    });
+  });
+
+  describe("boundAiEventForStream", () => {
+    it("preserves fast path untouched when payload <= RUN_STREAM_MAX_EVENT_BYTES", () => {
+      const event = makeEvent("text_delta", { delta: "small" });
+      const res = boundAiEventForStream(event);
+      expect(res.event).toBe(event);
+      expect(res.data).toBe(JSON.stringify(event));
+    });
+
+    it("keeps UTF-8 serialized JSON <= 32_768 bytes under heavy JSON escaping and multi-byte UTF-8", () => {
+      const heavyEscaping = Array.from(
+        { length: 20_000 },
+        () => '"\\\n\u0001😀'
+      ).join("");
+      const events: AiEvent[] = [
+        { type: "text_delta", delta: heavyEscaping },
+        { type: "assistant_final", content: heavyEscaping },
+        {
+          type: "tool_call_start",
+          toolCallId: "tc-1",
+          toolName: "core__knowledge_read",
+          args: { query: heavyEscaping },
+        },
+        {
+          type: "tool_call_result",
+          toolCallId: "tc-1",
+          isError: true,
+          result: { output: heavyEscaping },
+        },
+        { type: "status", phase: "tool_use", label: heavyEscaping },
+      ];
+
+      for (const ev of events) {
+        const bounded = boundAiEventForStream(ev);
+        expect(Buffer.byteLength(bounded.data, "utf8")).toBeLessThanOrEqual(
+          RUN_STREAM_MAX_EVENT_BYTES
+        );
+        expect(() => JSON.parse(bounded.data)).not.toThrow();
+      }
+    });
+  });
+
+  describe("sanitizeRedisError & Redis I/O error wrapping", () => {
+    it("handles AggregateError with empty .message, caps <= 512 bytes, preserves string code", () => {
+      const inner1 = Object.assign(new Error("connect ECONNREFUSED ::1:6379"), {
+        code: "ECONNREFUSED",
+      });
+      const inner2 = new Error("connect ECONNREFUSED 127.0.0.1:6379");
+      const agg = new AggregateError([inner1, inner2], "");
+      Object.assign(agg, {
+        command: { name: "xadd", args: ["big".repeat(10_000)] },
+        cause: new Error("socket closed"),
+      });
+
+      const sanitized = sanitizeRedisError(agg, "xadd") as Error & {
+        command?: unknown;
+        cause?: unknown;
+        errors?: unknown;
+        code?: string;
+      };
+      expect(sanitized.message).toContain("ECONNREFUSED");
+      expect(sanitized.code).toBe("ECONNREFUSED");
+      expect("command" in sanitized).toBe(false);
+      expect("cause" in sanitized).toBe(false);
+      expect("errors" in sanitized).toBe(false);
+
+      const longErr = new Error("z".repeat(5_000));
+      const capped = sanitizeRedisError(longErr, "xread");
+      expect(Buffer.byteLength(capped.message, "utf8")).toBeLessThanOrEqual(
+        512
+      );
+    });
+
+    it("wraps subscribe (xrange, duplicate, xread), expire, and streamLength errors", async () => {
+      const rawErr = Object.assign(new Error("raw failure"), {
+        command: { args: ["secret-payload"] },
+      });
+
+      redisMock.xrange.mockRejectedValueOnce(rawErr);
+      await expect(
+        collectAsync(
+          adapter.subscribe(runId, new AbortController().signal, "0-0")
+        )
+      ).rejects.toSatisfy(
+        (e: Error & { command?: unknown }) =>
+          e.message.includes("Redis xrange failed") && !("command" in e)
+      );
+
+      redisMock.duplicate.mockImplementationOnce(() => {
+        throw rawErr;
+      });
+      await expect(
+        collectAsync(adapter.subscribe(runId, new AbortController().signal))
+      ).rejects.toSatisfy(
+        (e: Error & { command?: unknown }) =>
+          e.message.includes("Redis duplicate failed") && !("command" in e)
+      );
+
+      blockMock.xread.mockRejectedValueOnce(rawErr);
+      await expect(
+        collectAsync(adapter.subscribe(runId, new AbortController().signal))
+      ).rejects.toSatisfy(
+        (e: Error & { command?: unknown }) =>
+          e.message.includes("Redis xread failed") && !("command" in e)
+      );
+
+      redisMock.expire.mockRejectedValueOnce(rawErr);
+      await expect(adapter.expire(runId, 60)).rejects.toSatisfy(
+        (e: Error & { command?: unknown }) =>
+          e.message.includes("Redis expire failed") && !("command" in e)
+      );
+
+      redisMock.xlen.mockRejectedValueOnce(rawErr);
+      await expect(adapter.streamLength(runId)).rejects.toSatisfy(
+        (e: Error & { command?: unknown }) =>
+          e.message.includes("Redis xlen failed") && !("command" in e)
       );
     });
   });

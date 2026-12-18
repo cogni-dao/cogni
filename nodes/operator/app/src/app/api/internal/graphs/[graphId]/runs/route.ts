@@ -27,7 +27,12 @@
  */
 
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import type { AiEvent } from "@cogni/ai-core";
+import type {
+  AiEvent,
+  AssistantFinalEvent,
+  ToolCallResultEvent,
+  ToolCallStartEvent,
+} from "@cogni/ai-core";
 import { RUN_STREAM_DEFAULT_TTL_SECONDS } from "@cogni/graph-execution-core";
 import { toUserId } from "@cogni/ids";
 import { SYSTEM_ACTOR } from "@cogni/ids/system";
@@ -52,7 +57,7 @@ import {
 } from "@/features/ai/public.server";
 import { commitUsageFact } from "@/features/ai/services/billing";
 import { preflightCreditCheck } from "@/features/ai/services/preflight-credit-check";
-import type { PreflightCreditCheckFn } from "@/ports";
+import type { PreflightCreditCheckFn, RunStreamPort } from "@/ports";
 import { isInsufficientCreditsPortError, ThreadConflictError } from "@/ports";
 import {
   isGrantExpiredError,
@@ -62,6 +67,15 @@ import {
 } from "@/ports/server";
 import { getNodeId } from "@/shared/config";
 import { serverEnv } from "@/shared/env";
+import { formatScalarErrorFields } from "@/shared/observability/server/logger";
+import {
+  DEFAULT_TRUNCATION_SUFFIX,
+  safeJsonStringify,
+  sliceUtf8,
+  sliceUtf8WithSuffix,
+} from "@/shared/util/utf8";
+
+export { formatScalarErrorFields } from "@/shared/observability/server/logger";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -172,6 +186,228 @@ type InternalGraphRunFailureCode = Extract<
 
 const EXECUTION_LEASE_MS = 60_000;
 const EXECUTION_HEARTBEAT_MS = 15_000;
+
+/** Max accumulated event bytes retained in heap for thread persistence (256 KiB). */
+export const MAX_ACCUMULATED_EVENTS_BYTES = 262_144;
+/** Max UTF-8 serialized byte budget for a single persisted tool args/result payload (16 KiB). */
+export const MAX_PERSISTED_TOOL_PAYLOAD_BYTES = 16_384;
+/** Max UTF-8 byte budget for persisted `assistant_final` content (128 KiB). */
+export const MAX_ASSISTANT_FINAL_BYTES = 131_072;
+/** Headroom reserved per open `tool_call_start` so its paired fallback `tool_call_result` always fits. */
+export const TOOL_RESULT_RESERVE_BYTES = 256;
+
+const MAX_PERSISTED_TOOL_PREVIEW_BYTES = 2_048;
+
+function jsonUtf8Bytes(value: unknown): number {
+  const serialized = JSON.stringify(value);
+  return serialized === undefined ? 0 : Buffer.byteLength(serialized, "utf8");
+}
+
+function boundPersistedToolPayload(
+  payload: Record<string, unknown>,
+  maxBytes = MAX_PERSISTED_TOOL_PAYLOAD_BYTES
+): Record<string, unknown> {
+  const serialized = safeJsonStringify(payload);
+  const originalBytes = Buffer.byteLength(serialized, "utf8");
+  if (originalBytes <= maxBytes) {
+    return payload;
+  }
+
+  let lo = 0;
+  let hi = Math.min(MAX_PERSISTED_TOOL_PREVIEW_BYTES, maxBytes);
+  let best: Record<string, unknown> = {
+    truncated: true,
+    originalBytes,
+    preview: "",
+  };
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    const candidate = {
+      truncated: true,
+      originalBytes,
+      preview: sliceUtf8(serialized, mid),
+    };
+    if (jsonUtf8Bytes(candidate) <= maxBytes) {
+      lo = mid;
+      best = candidate;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best;
+}
+
+/**
+ * Bounded accumulator for persistence-relevant AiEvents.
+ * Guarantees paired `tool_call_result` headroom for every admitted `tool_call_start`.
+ * @internal Exported for testing only.
+ */
+export function createBoundedRunEventAccumulator(opts?: {
+  maxAccumulatedBytes?: number;
+  maxToolPayloadBytes?: number;
+  maxAssistantFinalBytes?: number;
+  toolResultReserveBytes?: number;
+}) {
+  const maxAccumulatedBytes =
+    opts?.maxAccumulatedBytes ?? MAX_ACCUMULATED_EVENTS_BYTES;
+  const maxToolPayloadBytes =
+    opts?.maxToolPayloadBytes ?? MAX_PERSISTED_TOOL_PAYLOAD_BYTES;
+  const maxAssistantFinalBytes =
+    opts?.maxAssistantFinalBytes ?? MAX_ASSISTANT_FINAL_BYTES;
+  const toolResultReserveBytes =
+    opts?.toolResultReserveBytes ?? TOOL_RESULT_RESERVE_BYTES;
+
+  const events: AiEvent[] = [];
+  let accumulatedBytes = 0;
+  const recordedToolCallIds = new Set<string>();
+  const openToolCallIds = new Set<string>();
+
+  const push = (event: AiEvent): void => {
+    if (event.type === "tool_call_start") {
+      const boundedStart: ToolCallStartEvent = {
+        type: "tool_call_start",
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        args: boundPersistedToolPayload(event.args, maxToolPayloadBytes),
+      };
+      const startBytes = jsonUtf8Bytes(boundedStart);
+      const additionalOpen = openToolCallIds.has(event.toolCallId) ? 0 : 1;
+      const reservedHeadroom =
+        (openToolCallIds.size + additionalOpen) * toolResultReserveBytes;
+      if (
+        accumulatedBytes + startBytes + reservedHeadroom <=
+        maxAccumulatedBytes
+      ) {
+        events.push(boundedStart);
+        accumulatedBytes += startBytes;
+        recordedToolCallIds.add(event.toolCallId);
+        openToolCallIds.add(event.toolCallId);
+      }
+      return;
+    }
+
+    if (event.type === "tool_call_result") {
+      if (!recordedToolCallIds.has(event.toolCallId)) {
+        return;
+      }
+      openToolCallIds.delete(event.toolCallId);
+
+      const boundedResultEvent: ToolCallResultEvent = {
+        type: "tool_call_result",
+        toolCallId: event.toolCallId,
+        ...(event.isError !== undefined ? { isError: event.isError } : {}),
+        result: boundPersistedToolPayload(event.result, maxToolPayloadBytes),
+      };
+      const resultBytes = jsonUtf8Bytes(boundedResultEvent);
+      const remainingReserve = openToolCallIds.size * toolResultReserveBytes;
+      if (
+        accumulatedBytes + resultBytes + remainingReserve <=
+        maxAccumulatedBytes
+      ) {
+        events.push(boundedResultEvent);
+        accumulatedBytes += resultBytes;
+        return;
+      }
+
+      const fallbackEvent: ToolCallResultEvent = {
+        type: "tool_call_result",
+        toolCallId: event.toolCallId,
+        ...(event.isError !== undefined ? { isError: event.isError } : {}),
+        result: { truncated: true, reason: "event_budget_exceeded" },
+      };
+      const fallbackBytes = jsonUtf8Bytes(fallbackEvent);
+      events.push(fallbackEvent);
+      accumulatedBytes += fallbackBytes;
+      return;
+    }
+
+    if (event.type === "assistant_final") {
+      const boundedFinal: AssistantFinalEvent = {
+        type: "assistant_final",
+        content: sliceUtf8WithSuffix(
+          event.content,
+          maxAssistantFinalBytes,
+          DEFAULT_TRUNCATION_SUFFIX
+        ),
+      };
+      const finalBytes = jsonUtf8Bytes(boundedFinal);
+      events.push(boundedFinal);
+      accumulatedBytes += finalBytes;
+    }
+  };
+
+  return {
+    push,
+    getEvents: (): AiEvent[] => events,
+    getAccumulatedBytes: (): number => accumulatedBytes,
+    getOpenToolCallIds: (): ReadonlySet<string> => openToolCallIds,
+  };
+}
+
+/**
+ * Per-run Redis circuit breaker: disables further Redis stream operations after any failure
+ * and keeps best-effort `expire()` isolated inside nested try/catch.
+ * @internal Exported for testing only.
+ */
+export function createRunStreamPublisher(
+  runStream: Pick<RunStreamPort, "publish" | "expire">,
+  runId: string,
+  log: { warn: (obj: Record<string, unknown>, msg: string) => void }
+) {
+  let runStreamDisabled = false;
+
+  const tryExpireStream = async (context: string): Promise<void> => {
+    if (runStreamDisabled) return;
+    try {
+      await runStream.expire(runId, RUN_STREAM_DEFAULT_TTL_SECONDS);
+    } catch (expireErr) {
+      runStreamDisabled = true;
+      log.warn(
+        { runId, context, ...formatScalarErrorFields(expireErr) },
+        "Redis stream expire failed — stream degraded, execution continues"
+      );
+    }
+  };
+
+  const tryPublishStreamEvent = async (
+    event: AiEvent,
+    context: string
+  ): Promise<void> => {
+    if (runStreamDisabled) return;
+    try {
+      await runStream.publish(runId, event);
+    } catch (publishErr) {
+      runStreamDisabled = true;
+      log.warn(
+        {
+          runId,
+          eventType: event.type,
+          context,
+          ...formatScalarErrorFields(publishErr),
+        },
+        "Redis stream publish failed — stream degraded, execution continues"
+      );
+      try {
+        await runStream.expire(runId, RUN_STREAM_DEFAULT_TTL_SECONDS);
+      } catch (expireErr) {
+        log.warn(
+          {
+            runId,
+            context: `${context}_after_publish_error`,
+            ...formatScalarErrorFields(expireErr),
+          },
+          "Redis stream expire failed after publish failure"
+        );
+      }
+    }
+  };
+
+  return {
+    tryPublishStreamEvent,
+    tryExpireStream,
+    isDisabled: (): boolean => runStreamDisabled,
+  };
+}
 
 /**
  * Extract the stable schedule ID from an idempotency key.
@@ -493,7 +729,7 @@ export const POST = wrapRouteHandlerWithLogging<RouteParams>(
         );
       } catch (patchErr) {
         log.warn(
-          { runId, stateKey, err: patchErr },
+          { runId, stateKey, ...formatScalarErrorFields(patchErr) },
           "Failed to patch stateKey on graph_runs — non-fatal"
         );
       }
@@ -705,7 +941,10 @@ export const POST = wrapRouteHandlerWithLogging<RouteParams>(
           new Date(Date.now() + EXECUTION_LEASE_MS).toISOString()
         )
         .catch((err) =>
-          log.warn({ runId, err }, "Execution lease heartbeat failed")
+          log.warn(
+            { runId, ...formatScalarErrorFields(err) },
+            "Execution lease heartbeat failed"
+          )
         );
     }, EXECUTION_HEARTBEAT_MS);
     heartbeat.unref();
@@ -717,40 +956,26 @@ export const POST = wrapRouteHandlerWithLogging<RouteParams>(
     // iteration by PreflightCreditCheckDecorator) finalize the idempotency
     // record cleanly instead of leaving it "pending" forever.
     const { runStream } = container;
+    const streamPublisher = createRunStreamPublisher(runStream, runId, log);
     let final: Awaited<typeof result.final>;
     // Hold back the done event — we enrich it with GraphFinal data after stream drain.
     let pendingDone: { type: "done" } | null = null;
-    // Accumulate persistence-relevant events only (SHARED_EVENT_ASSEMBLER).
-    // text_delta not needed — assembler uses assistant_final for full content.
-    const PERSIST_EVENT_TYPES = new Set([
-      "assistant_final",
-      "tool_call_start",
-      "tool_call_result",
-    ]);
-    const accumulatedEvents: AiEvent[] = [];
+    // Accumulate persistence-relevant events within bounded heap budget (SHARED_EVENT_ASSEMBLER).
+    const eventAccumulator = createBoundedRunEventAccumulator();
     try {
       for await (const event of result.stream) {
-        if (PERSIST_EVENT_TYPES.has(event.type)) {
-          accumulatedEvents.push(event);
-        }
+        eventAccumulator.push(event);
         // Publish each event to Redis Stream for SSE subscribers.
         // Per REDIS_IS_STREAM_PLANE: Redis loss = stream interruption, not data loss.
-        // Publish failures are logged, not thrown — execution must complete for billing safety.
-        try {
-          if (event.type === "done") {
-            // Buffer done — enrich after stream drain when result.final resolves.
-            pendingDone = event;
-          } else {
-            await runStream.publish(runId, event);
-            if (event.type === "error") {
-              await runStream.expire(runId, RUN_STREAM_DEFAULT_TTL_SECONDS);
-            }
+        // Publish failures trigger the per-run circuit breaker — execution must complete for billing safety.
+        if (event.type === "done") {
+          // Buffer done — enrich after stream drain when result.final resolves.
+          pendingDone = event;
+        } else {
+          await streamPublisher.tryPublishStreamEvent(event, "stream_event");
+          if (event.type === "error") {
+            await streamPublisher.tryExpireStream("stream_error");
           }
-        } catch (publishErr) {
-          log.warn(
-            { runId, eventType: event.type, err: publishErr },
-            "Redis stream publish failed — stream degraded, execution continues"
-          );
         }
       }
 
@@ -758,22 +983,15 @@ export const POST = wrapRouteHandlerWithLogging<RouteParams>(
 
       // Enrich and publish the buffered done event with usage from GraphFinal.
       if (pendingDone) {
-        try {
-          const enriched = {
-            ...pendingDone,
-            ...(final.ok && final.usage ? { usage: final.usage } : {}),
-            ...(final.ok && final.finishReason
-              ? { finishReason: final.finishReason }
-              : {}),
-          };
-          await runStream.publish(runId, enriched);
-          await runStream.expire(runId, RUN_STREAM_DEFAULT_TTL_SECONDS);
-        } catch (publishErr) {
-          log.warn(
-            { runId, err: publishErr },
-            "Redis publish of enriched done failed"
-          );
-        }
+        const enriched = {
+          ...pendingDone,
+          ...(final.ok && final.usage ? { usage: final.usage } : {}),
+          ...(final.ok && final.finishReason
+            ? { finishReason: final.finishReason }
+            : {}),
+        };
+        await streamPublisher.tryPublishStreamEvent(enriched, "enriched_done");
+        await streamPublisher.tryExpireStream("enriched_done");
       }
 
       // --- Thread persistence (PERSIST_AFTER_PUMP) ---
@@ -784,7 +1002,7 @@ export const POST = wrapRouteHandlerWithLogging<RouteParams>(
         try {
           const assistantMsg = assembleAssistantMessage(
             runId,
-            accumulatedEvents
+            eventAccumulator.getEvents()
           );
           if (assistantMsg) {
             const threadPersistence = container.threadPersistenceForUser(
@@ -841,7 +1059,7 @@ export const POST = wrapRouteHandlerWithLogging<RouteParams>(
           // Thread persistence failure must not block execution result.
           // Billing + run record are more critical; log and continue.
           log.error(
-            { runId, stateKey, err: threadErr },
+            { runId, stateKey, ...formatScalarErrorFields(threadErr) },
             "Thread persistence failed — execution result unaffected"
           );
         }
@@ -852,23 +1070,19 @@ export const POST = wrapRouteHandlerWithLogging<RouteParams>(
         : "internal";
 
       log.warn(
-        { runId, graphId, errorCode, err: error },
+        { runId, graphId, errorCode, ...formatScalarErrorFields(error) },
         "Graph execution rejected before start"
       );
 
       // Publish error to Redis so facade subscribers don't hang.
-      try {
-        await runStream.publish(runId, {
+      await streamPublisher.tryPublishStreamEvent(
+        {
           type: "error",
           error: errorCode,
-        });
-        await runStream.expire(runId, RUN_STREAM_DEFAULT_TTL_SECONDS);
-      } catch (publishErr) {
-        log.warn(
-          { runId, err: publishErr },
-          "Redis error publish failed after preflight rejection"
-        );
-      }
+        },
+        "preflight_error"
+      );
+      await streamPublisher.tryExpireStream("preflight_error");
 
       capture({
         event: AnalyticsEvents.AGENT_RUN_FAILED,
