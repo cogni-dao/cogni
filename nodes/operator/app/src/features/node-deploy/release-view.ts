@@ -52,6 +52,7 @@ import {
   type DesiredRow,
   IN_FLIGHT_PHASES,
   type ReleaseRow,
+  type SelectionRow,
   type StorePort,
 } from "@/ports";
 import { accountUnfundedMarker, DEFAULT_SEQUENCER_CONFIG } from "./sequencer";
@@ -228,8 +229,10 @@ export function buildWorkloadView(input: {
     | (Pick<ReleaseRow, "sourceSha"> & Partial<ReleaseRow>)
     | undefined;
   readonly attemptsNewestFirst: readonly AttemptRow[];
+  /** The sequencer's selection row (task.5539); absent for a workload that never opted in. */
+  readonly selection?: SelectionRow | undefined;
 }): DeployWorkloadView {
-  const { desired, release, attemptsNewestFirst } = input;
+  const { desired, release, attemptsNewestFirst, selection } = input;
   const t = release?.sourceSha
     ? deriveReleaseTimeline({
         release: {
@@ -265,6 +268,15 @@ export function buildWorkloadView(input: {
     // The release backing the live lease; differs from `desired.releaseId` while a newer release
     // is deploying, failed or parked (the old one is `superseded` + `serving`).
     servingReleaseId: active?.releaseId ?? null,
+    ...(selection
+      ? {
+          selection: {
+            selectedAttemptId: selection.selectedAttemptId,
+            seq: selection.seq,
+            updatedAt: selection.updatedAt.toISOString(),
+          },
+        }
+      : {}),
     active: active ? toAttemptView(active) : null,
     recentAttempts: attemptsNewestFirst
       .slice(0, RECENT_ATTEMPTS)
@@ -320,6 +332,7 @@ export async function readNodeDeployWorkloads(
               desired: row,
               release: await store.getRelease(row.releaseId),
               attemptsNewestFirst: await store.attemptsFor(row),
+              selection: await store.getSelection(row),
             })
           )
         ),

@@ -609,6 +609,11 @@ export const nodeWorkloadSpecSchema = z
       .optional(),
     /** REQUIRED, no default (CD6): does this workload do work only one live instance may do? */
     exclusive: z.boolean(),
+    /**
+     * Edge-selection opt-in (task.5539, `cogni.dev/selection: "true"`): the sequencer records which attempt
+     * it designated as selected. App with a qualification path only; absent = not opted in.
+     */
+    selection: z.literal(true).optional(),
     health: z
       .object({
         version: workloadHealthPathSchema,
@@ -731,6 +736,17 @@ export const nodeWorkloadSpecSchema = z
         code: "custom",
         path: ["persistent"],
         message: "a state workload must declare persistent storage",
+      });
+    if (
+      w.selection &&
+      (w.kind !== "app" ||
+        w.runtimeProfile === "worker" ||
+        !w.health?.qualification)
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["selection"],
+        message: "selection requires an app workload with a qualification path",
       });
     if (w.kind === "state" && w.exclusive)
       ctx.addIssue({

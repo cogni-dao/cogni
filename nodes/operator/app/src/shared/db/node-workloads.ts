@@ -27,6 +27,7 @@
  */
 
 import {
+  bigint,
   index,
   integer,
   jsonb,
@@ -230,5 +231,32 @@ export const nodeWorkloadAttempts = pgTable(
       table.phase,
       table.updatedAt
     ),
+  ]
+);
+
+/**
+ * The sequencer's edge-selection designation (task.5539, hub `edge-selection-read`): which attempt of the
+ * serving release the sequencer named as selected, one row per `(node_id, env, workload)`. Written ONLY by
+ * the sequencer through `StorePort.selectAttempt`; nothing reads it for a decision. `seq` never goes back:
+ * a change sets it to `max(seq + 1, sequencer clock ms)`, so a lost row restarts above every earlier value.
+ * `selected_attempt_id` is deliberately not a FK: the row must outlive an attempt row. NULL = none selected.
+ */
+export const nodeWorkloadSelection = pgTable(
+  "node_workload_selection",
+  {
+    nodeId: uuid("node_id").notNull(),
+    env: text("env").notNull(),
+    workload: text("workload").notNull(),
+    selectedAttemptId: uuid("selected_attempt_id"),
+    seq: bigint("seq", { mode: "number" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      name: "node_workload_selection_pkey",
+      columns: [table.nodeId, table.env, table.workload],
+    }),
   ]
 );

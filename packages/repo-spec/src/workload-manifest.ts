@@ -209,6 +209,9 @@ const ANNOTATION = {
   ephemeralStorage: "cogni.dev/ephemeral-storage",
   qualificationPath: "cogni.dev/qualification-path",
   qualificationTimeout: "cogni.dev/qualification-timeout-ms",
+  // task.5539: optional "true"/"false"; "true" needs qualification-path and lowers `selection: true`
+  // (absent otherwise, so a workload that does not opt in lowers byte-identically).
+  selection: "cogni.dev/selection",
   placementCountries: "cogni.dev/placement-countries",
 } as const;
 
@@ -839,6 +842,21 @@ function checkPolicy(m: ScoreWorkload): WorkloadManifestIssue[] {
   }
   const qp = annotations[ANNOTATION.qualificationPath];
   const qt = annotations[ANNOTATION.qualificationTimeout];
+  // task.5539: edge-selection opt-in. A manifest always lowers an `app` with a public route, so the
+  // remaining requirement is the qualification path; a worker or state workload is refused by the spec schema.
+  const selection = annotations[ANNOTATION.selection];
+  if (selection !== undefined && selection !== "true" && selection !== "false")
+    add({
+      code: "invalid_annotation",
+      path: `metadata.annotations.${ANNOTATION.selection}`,
+      message: `${ANNOTATION.selection} must be "true" or "false"`,
+    });
+  else if (selection === "true" && !qp)
+    add({
+      code: "invalid_annotation",
+      path: `metadata.annotations.${ANNOTATION.selection}`,
+      message: `${ANNOTATION.selection} requires ${ANNOTATION.qualificationPath}`,
+    });
   if (qp !== undefined || qt !== undefined || containers.length > 1) {
     if (
       !qp ||
@@ -1050,6 +1068,10 @@ function lowerValidated(
       ? { placement: { requiredCountryCodes: [...countries] } }
       : {}),
     exclusive: annotations[ANNOTATION.exclusive] === "true",
+    // Absent unless opted in, so a workload that does not opt in lowers byte-identically to before.
+    ...(annotations[ANNOTATION.selection] === "true"
+      ? { selection: true as const }
+      : {}),
     health: {
       version: annotations[ANNOTATION.versionPath] ?? DEFAULT_VERSION_PATH,
       ready: c.readinessProbe?.httpGet?.path,

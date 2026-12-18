@@ -278,6 +278,84 @@ describe("private companion lowering", () => {
   });
 });
 
+describe("edge selection opt-in (task.5539)", () => {
+  const optIn = (d: Doc) => {
+    d.metadata.annotations["cogni.dev/selection"] = "true";
+    d.metadata.annotations["cogni.dev/qualification-path"] = "/qualification";
+    d.metadata.annotations["cogni.dev/qualification-timeout-ms"] = "20000";
+  };
+  const lowered = (d: Doc) =>
+    lowerWorkloadManifest(parseWorkloadManifest(stringify(d)), {
+      builtImage: `ghcr.io/example/node@${DIGEST}`,
+    });
+
+  it("lowers selection: true for an app with a qualification path, and nothing otherwise", () => {
+    const d = canaryDoc();
+    optIn(d);
+    expect(lowered(d).find((w) => w.kind === "app")?.selection).toBe(true);
+    d.metadata.annotations["cogni.dev/selection"] = "false";
+    expect(lowered(d).find((w) => w.kind === "app")).not.toHaveProperty(
+      "selection"
+    );
+    expect(
+      lowered(canaryDoc()).find((w) => w.kind === "app")
+    ).not.toHaveProperty("selection");
+  });
+
+  it("refuses selection without a qualification path, and a non-boolean value", () => {
+    expect(
+      refusals((d) => {
+        d.metadata.annotations["cogni.dev/selection"] = "true";
+      })
+    ).toEqual(["invalid_annotation"]);
+    expect(
+      refusals((d) => {
+        optIn(d);
+        d.metadata.annotations["cogni.dev/selection"] = "yes";
+      })
+    ).toEqual(["invalid_annotation"]);
+  });
+
+  it("the spec refuses selection on a worker and on a state workload", () => {
+    const appSpec = lowered(
+      (() => {
+        const d = canaryDoc();
+        optIn(d);
+        return d;
+      })()
+    ).find((w) => w.kind === "app");
+    expect(nodeWorkloadSpecSchema.safeParse(appSpec).success).toBe(true);
+    expect(
+      nodeWorkloadSpecSchema.safeParse({ ...appSpec, runtimeProfile: "worker" })
+        .success
+    ).toBe(false);
+    expect(
+      nodeWorkloadSpecSchema.safeParse({
+        ...appSpec,
+        health: { version: "/version", ready: "/readyz" },
+      }).success
+    ).toBe(false);
+    const state = {
+      name: "db",
+      kind: "state",
+      image: `postgres:16@${DIGEST}`,
+      port: 5432,
+      expose: { tcp: { global: true } },
+      cpu: 0.5,
+      memoryMi: 512,
+      storageMi: 512,
+      persistent: { sizeMi: 2048, mountPath: "/var/lib/postgresql/data" },
+      exclusive: false,
+      selection: true,
+    };
+    expect(nodeWorkloadSpecSchema.safeParse(state).success).toBe(false);
+    expect(
+      nodeWorkloadSpecSchema.safeParse({ ...state, selection: undefined })
+        .success
+    ).toBe(true);
+  });
+});
+
 describe("pass 1: the Score schema", () => {
   it.each<[string, (d: Doc) => void]>([
     [

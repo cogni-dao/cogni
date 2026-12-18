@@ -179,6 +179,7 @@ export const GET = wrapRouteHandlerWithLogging(
             desired,
             release: await store.getRelease(desired.releaseId),
             attemptsNewestFirst: await store.attemptsFor(desired),
+            selection: await store.getSelection(desired),
           })
         );
       }

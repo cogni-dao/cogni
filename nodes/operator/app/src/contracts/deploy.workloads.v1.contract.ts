@@ -236,6 +236,14 @@ export const DeployWorkloadViewSchema = z.object({
   }),
   /** The release whose attempt backs the live lease; differs from `desired.releaseId` mid-rollout. */
   servingReleaseId: z.string().nullable(),
+  /** The sequencer's edge-selection row (task.5539); present only once an opted-in release has moved the edge. */
+  selection: z
+    .object({
+      selectedAttemptId: z.string().nullable(),
+      seq: z.number().int().nonnegative(),
+      updatedAt: z.string(),
+    })
+    .optional(),
   active: DeployAttemptViewSchema.nullable(),
   recentAttempts: z.array(DeployAttemptViewSchema),
 });
