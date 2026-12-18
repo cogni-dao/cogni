@@ -144,3 +144,12 @@ spec:
                   items:
                     - key: METRICS_TOKEN
                       path: METRICS_TOKEN
+              # The dedicated root of every workload identity token (task.5539). OPTIONAL like the key above: a
+              # missing key never fails the mount; an app that opted in to selection is then refused at create
+              # (`selection_root_missing`) and every other workload is unaffected.
+              - secret:
+                  name: operator-env-secrets
+                  optional: true
+                  items:
+                    - key: WORKLOAD_IDENTITY_ROOT
+                      path: WORKLOAD_IDENTITY_ROOT
