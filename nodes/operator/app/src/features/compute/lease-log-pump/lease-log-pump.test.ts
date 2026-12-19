@@ -483,6 +483,25 @@ describe("LeaseLogPump.tick", () => {
     expect(pushes).toHaveLength(0);
   });
 
+  it("ships nothing for a stale cut read and counts it (bug.5516)", async () => {
+    const full = Array.from({ length: 12 }, (_, i) => ({
+      name: "app-abc12-x",
+      message: `line ${i}`,
+    }));
+    let window = full;
+    const { pump, pushes } = harness({
+      sources: async () => snapshot([POLY_SOURCE]),
+      windows: async () => window,
+    });
+    await pump.tick();
+    const before = shippedLines(pushes).length;
+    window = full.slice(0, 5);
+    const report = await pump.tick();
+    expect(report.staleWindows).toBe(1);
+    expect(report.streams).toBe(0);
+    expect(shippedLines(pushes).length).toBe(before);
+  });
+
   it("absorbs a sources outage and reports an idle tick", async () => {
     const { pump, pushes } = harness({
       sources: async () => {

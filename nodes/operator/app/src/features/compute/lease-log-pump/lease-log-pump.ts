@@ -117,6 +117,8 @@ export interface LeaseLogPumpTickReport {
   readonly skippedSources: number;
   /** Emitters whose provider name matched no declared service (skipped, cursor held). */
   readonly skippedEmitters: number;
+  /** Emitter windows already shipped inside the retained tail: a stale read, nothing shipped (bug.5516). */
+  readonly staleWindows: number;
   /** True when at least one stream shipped this cycle. */
   readonly pushed: boolean;
   /** Phase timings (ms) so a slow tick names its phase (bug.5591). */
@@ -255,6 +257,7 @@ export class LeaseLogPump {
         pushedLines: 0,
         skippedSources: 0,
         skippedEmitters: 0,
+        staleWindows: 0,
         pushed: false,
         sourcesMs: Date.now() - startedAt,
         readMs: 0,
@@ -268,6 +271,7 @@ export class LeaseLogPump {
     const pending: PendingStream[] = [];
     let skippedSources = 0;
     let skippedEmitters = 0;
+    let staleWindows = 0;
 
     // BOUNDED_PARALLEL_READS: `collect` is synchronous, so it never interleaves with another
     // worker's `collect`; pending order may vary, which is safe because streams are independent.
@@ -282,7 +286,9 @@ export class LeaseLogPump {
           token: snapshot.token,
           tail: this.tailLines,
         });
-        skippedEmitters += this.collect(source, lines, pending);
+        const collected = this.collect(source, lines, pending);
+        skippedEmitters += collected.skipped;
+        staleWindows += collected.stale;
       } catch (error) {
         skippedSources += 1;
         this.deps.log.warn(
@@ -328,6 +334,7 @@ export class LeaseLogPump {
       pushedLines: shipped.pushedLines,
       skippedSources,
       skippedEmitters,
+      staleWindows,
       pushed: shipped.pushedStreams > 0,
       sourcesMs,
       readMs: pushStartedAt - readStartedAt,
@@ -342,8 +349,9 @@ export class LeaseLogPump {
     source: AkashTxLeaseLogSource,
     lines: readonly ProviderLeaseLogLine[],
     pending: PendingStream[]
-  ): number {
+  ): { skipped: number; stale: number } {
     let skipped = 0;
+    let stale = 0;
     const byEmitter = new Map<string, string[]>();
     for (const line of lines) {
       const existing = byEmitter.get(line.name);
@@ -386,6 +394,7 @@ export class LeaseLogPump {
       cursor.lastSeenTick = this.tick_;
       this.cursors.set(key, cursor);
       const merged = mergeTail(cursor.tail, window, this.maxTail);
+      if (merged.stale) stale += 1;
       const attachLine = cursor.attached
         ? undefined
         : JSON.stringify({
@@ -440,7 +449,7 @@ export class LeaseLogPump {
         emitter: name,
       });
     }
-    return skipped;
+    return { skipped, stale };
   }
 
   /** Ship every pending stream through a small worker pool. Never throws. */
