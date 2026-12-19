@@ -70,6 +70,7 @@ import { createFleetCalculators } from "@/features/node-deploy/fleet-kpis";
 import { createFleetProbeSnapshots } from "@/features/node-deploy/fleet-probe-snapshot";
 import { createLaneMetricsCalculators } from "@/features/node-deploy/lane-metrics-kpis";
 import { MAX_LEASE_LANES } from "@/features/node-deploy/lease-metrics";
+import { createSubstrateRoutesCalculators } from "@/features/node-deploy/substrate-routes-kpis";
 import { createReviewCalculators } from "@/features/review/review-kpis";
 import { createSubstrateCalculators } from "@/features/substrate-health/substrate-kpis";
 import type { MetricsQueryPort } from "@/ports";
@@ -173,6 +174,18 @@ export function createGoalMetrics(deps: {
       // bug.5641 R3: node-app lanes whose metrics stop reaching Mimir. Declared lanes come from the same release-store
       // read the HTTP SD route lists; observed `up{job="node-lanes"}` from the same Mimir reader as host pressure.
       ...createLaneMetricsCalculators({
+        lanes: async (env, signal) =>
+          deliverySource.servingLanes({
+            scope: { env },
+            maxRows: MAX_LEASE_LANES,
+            signal,
+            nodeAppsOnly: true,
+          }),
+        prometheus,
+      }),
+      // task.5543: node-app lanes whose work-item or knowledge routes refuse agents, from the same lane read and
+      // Mimir reader (fleet-uptime-metrics-design D6).
+      ...createSubstrateRoutesCalculators({
         lanes: async (env, signal) =>
           deliverySource.servingLanes({
             scope: { env },
