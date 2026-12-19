@@ -13,10 +13,15 @@
  *   - AT_LEAST_ONCE_NEVER_INVENTED: when no overlap exists (more lines were written between
  *     polls than the window holds, or the container restarted) the WHOLE window is treated as
  *     new. Duplicates are acceptable for diagnosis; silently dropped lines are not.
+ *   - STALE_WINDOW_IS_NOT_NEW (bug.5516): a read cut at the reader's idle or hard limit returns
+ *     only the OLDEST part of the window (frames arrive oldest first). Such a window sits inside
+ *     the retained tail, not at its end. It ships nothing and leaves the tail as it was. A window
+ *     whose head matches a run inside the tail ships only what follows that run, and the tail is
+ *     cut back to that run, which also repairs a tail an earlier stale window polluted.
  *   - BOUNDED_MEMORY: the retained tail is capped at `maxTail` lines per stream; the merge
  *     never grows state proportional to log volume.
  * Side-effects: none
- * Links: ./lease-log-pump, bug.5240, task.5144, task.5490
+ * Links: ./lease-log-pump, bug.5240, bug.5516, task.5144, task.5490
  * @internal
  */
 
@@ -25,7 +30,12 @@ export interface TailMergeResult {
   readonly newLines: readonly string[];
   /** Tail window to retain for the next poll. Commit ONLY after a successful push. */
   readonly nextTail: readonly string[];
+  /** True when the whole window was already shipped inside the tail (a stale read, bug.5516). */
+  readonly stale: boolean;
 }
+
+/** A head match shorter than this (and shorter than the window) is treated as coincidence. */
+const MIN_INNER_MATCH = 3;
 
 /**
  * Merge a freshly polled window into a previously shipped tail.
@@ -54,11 +64,53 @@ export function mergeTail(
       break;
     }
   }
-  const newLines = window.slice(overlap);
-  const combined = [...prevTail, ...newLines];
+  if (overlap > 0 || window.length === 0) {
+    return appendTail(prevTail, window.slice(overlap), maxTail, false);
+  }
+
+  // No end-anchored overlap. Find the longest window head that equals one unbroken run of the
+  // tail at any position; ties go to the run that ends latest (STALE_WINDOW_IS_NOT_NEW).
+  let best = 0;
+  let bestEnd = 0;
+  for (let start = 0; start < prevTail.length; start++) {
+    let k = 0;
+    while (
+      k < window.length &&
+      start + k < prevTail.length &&
+      prevTail[start + k] === window[k]
+    ) {
+      k += 1;
+    }
+    if (k > 0 && k >= best) {
+      best = k;
+      bestEnd = start + k;
+    }
+  }
+  if (best === window.length) {
+    return { newLines: [], nextTail: prevTail, stale: true };
+  }
+  if (best >= MIN_INNER_MATCH) {
+    return appendTail(
+      prevTail.slice(0, bestEnd),
+      window.slice(best),
+      maxTail,
+      false
+    );
+  }
+  return appendTail(prevTail, window, maxTail, false);
+}
+
+function appendTail(
+  tail: readonly string[],
+  newLines: readonly string[],
+  maxTail: number,
+  stale: boolean
+): TailMergeResult {
+  const combined = [...tail, ...newLines];
   return {
     newLines,
     nextTail: combined.slice(Math.max(0, combined.length - maxTail)),
+    stale,
   };
 }
 
