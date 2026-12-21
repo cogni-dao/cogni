@@ -110,7 +110,7 @@ export const reviewedHostRebindPlans: readonly HostRebindPlan[] = [
       state: "armed",
       receipt: {
         reference:
-          "https://github.com/cogni-dao/cogni/pull/3283#issuecomment-7929437125",
+          "https://github.com/cogni-dao/cogni/pull/3285#issuecomment-7930819950",
       },
     },
   },
