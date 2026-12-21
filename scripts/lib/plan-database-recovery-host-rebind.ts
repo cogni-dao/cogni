@@ -103,7 +103,9 @@ export const reviewedHostRebindPlans: readonly HostRebindPlan[] = [
     environment: "preview",
     transition: "existing-same-identity-to-canonical-host",
     newHost: "188.214.128.142",
-    machineId: "f658283ad3ce48cb92b57ab7f931d367",
+    // The move kept the old /etc/machine-id (restored 2026-12-21 23:58Z), so the identity
+    // matches the prior binding. Only the host changes.
+    machineId: "8f4465edff51405484c8bf10083992fa",
     authorization: {
       state: "armed",
       receipt: {
