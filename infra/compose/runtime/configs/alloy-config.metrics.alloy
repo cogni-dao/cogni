@@ -267,6 +267,29 @@ loki.process "k8s_pod_logs" {
     action   = "drop"
   }
 
+  // Drop Argo CD info-level lines (task.5343). argocd-application-controller ships `level=info`
+  // reconcile chatter ("Reconciliation completed", "Skipping auto-sync") that no reader uses.
+  // Argo logs are logrus logfmt; the logfmt parser reads only the real `level` key, so a quoted
+  // "level=warn" inside msg cannot rescue or condemn a line. Fail-safe: non-logfmt lines and lines
+  // without `level` extract nothing and still ship, as do warning, error and fatal. Sync and
+  // health transitions stay visible as Kubernetes Events (alloy-config.k8s-events.alloy).
+  stage.match {
+    selector      = "{namespace=\"argocd\"}"
+    pipeline_name = "argocd_info_drop"
+
+    stage.logfmt {
+      mapping = {
+        argocd_level = "level",
+      }
+    }
+
+    stage.drop {
+      source              = "argocd_level"
+      value               = "info"
+      drop_counter_reason = "argocd_info"
+    }
+  }
+
   stage.static_labels {
     values = {
       app    = "cogni-template",

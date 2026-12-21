@@ -10,6 +10,7 @@
  *   - EVERY_READ_SERIES_SHIPS: every metric selector (`name{`) a reader names passes the `kpi_allowlist` keep rule.
  *   - UNREAD_SERIES_DROP: series with no reader (node-lanes latency histograms, Node.js runtime gauges) are dropped.
  *   - ONE_SAMPLE_PER_MINUTE: scrapes run at 60s (host and Postgres exporters 30s, for the 120s evidence TTL); Grafana bills series × samples/min.
+ *   - ARGOCD_INFO_DROPPED: Argo CD `level=info` pod-log lines are dropped before Loki; warnings and errors ship.
  *   - ALLOWLIST_IS_LAST: every job relabel forwards to the allowlist, and only the allowlist forwards to remote_write.
  * Side-effects: IO (reads committed files)
  * Links: task.5343, https://cognidao.org/knowledge/grafana-spend-cut-design, infra/compose/runtime/configs/alloy-config.metrics.alloy
@@ -133,5 +134,16 @@ describe("METRICS_READER_ALLOWLIST (task.5343)", () => {
       /forward_to\s*=\s*\[prometheus\.relabel\.kpi_allowlist\.receiver\]/g
     );
     expect(toAllowlist?.length ?? 0).toBeGreaterThanOrEqual(6);
+  });
+  it("drops Argo CD info log lines and nothing else in that namespace", () => {
+    const pods = ALLOY.slice(ALLOY.indexOf('loki.process "k8s_pod_logs"'));
+    const stage = pods.slice(
+      pods.indexOf('pipeline_name = "argocd_info_drop"') - 120
+    );
+    expect(stage).toContain('selector      = "{namespace=\\"argocd\\"}"');
+    expect(stage).toContain('argocd_level = "level"');
+    expect(stage).toMatch(
+      /stage\.drop \{\s+source\s+= "argocd_level"\s+value\s+= "info"/
+    );
   });
 });
