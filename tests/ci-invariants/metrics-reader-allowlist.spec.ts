@@ -4,14 +4,11 @@
 /**
  * Module: `@tests/ci-invariants/metrics-reader-allowlist`
  * Purpose: Keep Grafana Cloud on the free tier: only series that a reader queries leave the VM, and every reader's series survives.
- * Scope: Static reads of the committed Alloy metrics config, the operator source, infra/grafana (alerts, dashboards, tofu rules), and
- *   scripts/vm-health-snapshot.mjs. Does not access the network, docker or Grafana.
+ * Scope: Static reads of the Alloy metrics config and every reader root; does not access the network, docker or Grafana.
  * Invariants:
- *   - EVERY_READ_SERIES_SHIPS: every metric selector (`name{`) a reader names passes the `kpi_allowlist` keep rule.
- *   - UNREAD_SERIES_DROP: series with no reader (node-lanes latency histograms, Node.js runtime gauges) are dropped.
- *   - ONE_SAMPLE_PER_MINUTE: scrapes run at 60s (host and Postgres exporters 30s, for the 120s evidence TTL); Grafana bills series × samples/min.
+ *   - EVERY_READ_SERIES_SHIPS: every metric a reader selects passes `kpi_allowlist`; unread series are dropped.
+ *   - FREE_TIER_RATE: scrapes run at 60s (host and Postgres 30s for the 120s TTL); the allowlist alone feeds remote_write.
  *   - ARGOCD_INFO_DROPPED: Argo CD `level=info` pod-log lines are dropped before Loki; warnings and errors ship.
- *   - ALLOWLIST_IS_LAST: every job relabel forwards to the allowlist, and only the allowlist forwards to remote_write.
  * Side-effects: IO (reads committed files)
  * Links: task.5343, https://cognidao.org/knowledge/grafana-spend-cut-design, infra/compose/runtime/configs/alloy-config.metrics.alloy
  * @public
