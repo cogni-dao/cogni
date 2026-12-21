@@ -92,6 +92,19 @@ export const reviewedHostRebindPlans: readonly HostRebindPlan[] = [
       },
     },
   },
+  {
+    // bug.5689: preview moved to a new Cherry host on 2026-12-21 (6 GB shared VPS 956410 ->
+    // 16 GB bare metal 1100887). Same probe-only reattestation as the two rehosts above.
+    id: "operator-preview-16gb-rehost-20261221",
+    operation: "hostname-only-probe-reattestation",
+    nodeId: "4ff8eac1-4eba-4ed0-931b-b1fe4f64713d",
+    nodeSlug: "operator",
+    environment: "preview",
+    transition: "existing-same-identity-to-canonical-host",
+    newHost: "188.214.128.142",
+    machineId: "f658283ad3ce48cb92b57ab7f931d367",
+    authorization: { state: "unarmed", receipt: null },
+  },
 ];
 
 class HostRebindRejection extends Error {
