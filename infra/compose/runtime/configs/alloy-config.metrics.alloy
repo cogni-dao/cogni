@@ -843,22 +843,23 @@ prometheus.relabel "k8s_container_metrics" {
 }
 
 // =============================================================================
-// KPI allowlist: the only series that leave the VM (Grafana Cloud free tier)
+// Reader allowlist: the only series that leave the VM (Grafana Cloud free tier)
 // =============================================================================
 //
 // Grafana Cloud bills active series × samples per minute over 10k (2026-12: 36.2k billable, $170/mo).
-// Only these names have a reader: the operator goal calculators (substrate.host-pressure@1,
-// fleet.lane-metrics@1, fleet.substrate-routes@1, http.requests@1), the analytics summary
-// (http_requests_total, ai_llm_tokens_total), the database recovery actuator (probe_success) and
-// scripts/vm-health-snapshot.mjs (node_memory_*, container_memory_*). Every other series is dropped
-// here, after each job's own relabel, so a new metric ships only when a reader is added to this list.
-// Every scrape runs at 60s: one sample per minute is the free-tier rate. Owner: task.5343.
+// A series ships only when something reads it: the operator goal calculators and Mimir adapters
+// (nodes/operator/app/src), the Grafana alert rules and dashboards (infra/grafana/alerts, dashboards)
+// and scripts/vm-health-snapshot.mjs. tests/ci-invariants/metrics-reader-allowlist.spec.ts fails when
+// one of those readers names a series this rule drops, so a new metric ships in the PR that reads it.
+// Latency histograms ship only for the operator's own app_metrics job; the node-lanes copy (6.5k
+// series) has no reader. Every scrape runs at 60s: one sample per minute. Owner: task.5343.
 prometheus.relabel "kpi_allowlist" {
   forward_to = [prometheus.remote_write.grafana_cloud.receiver]
 
   rule {
-    source_labels = ["__name__"]
-    regex         = "(up|http_requests_total|ai_llm_tokens_total|probe_success|node_cpu_seconds_total|node_memory_(MemAvailable|MemTotal|SwapFree|SwapTotal)_bytes|node_filesystem_(avail|size)_bytes|node_pressure_io_waiting_seconds_total|node_vmstat_pswpin|node_k3s_kine_state_db_bytes|container_memory_(rss|swap|failures_total))"
+    source_labels = ["__name__", "job"]
+    separator     = ";"
+    regex         = "(up|http_requests_total|ai_llm_tokens_total|probe_success|probe_duration_seconds|pg_up|pg_settings_max_connections|pg_stat_database_numbackends|pg_stat_database_temp_bytes|apiserver_storage_db_total_size_in_bytes|cogni_reliability_v1_[a-z_]+|node_cpu_seconds_total|node_memory_(MemAvailable|MemTotal|SwapFree|SwapTotal)_bytes|node_filesystem_(avail|size)_bytes|node_filesystem_files(_free)?|node_pressure_io_waiting_seconds_total|node_vmstat_(pswpin|pgmajfault)|node_k3s_kine_state_db_bytes|container_memory_(rss|swap|failures_total)|container_oom_events_total);.*|http_request_duration_ms_(bucket|sum|count);prometheus\\.scrape\\.app_metrics"
     action        = "keep"
   }
 }
