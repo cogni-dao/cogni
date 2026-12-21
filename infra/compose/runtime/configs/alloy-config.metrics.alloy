@@ -299,14 +299,14 @@ prometheus.scrape "app_metrics" {
     {"__address__" = "host.docker.internal:30000"},
   ]
   forward_to      = [prometheus.relabel.app_metrics.receiver]
-  scrape_interval = "15s"
+  scrape_interval = "60s"
   scrape_timeout  = "10s"
   metrics_path    = "/api/metrics"
   bearer_token    = sys.env("METRICS_TOKEN")
 }
 
 prometheus.relabel "app_metrics" {
-  forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+  forward_to = [prometheus.relabel.kpi_allowlist.receiver]
 
   // Add env label so deadman alerts can scope to preview|production
   rule {
@@ -371,7 +371,7 @@ prometheus.scrape "node_lanes" {
   targets                  = discovery.relabel.node_lanes.output
   job_name                 = "node-lanes"
   forward_to               = [prometheus.relabel.node_lanes.receiver]
-  scrape_interval          = "30s"
+  scrape_interval          = "60s"
   scrape_timeout           = "15s"
   bearer_token             = sys.env("METRICS_TOKEN")
   honor_labels             = false
@@ -386,7 +386,7 @@ prometheus.scrape "node_lanes" {
 // A lane is tenant code. Drop tenant series named like platform series: host, probe and database health
 // rules read those names by `env`, and a lane's target labels carry a real env.
 prometheus.relabel "node_lanes" {
-  forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+  forward_to = [prometheus.relabel.kpi_allowlist.receiver]
 
   rule {
     source_labels = ["__name__"]
@@ -411,13 +411,13 @@ prometheus.relabel "node_lanes" {
 prometheus.scrape "worker_metrics" {
   targets         = [{"__address__" = "host.docker.internal:30900"}]
   forward_to      = [prometheus.relabel.worker_metrics.receiver]
-  scrape_interval = "15s"
+  scrape_interval = "60s"
   scrape_timeout  = "10s"
   metrics_path    = "/metrics"
 }
 
 prometheus.relabel "worker_metrics" {
-  forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+  forward_to = [prometheus.relabel.kpi_allowlist.receiver]
 
   rule {
     target_label = "env"
@@ -439,13 +439,13 @@ prometheus.relabel "worker_metrics" {
 prometheus.scrape "openfga_metrics" {
   targets         = [{"__address__" = "openfga:2112"}]
   forward_to      = [prometheus.relabel.openfga_metrics.receiver]
-  scrape_interval = "15s"
+  scrape_interval = "60s"
   scrape_timeout  = "10s"
   metrics_path    = "/metrics"
 }
 
 prometheus.relabel "openfga_metrics" {
-  forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+  forward_to = [prometheus.relabel.kpi_allowlist.receiver]
 
   rule {
     source_labels = ["__name__"]
@@ -506,7 +506,7 @@ prometheus.exporter.unix "default" {
 prometheus.scrape "cadvisor" {
   targets         = prometheus.exporter.cadvisor.default.targets
   forward_to      = [prometheus.relabel.infra_metrics.receiver]
-  scrape_interval = "30s"
+  scrape_interval = "60s"
   scrape_timeout  = "10s"
   job_name        = "cadvisor"
 }
@@ -514,7 +514,7 @@ prometheus.scrape "cadvisor" {
 prometheus.scrape "node" {
   targets         = prometheus.exporter.unix.default.targets
   forward_to      = [prometheus.relabel.infra_metrics.receiver]
-  scrape_interval = "30s"
+  scrape_interval = "60s"
   scrape_timeout  = "10s"
   job_name        = "node"
 }
@@ -599,7 +599,7 @@ prometheus.exporter.postgres "default" {
 prometheus.scrape "postgres" {
   targets         = prometheus.exporter.postgres.default.targets
   forward_to      = [prometheus.relabel.infra_metrics.receiver]
-  scrape_interval = "30s"
+  scrape_interval = "60s"
   scrape_timeout  = "10s"
   job_name        = "postgres"
 }
@@ -617,7 +617,7 @@ local.file "substrate_host_identity" {
 }
 
 prometheus.relabel "infra_metrics" {
-  forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+  forward_to = [prometheus.relabel.kpi_allowlist.receiver]
 
   // Keep only allowlisted metric names (+ up for deadman alerts)
   rule {
@@ -764,7 +764,7 @@ prometheus.scrape "kubelet_cadvisor" {
   forward_to      = [prometheus.relabel.k8s_container_metrics.receiver]
   scheme          = "https"
   metrics_path    = "/metrics/cadvisor"
-  scrape_interval = "30s"
+  scrape_interval = "60s"
   scrape_timeout  = "10s"
   job_name        = "kubelet_cadvisor"
 
@@ -776,7 +776,7 @@ prometheus.scrape "kubelet_cadvisor" {
 }
 
 prometheus.relabel "k8s_container_metrics" {
-  forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+  forward_to = [prometheus.relabel.kpi_allowlist.receiver]
 
   // Same resource families as the host stream; `up` proves the scrape itself.
   rule {
@@ -839,6 +839,27 @@ prometheus.relabel "k8s_container_metrics" {
   rule {
     regex  = "(id|image|name|pod|uid)"
     action = "labeldrop"
+  }
+}
+
+// =============================================================================
+// KPI allowlist: the only series that leave the VM (Grafana Cloud free tier)
+// =============================================================================
+//
+// Grafana Cloud bills active series × samples per minute over 10k (2026-12: 36.2k billable, $170/mo).
+// Only these names have a reader: the operator goal calculators (substrate.host-pressure@1,
+// fleet.lane-metrics@1, fleet.substrate-routes@1, http.requests@1), the analytics summary
+// (http_requests_total, ai_llm_tokens_total), the database recovery actuator (probe_success) and
+// scripts/vm-health-snapshot.mjs (node_memory_*, container_memory_*). Every other series is dropped
+// here, after each job's own relabel, so a new metric ships only when a reader is added to this list.
+// Every scrape runs at 60s: one sample per minute is the free-tier rate. Owner: task.5343.
+prometheus.relabel "kpi_allowlist" {
+  forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "(up|http_requests_total|ai_llm_tokens_total|probe_success|node_cpu_seconds_total|node_memory_(MemAvailable|MemTotal|SwapFree|SwapTotal)_bytes|node_filesystem_(avail|size)_bytes|node_pressure_io_waiting_seconds_total|node_vmstat_pswpin|node_k3s_kine_state_db_bytes|container_memory_(rss|swap|failures_total))"
+    action        = "keep"
   }
 }
 
