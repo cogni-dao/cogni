@@ -4,12 +4,12 @@
 /**
  * Module: `@tests/ci-invariants/metrics-reader-allowlist`
  * Purpose: Keep Grafana Cloud on the free tier: only series that a reader queries leave the VM, and every reader's series survives.
- * Scope: Static reads of the committed Alloy metrics config, the operator source, the Grafana alert rules and dashboards, and
+ * Scope: Static reads of the committed Alloy metrics config, the operator source, infra/grafana (alerts, dashboards, tofu rules), and
  *   scripts/vm-health-snapshot.mjs. Does not access the network, docker or Grafana.
  * Invariants:
  *   - EVERY_READ_SERIES_SHIPS: every metric selector (`name{`) a reader names passes the `kpi_allowlist` keep rule.
  *   - UNREAD_SERIES_DROP: series with no reader (node-lanes latency histograms, Node.js runtime gauges) are dropped.
- *   - ONE_SAMPLE_PER_MINUTE: every scrape runs at 60s; Grafana bills active series × samples per minute.
+ *   - ONE_SAMPLE_PER_MINUTE: scrapes run at 60s (host and Postgres exporters 30s, for the 120s evidence TTL); Grafana bills series × samples/min.
  *   - ALLOWLIST_IS_LAST: every job relabel forwards to the allowlist, and only the allowlist forwards to remote_write.
  * Side-effects: IO (reads committed files)
  * Links: task.5343, https://cognidao.org/knowledge/grafana-spend-cut-design, infra/compose/runtime/configs/alloy-config.metrics.alloy
@@ -27,13 +27,13 @@ const read = (relative: string): string =>
 const ALLOY = read("infra/compose/runtime/configs/alloy-config.metrics.alloy");
 const READERS = [
   "nodes/operator/app/src",
-  "infra/grafana/alerts",
-  "infra/grafana/dashboards",
+  "infra/grafana",
   "scripts/vm-health-snapshot.mjs",
 ];
-const READER_FILE = /\.(ts|tsx|mjs|json|ya?ml)$/;
-/** A PromQL vector selector: a snake_case metric name directly followed by `{`. */
-const SELECTOR = /(?<![\w$.])([a-z][a-z0-9]*(?:_[a-zA-Z0-9]+)+)\{/g;
+const READER_FILE = /\.(ts|tsx|mjs|json|ya?ml|tf)$/;
+/** A PromQL selector: a snake_case metric name directly followed by `{`, or a bare name with a range (`[5m]`, `[${WINDOW}]`). */
+const SELECTOR =
+  /(?<![\w$.])([a-z][a-z0-9]*(?:_[a-zA-Z0-9]+)+)(?:\{|\[(?:\d+[smhdw]|\$\{))/g;
 /** The one job whose latency histogram has a reader (`mimir.adapter.ts` latency templates, operator only). */
 const LATENCY_JOB = "prometheus.scrape.app_metrics";
 
@@ -103,12 +103,22 @@ describe("METRICS_READER_ALLOWLIST (task.5343)", () => {
     expect(ships("up", "node-lanes")).toBe(true);
   });
 
-  it("scrapes every target once a minute", () => {
-    const intervals = [
-      ...ALLOY.matchAll(/scrape_interval\s*=\s*"([^"]+)"/g),
-    ].map((m) => m[1]);
-    expect(intervals.length).toBeGreaterThan(0);
-    expect(new Set(intervals)).toEqual(new Set(["60s"]));
+  it("scrapes once a minute, host and Postgres exporters every 30s", () => {
+    const intervals = ALLOY.split('prometheus.scrape "')
+      .slice(1)
+      .map((block) => [
+        block.slice(0, block.indexOf('"')),
+        /scrape_interval\s*=\s*"([^"]+)"/.exec(
+          block.slice(0, block.indexOf("\n}\n"))
+        )?.[1],
+      ]);
+    expect(intervals.length).toBeGreaterThan(5);
+    for (const [job, interval] of intervals) {
+      // The reliability recording rules reject host/Postgres evidence older than evidenceTtlMs (120s).
+      expect(interval, job).toBe(
+        job === "node" || job === "postgres" ? "30s" : "60s"
+      );
+    }
   });
 
   it("puts the allowlist between every job relabel and remote_write", () => {

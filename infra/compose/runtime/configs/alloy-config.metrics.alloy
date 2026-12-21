@@ -514,7 +514,7 @@ prometheus.scrape "cadvisor" {
 prometheus.scrape "node" {
   targets         = prometheus.exporter.unix.default.targets
   forward_to      = [prometheus.relabel.infra_metrics.receiver]
-  scrape_interval = "60s"
+  scrape_interval = "30s"
   scrape_timeout  = "10s"
   job_name        = "node"
 }
@@ -599,7 +599,7 @@ prometheus.exporter.postgres "default" {
 prometheus.scrape "postgres" {
   targets         = prometheus.exporter.postgres.default.targets
   forward_to      = [prometheus.relabel.infra_metrics.receiver]
-  scrape_interval = "60s"
+  scrape_interval = "30s"
   scrape_timeout  = "10s"
   job_name        = "postgres"
 }
@@ -848,18 +848,20 @@ prometheus.relabel "k8s_container_metrics" {
 //
 // Grafana Cloud bills active series × samples per minute over 10k (2026-12: 36.2k billable, $170/mo).
 // A series ships only when something reads it: the operator goal calculators and Mimir adapters
-// (nodes/operator/app/src), the Grafana alert rules and dashboards (infra/grafana/alerts, dashboards)
+// (nodes/operator/app/src), the Grafana alert rules and dashboards (infra/grafana alerts, dashboards and tofu recording rules)
 // and scripts/vm-health-snapshot.mjs. tests/ci-invariants/metrics-reader-allowlist.spec.ts fails when
 // one of those readers names a series this rule drops, so a new metric ships in the PR that reads it.
 // Latency histograms ship only for the operator's own app_metrics job; the node-lanes copy (6.5k
-// series) has no reader. Every scrape runs at 60s: one sample per minute. Owner: task.5343.
+// series) has no reader. Scrapes run at 60s (one sample per minute), except the host and Postgres
+// exporters at 30s: the Grafana reliability recording rules (infra/grafana/synthetic/main.tf) reject
+// evidence older than evidenceTtlMs (120s), and 30s keeps that slack. Owner: task.5343.
 prometheus.relabel "kpi_allowlist" {
   forward_to = [prometheus.remote_write.grafana_cloud.receiver]
 
   rule {
     source_labels = ["__name__", "job"]
     separator     = ";"
-    regex         = "(up|http_requests_total|ai_llm_tokens_total|probe_success|probe_duration_seconds|pg_up|pg_settings_max_connections|pg_stat_database_numbackends|pg_stat_database_temp_bytes|apiserver_storage_db_total_size_in_bytes|cogni_reliability_v1_[a-z_]+|node_cpu_seconds_total|node_memory_(MemAvailable|MemTotal|SwapFree|SwapTotal)_bytes|node_filesystem_(avail|size)_bytes|node_filesystem_files(_free)?|node_pressure_io_waiting_seconds_total|node_vmstat_(pswpin|pgmajfault)|node_k3s_kine_state_db_bytes|container_memory_(rss|swap|failures_total)|container_oom_events_total);.*|http_request_duration_ms_(bucket|sum|count);prometheus\\.scrape\\.app_metrics"
+    regex         = "(up|http_requests_total|ai_llm_tokens_total|probe_success|probe_duration_seconds|pg_up|pg_settings_max_connections|pg_stat_database_numbackends|pg_stat_database_temp_bytes|pg_stat_database_blks_read|apiserver_storage_db_total_size_in_bytes|cogni_reliability_v1_[a-z_]+|node_cpu_seconds_total|node_memory_(MemAvailable|MemTotal|SwapFree|SwapTotal)_bytes|node_filesystem_(avail|size)_bytes|node_filesystem_files(_free)?|node_pressure_io_(waiting|stalled)_seconds_total|node_vmstat_(pswpin|pgmajfault)|node_k3s_kine_state_db_bytes|container_memory_(rss|swap|failures_total)|container_oom_events_total);.*|http_request_duration_ms_(bucket|sum|count);prometheus\\.scrape\\.app_metrics"
     action        = "keep"
   }
 }
