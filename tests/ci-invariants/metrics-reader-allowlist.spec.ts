@@ -28,7 +28,8 @@ const ALLOY = read("infra/compose/runtime/configs/alloy-config.metrics.alloy");
 const READERS = [
   "nodes/operator/app/src",
   "infra/grafana",
-  "scripts/vm-health-snapshot.mjs",
+  "packages",
+  "scripts",
 ];
 const READER_FILE = /\.(ts|tsx|mjs|json|ya?ml|tf)$/;
 /** A PromQL selector: a snake_case metric name directly followed by `{`, or a bare name with a range (`[5m]`, `[${WINDOW}]`). */
@@ -47,6 +48,8 @@ function files(relative: string): string[] {
         READER_FILE.test(entry) &&
         !/\.(test|spec)\.[tj]sx?$/.test(entry) &&
         !entry.includes("/migrations/") &&
+        !entry.includes("node_modules") &&
+        !entry.includes("/dist/") &&
         statSync(path.join(REPO_ROOT, entry)).isFile()
     );
 }
