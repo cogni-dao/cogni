@@ -141,7 +141,7 @@ describe("VM service resource attribution (story.5084)", () => {
     expect(k8s).toContain('replacement  = "k8s"');
     expect(k8s).toContain('regex  = "(id|image|name|pod|uid)"');
     expect(k8s).toContain(
-      "forward_to = [prometheus.remote_write.grafana_cloud.receiver]"
+      "forward_to = [prometheus.relabel.kpi_allowlist.receiver]"
     );
     for (const family of [
       "container_memory_working_set_bytes",
