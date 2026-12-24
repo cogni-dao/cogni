@@ -26,6 +26,7 @@ const REPO_ROOT = fileURLToPath(
 );
 const LINKS_FILE = `${REPO_ROOT}nodes/operator/.cogni/service-links.yaml`;
 const NODE_TEMPLATE_ID = "b927a9dd-6132-4fc9-a51e-e3cee2568e3c";
+const POLY_ID = "4b06359a-a859-4399-888e-a8c7a6696f7e";
 
 const doc = parseYaml(fs.readFileSync(LINKS_FILE, "utf8")) as Record<
   string,
@@ -33,12 +34,17 @@ const doc = parseYaml(fs.readFileSync(LINKS_FILE, "utf8")) as Record<
 >;
 
 describe("service-links.yaml (task.5448)", () => {
-  it("lists node-template for candidate-a and production, nothing for preview", () => {
+  it("lists node-template and poly for candidate-a and production, nothing for preview", () => {
     expect(parseServiceLinks(doc, "candidate-a")).toEqual([
       {
         alias: "node-template",
         nodeId: NODE_TEMPLATE_ID,
         origin: "https://node-template-test.cognidao.org",
+      },
+      {
+        alias: "poly",
+        nodeId: POLY_ID,
+        origin: "https://poly-test.cognidao.org",
       },
     ]);
     expect(parseServiceLinks(doc, "production")).toEqual([
@@ -46,6 +52,11 @@ describe("service-links.yaml (task.5448)", () => {
         alias: "node-template",
         nodeId: NODE_TEMPLATE_ID,
         origin: "https://node-template.cognidao.org",
+      },
+      {
+        alias: "poly",
+        nodeId: POLY_ID,
+        origin: "https://poly.cognidao.org",
       },
     ]);
     expect(parseServiceLinks(doc, "preview")).toEqual([]);

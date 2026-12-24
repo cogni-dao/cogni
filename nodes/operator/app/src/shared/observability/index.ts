@@ -135,10 +135,11 @@ export const EVENT_NAMES = {
   // code only. Never the token, and never a claim of a token that did not verify.
   NODE_DEPLOY_SELECTION_READ: "node_deploy_selection_read",
   NODE_DEPLOY_SELECTION_REFUSED: "node_deploy_selection_refused",
-  // Work-item & artifact merge gate: enrollment, readiness check, and receipt persistence audit.
+  // Work-item & artifact merge gate: enrollment, readiness read, check, and receipt persistence audit.
   VCS_MERGE_GATE_ENROLLED: "vcs.merge_gate.enrolled",
   VCS_MERGE_GATE_CHECK: "vcs.merge_gate.check",
   VCS_MERGE_RECEIPT_PERSIST_FAILED: "vcs.merge_receipt.persist_failed",
+  WORK_ITEMS_MERGE_READINESS_READ: "work.items.merge_readiness_read",
 } as const;
 
 export type EventName = (typeof EVENT_NAMES)[keyof typeof EVENT_NAMES];
