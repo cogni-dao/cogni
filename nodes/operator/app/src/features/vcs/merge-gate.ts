@@ -75,11 +75,15 @@ export function evaluateWorkGateReceipt(input: {
   readonly expectedHeadSha: string;
 }): MergeGateRejection | null {
   const { receipt } = input;
-  if (
-    receipt.nodeId &&
-    input.expectedNodeId &&
-    receipt.nodeId !== input.expectedNodeId
-  ) {
+  if (!input.expectedNodeId) {
+    return {
+      status: 422,
+      errorCode: "work_gate_receipt_mismatch",
+      error: "expectedNodeId is required to validate readiness receipt",
+      details: { workItemId: input.expectedWorkItemId },
+    };
+  }
+  if (receipt.nodeId !== input.expectedNodeId) {
     return {
       status: 422,
       errorCode: "work_gate_receipt_mismatch",
@@ -142,6 +146,7 @@ export type CandidateReleaseCheckStatus =
  */
 export function evaluateCandidateReleaseGate(input: {
   readonly receipts: readonly MergeReadinessReceipt[];
+  readonly expectedReceiptCount?: number | undefined;
   readonly requireCandidateRelease: boolean;
   readonly isOperatorSelf: boolean;
   readonly candidateReleaseServed: boolean | undefined;
@@ -155,8 +160,10 @@ export function evaluateCandidateReleaseGate(input: {
   if (input.isOperatorSelf) {
     return { checked: "unsupported_operator_self", rejection: null };
   }
+  const expectedCount = input.expectedReceiptCount ?? input.receipts.length;
   const allNa =
     input.receipts.length > 0 &&
+    input.receipts.length === expectedCount &&
     input.receipts.every((r) => r.artifacts.validation?.allRowsNa === true);
   if (allNa) {
     return { checked: "skipped_all_na", rejection: null };

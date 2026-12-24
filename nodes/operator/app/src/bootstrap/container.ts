@@ -1587,6 +1587,8 @@ function createContainer(): Container {
     workItemArtifacts,
     workItemSessions,
     workMergeReadiness: createHttpWorkMergeReadiness({
+      service: MERGE_GATE_SERVICE,
+      scope: MERGE_GATE_SCOPE,
       findTargetOrigin: (targetNodeId) =>
         findServiceLinkTarget(targetNodeId)?.origin,
       authorizationHeader: async (request) => {
@@ -1599,9 +1601,9 @@ function createContainer(): Container {
           throw new Error("merge_gate_signer_unavailable");
         }
         return signerResult.signer.authorizationHeader({
-          service: MERGE_GATE_SERVICE,
+          service: request.service,
           audienceNodeId: request.audienceNodeId,
-          scope: MERGE_GATE_SCOPE,
+          scope: request.scope,
         });
       },
     }),

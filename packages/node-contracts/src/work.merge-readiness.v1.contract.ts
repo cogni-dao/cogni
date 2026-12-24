@@ -3,83 +3,101 @@
 
 /**
  * Module: `@cogni/node-contracts/work.merge-readiness.v1`
- * Purpose: Wire contract for work-item and artifact merge-readiness receipts.
+ * Purpose: Wire contract for work-item and artifact merge-readiness receipts matching `node-template` PR #559.
  * Scope: Pure Zod schemas and inferred TypeScript types. Does not perform IO or evaluate readiness rules.
  * Invariants:
- *   - CONTRACTS_ARE_TRUTH: producer (node or operator in-process evaluator) and consumer
- *     (POST /api/v1/vcs/merge) validate receipts against one schema.
+ *   - CONTRACTS_ARE_TRUTH: producer (`node-template` or operator in-process evaluator) and consumer
+ *     (`POST /api/v1/vcs/merge`) validate receipts against one exact wire schema.
  *   - EXACT_SHA_AND_PR_BINDING: receipts bind `workItemId`, `prUrl`, and 40-hex `headSha`,
- *     summarized by a 64-hex SHA-256 `readinessDigest`.
+ *     summarized by a 64-hex SHA-256 `readinessDigest` over canonical sorted-key JSON.
  * Side-effects: none
  * Links: nodes/operator/app/src/app/api/v1/vcs/merge/route.ts,
  *   nodes/operator/app/src/adapters/server/vcs/http-work-merge-readiness.ts
  * @public
  */
 
-// CD10 SEAM (2026-12-24): once `node-template` publishes the next `@cogni-dao/work-items`
-// release exporting `./merge-readiness`, swap these definitions to re-export/import directly
-// from `@cogni-dao/work-items/merge-readiness`.
+/**
+ * CD10 SEAM (bounded, 2026-12-24):
+ *   Owner: operator platform / merge-gate lane (`task.5549`).
+ *   Expiry: 2027-01-31.
+ *   Closing proof: `nodes/operator/app` bumps `@cogni/work-items` to the published release
+ *     exporting `./merge-readiness`, and these schemas are replaced with re-exports from
+ *     `@cogni/work-items/merge-readiness`.
+ */
 
+import { parsePullRequestUrl } from "@cogni/work-items";
 import { z } from "zod";
 
 export const MERGE_READINESS_CONTRACT_VERSION =
   "work.merge-readiness.v1" as const;
 
-const hexSha40Schema = z.string().regex(/^[0-9a-fA-F]{40}$/);
-const hexDigest64Schema = z.string().regex(/^[0-9a-f]{64}$/);
+const GIT_SHA_40 = /^[0-9a-f]{40}$/i;
 
 export const MergeReadinessArtifactRefSchema = z.object({
-  id: z.string().min(1),
-  seq: z.number().int().nonnegative(),
-  kind: z.string().min(1),
-  outcome: z.string().min(1).optional(),
-  grade: z.string().min(1).optional(),
-  prUrl: z.string().url().optional(),
-  headSha: hexSha40Schema.optional(),
+  id: z.string(),
+  seq: z.number().int(),
+  verdict: z.string(),
+  subject: z.string().optional(),
+  passGrade: z.boolean().optional(),
   allRowsNa: z.boolean().optional(),
-  author: z.string().min(1).optional(),
-  createdAt: z.string().min(1).optional(),
+  author: z.string(),
+  runId: z.string().optional(),
+  runKind: z.string().optional(),
+  createdAt: z.string(),
+  inheritedFromItemId: z.string().optional(),
 });
 
 export const MergeReadinessMissingSchema = z.object({
-  code: z.string().min(1),
-  message: z.string().min(1),
-  artifactKind: z.string().min(1).optional(),
+  code: z.string(),
+  detail: z.string(),
 });
 
 export const MergeReadinessWorkAuthorSchema = z.object({
-  author: z.string().min(1),
-  source: z.enum(["history", "artifact", "item", "unknown"]).optional(),
+  actor: z.string(),
+  actorKind: z.string().optional(),
+  runId: z.string().optional(),
+  runKind: z.string().optional(),
 });
 
 export const MergeReadinessReceiptSchema = z.object({
-  contract: z
-    .literal(MERGE_READINESS_CONTRACT_VERSION)
-    .default(MERGE_READINESS_CONTRACT_VERSION),
+  contractVersion: z.literal(MERGE_READINESS_CONTRACT_VERSION),
   ok: z.boolean(),
-  nodeId: z.string().min(1),
-  workItemId: z.string().min(1),
-  workItemStatus: z.string().min(1).optional(),
-  workItemType: z.string().min(1).optional(),
-  workItemRevision: z.number().int().nonnegative().optional(),
-  prUrl: z.string().url(),
-  prRole: z.enum(["primary", "secondary"]).optional(),
-  headSha: hexSha40Schema,
-  readinessDigest: hexDigest64Schema,
-  missing: z.array(MergeReadinessMissingSchema),
-  artifacts: z.object({
-    triage: MergeReadinessArtifactRefSchema.nullable().optional(),
-    designReview: MergeReadinessArtifactRefSchema.nullable().optional(),
-    implementationReview: MergeReadinessArtifactRefSchema.nullable().optional(),
-    validation: MergeReadinessArtifactRefSchema.nullable().optional(),
+  nodeId: z.string(),
+  workItemId: z.string(),
+  workItemRevision: z.number().int(),
+  status: z.string(),
+  prUrl: z.string(),
+  headSha: z.string(),
+  workAuthor: MergeReadinessWorkAuthorSchema.nullable(),
+  evaluation: z.object({
+    scores: z.record(z.string(), z.unknown()).nullable(),
+    rankScore: z.number().nullable(),
+    movesCount: z.number().int().nonnegative(),
   }),
-  workAuthors: z.array(MergeReadinessWorkAuthorSchema).default([]),
-  evaluatedAt: z.string().min(1).optional(),
+  artifacts: z.object({
+    triage: MergeReadinessArtifactRefSchema.optional(),
+    design_review: MergeReadinessArtifactRefSchema.optional(),
+    implementation_review: MergeReadinessArtifactRefSchema.optional(),
+    validation: MergeReadinessArtifactRefSchema.optional(),
+  }),
+  missing: z.array(MergeReadinessMissingSchema),
+  readinessDigest: z.string().regex(/^[0-9a-f]{64}$/),
 });
 
 export const MergeReadinessQuerySchema = z.object({
-  prUrl: z.string().url(),
-  headSha: hexSha40Schema,
+  prUrl: z
+    .string()
+    .trim()
+    .transform((value) => value.replace(/\/+$/, ""))
+    .refine((value) => parsePullRequestUrl(value) !== undefined, {
+      message:
+        "prUrl must be a valid https://github.com/<owner>/<repo>/pull/<number> URL",
+    }),
+  headSha: z
+    .string()
+    .trim()
+    .regex(GIT_SHA_40, "headSha must be a 40-hex commit SHA")
+    .transform((value) => value.toLowerCase()),
 });
 
 export type MergeReadinessArtifactRef = z.infer<

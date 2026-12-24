@@ -62,14 +62,24 @@ export const GET = wrapRouteHandlerWithLogging<{
     });
 
     if (!result.ok) {
+      if (result.reason === "invalid_input") {
+        return NextResponse.json(
+          { error: result.message, errorCode: "invalid_input" },
+          { status: 400 }
+        );
+      }
       if (result.reason === "not_found") {
         return NextResponse.json(
           { error: result.message, errorCode: "not_found" },
           { status: 404 }
         );
       }
+      const errorCode =
+        result.errorCode === "artifacts_truncated"
+          ? "artifacts_truncated"
+          : "merge_readiness_unavailable";
       return NextResponse.json(
-        { error: result.message, errorCode: "merge_readiness_unavailable" },
+        { error: result.message, errorCode },
         { status: 503 }
       );
     }

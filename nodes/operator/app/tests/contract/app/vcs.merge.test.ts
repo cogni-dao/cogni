@@ -261,26 +261,40 @@ describe("POST /api/v1/vcs/merge", () => {
     overrides: Partial<MergeReadinessReceipt> = {}
   ): MergeReadinessReceipt {
     return {
-      contract: "work.merge-readiness.v1",
+      contractVersion: "work.merge-readiness.v1",
       ok: true,
       nodeId: NODE_ID,
       workItemId: "task.1001",
-      workItemStatus: "needs_merge",
+      workItemRevision: 3,
+      status: "needs_merge",
       prUrl: `https://github.com/Cogni-DAO/${NODE_SLUG}/pull/42`,
       headSha: "0123456789012345678901234567890123456789",
-      readinessDigest: "d".repeat(64),
-      missing: [],
+      workAuthor: { actor: "actor:agent-1", actorKind: "ai" },
+      evaluation: {
+        scores: {
+          goal: { v: 4 },
+          time: { v: 3 },
+          unblocks: { v: 4 },
+          ease: { v: 3 },
+          confidence: { v: 4 },
+          agent: { v: 5 },
+        },
+        rankScore: 4,
+        movesCount: 1,
+      },
       artifacts: {
         validation: {
           id: "val-1",
           seq: 5,
-          kind: "validation",
-          outcome: "pass",
-          grade: "pass",
+          verdict: "pass",
+          passGrade: true,
           allRowsNa: false,
+          author: "actor:validator",
+          createdAt: "2026-12-24T00:00:00Z",
         },
       },
-      workAuthors: [{ author: "actor:agent-1", source: "history" }],
+      missing: [],
+      readinessDigest: "d".repeat(64),
       ...overrides,
     };
   }
@@ -669,11 +683,11 @@ describe("POST /api/v1/vcs/merge", () => {
       ok: true,
       receipt: makeReceipt({
         ok: false,
-        workItemStatus: "needs_design_review",
+        status: "needs_design_review",
         missing: [
           {
-            code: "status_not_needs_merge",
-            message: "primary PR requires status 'needs_merge'",
+            code: "status_not_ready",
+            detail: "primary PR requires status needs_merge",
           },
         ],
       }),
@@ -689,8 +703,8 @@ describe("POST /api/v1/vcs/merge", () => {
     expect(body.workItemId).toBe("task.1001");
     expect(body.missing).toEqual([
       {
-        code: "status_not_needs_merge",
-        message: "primary PR requires status 'needs_merge'",
+        code: "status_not_ready",
+        detail: "primary PR requires status needs_merge",
       },
     ]);
     expect(fakeVcs.mergePr).not.toHaveBeenCalled();
@@ -724,10 +738,11 @@ describe("POST /api/v1/vcs/merge", () => {
           validation: {
             id: "val-na",
             seq: 5,
-            kind: "validation",
-            outcome: "pass",
-            grade: "pass",
+            verdict: "pass",
+            passGrade: true,
             allRowsNa: true,
+            author: "actor:validator",
+            createdAt: "2026-12-24T00:00:00Z",
           },
         },
       }),
@@ -784,6 +799,12 @@ describe("POST /api/v1/vcs/merge", () => {
         gateOutcome: "passed",
         candidateReleaseChecked: "served",
         workItemIds: ["task.1001"],
+        workAuthors: [
+          {
+            workItemId: "task.1001",
+            workAuthor: { actor: "actor:agent-1", actorKind: "ai" },
+          },
+        ],
         readinessDigests: ["d".repeat(64)],
         waived: false,
       })

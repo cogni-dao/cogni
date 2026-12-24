@@ -9,8 +9,9 @@
  *   `vcs_merge_receipts`.
  * Scope: Interfaces and result types only. Zero I/O.
  * Invariants:
- *   - TYPED_FAILURES: every non-200 outcome is discriminated (`not_authorized`, `not_found`,
- *     `unavailable`, `invalid_response`) so the route maps strict vs advisory cleanly.
+ *   - TYPED_FAILURES: every non-200 outcome is discriminated (`invalid_input`,
+ *     `not_authorized`, `not_found`, `unavailable`, `invalid_response`) so the route
+ *     maps strict vs advisory cleanly.
  *   - NO_TOKEN_IN_PORT: signing stays inside the adapter.
  * Side-effects: none
  * Links: packages/node-contracts/src/work.merge-readiness.v1.contract.ts,
@@ -28,15 +29,21 @@ export interface CheckWorkMergeReadinessInput {
 }
 
 export type WorkMergeReadinessResult =
-  | { readonly ok: true; readonly receipt: MergeReadinessReceipt }
+  | {
+      readonly ok: true;
+      readonly receipt: MergeReadinessReceipt;
+      readonly workAuthorDegraded?: true | undefined;
+    }
   | {
       readonly ok: false;
       readonly reason:
+        | "invalid_input"
         | "not_authorized"
         | "not_found"
         | "unavailable"
         | "invalid_response";
       readonly status?: number | undefined;
+      readonly errorCode?: string | undefined;
       readonly message: string;
     };
 

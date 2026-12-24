@@ -19,10 +19,6 @@
  */
 
 import { MergeReadinessReceiptSchema } from "@cogni/node-contracts";
-import {
-  MERGE_GATE_SCOPE,
-  MERGE_GATE_SERVICE,
-} from "@/bootstrap/vcs/merge-gate-signer";
 import type {
   CheckWorkMergeReadinessInput,
   WorkMergeReadinessPort,
@@ -30,6 +26,8 @@ import type {
 } from "@/ports";
 
 export interface HttpWorkMergeReadinessDeps {
+  readonly service: string;
+  readonly scope: string;
   readonly findTargetOrigin: (nodeId: string) => string | undefined;
   readonly authorizationHeader: (request: {
     readonly service: string;
@@ -41,6 +39,11 @@ export interface HttpWorkMergeReadinessDeps {
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+const WORK_ITEM_ID_PATTERN = /^[a-z][a-z0-9._-]{0,127}$/i;
+
+function isSafeWorkItemId(id: string): boolean {
+  return WORK_ITEM_ID_PATTERN.test(id) && !id.includes("..");
+}
 
 export function createHttpWorkMergeReadiness(
   deps: HttpWorkMergeReadinessDeps
@@ -52,6 +55,15 @@ export function createHttpWorkMergeReadiness(
     async check(
       input: CheckWorkMergeReadinessInput
     ): Promise<WorkMergeReadinessResult> {
+      if (!isSafeWorkItemId(input.workItemId)) {
+        return {
+          ok: false,
+          reason: "invalid_input",
+          status: 400,
+          errorCode: "invalid_input",
+          message: `invalid workItemId '${input.workItemId}'`,
+        };
+      }
       const origin = deps.findTargetOrigin(input.nodeId);
       if (!origin) {
         return {
@@ -64,9 +76,9 @@ export function createHttpWorkMergeReadiness(
       let authHeader: string;
       try {
         authHeader = await deps.authorizationHeader({
-          service: MERGE_GATE_SERVICE,
+          service: deps.service,
           audienceNodeId: input.nodeId,
-          scope: MERGE_GATE_SCOPE,
+          scope: deps.scope,
         });
       } catch {
         return {
@@ -90,6 +102,7 @@ export function createHttpWorkMergeReadiness(
             Accept: "application/json",
             Authorization: authHeader,
           },
+          redirect: "error",
           signal: AbortSignal.timeout(timeoutMs),
         });
       } catch {

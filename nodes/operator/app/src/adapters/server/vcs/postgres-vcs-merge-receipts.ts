@@ -9,8 +9,10 @@
  * Scope: Reads and inserts only. Zero merge policy.
  * Invariants:
  *   - APPEND_ONLY_RECEIPTS: `insert` never updates or deletes existing rows.
- *   - SERVED_PHASES_ONLY: `hasServedCandidateRelease` counts only attempts in
- *     `active | proven | retiring | retired` for `env = 'candidate-a'`.
+ *   - SERVED_PHASES_ONLY: `hasServedCandidateRelease` counts only attempts that
+ *     actually activated (`activated_at IS NOT NULL`) or are in
+ *     `active | proven | retiring | retired` for `env = 'candidate-a'` (excludes
+ *     pre-activation `lost` attempts that never served).
  * Side-effects: IO (Postgres)
  * Links: nodes/operator/app/src/shared/db/vcs-merge-receipts.ts,
  *   nodes/operator/app/src/shared/db/node-workloads.ts
@@ -18,7 +20,7 @@
  */
 
 import type { Database } from "@cogni/db-client";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import type {
   CandidateReleaseServedPort,
   NewVcsMergeReceipt,
@@ -94,7 +96,10 @@ export function createPostgresCandidateReleaseServed(
             eq(nodeWorkloadReleases.nodeId, nodeId),
             eq(nodeWorkloadReleases.env, "candidate-a"),
             sql`lower(${nodeWorkloadReleases.sourceSha}) = ${sourceSha.toLowerCase()}`,
-            inArray(nodeWorkloadAttempts.phase, [...CANDIDATE_SERVED_PHASES])
+            or(
+              isNotNull(nodeWorkloadAttempts.activatedAt),
+              inArray(nodeWorkloadAttempts.phase, [...CANDIDATE_SERVED_PHASES])
+            )
           )
         )
         .limit(1);

@@ -245,8 +245,10 @@ export const POST = wrapRouteHandlerWithLogging(
     let waived = false;
     let waiverReason: string | null = null;
     const receipts: MergeReadinessReceipt[] = [];
-    const workAuthors: MergeReadinessWorkAuthor[] = [];
-    const seenAuthorKeys = new Set<string>();
+    const workAuthors: {
+      readonly workItemId: string;
+      readonly workAuthor: MergeReadinessWorkAuthor | null;
+    }[] = [];
     const readinessDigests: string[] = [];
 
     if (authzPath !== "env_manager") {
@@ -388,6 +390,15 @@ export const POST = wrapRouteHandlerWithLogging(
               EVENT_NAMES.VCS_MERGE_GATE_CHECK
             );
             if (policy.mode === "strict") {
+              if (readiness.reason === "invalid_input") {
+                return fail(
+                  400,
+                  "invalid_input",
+                  readiness.message,
+                  { ...prCtx, nodeId: resolvedNodeId, workItemId },
+                  { workItemId }
+                );
+              }
               if (readiness.reason === "not_authorized") {
                 return fail(
                   422,
@@ -406,9 +417,13 @@ export const POST = wrapRouteHandlerWithLogging(
                   { workItemId }
                 );
               }
+              const errorCode =
+                readiness.errorCode === "artifacts_truncated"
+                  ? "artifacts_truncated"
+                  : "merge_gate_unavailable";
               return fail(
                 503,
-                "merge_gate_unavailable",
+                errorCode,
                 readiness.message,
                 { ...prCtx, nodeId: resolvedNodeId, workItemId },
                 { workItemId }
@@ -421,13 +436,10 @@ export const POST = wrapRouteHandlerWithLogging(
           const { receipt } = readiness;
           receipts.push(receipt);
           readinessDigests.push(receipt.readinessDigest);
-          for (const author of receipt.workAuthors) {
-            const key = `${author.author}\0${author.source ?? ""}`;
-            if (!seenAuthorKeys.has(key)) {
-              seenAuthorKeys.add(key);
-              workAuthors.push(author);
-            }
-          }
+          workAuthors.push({
+            workItemId: receipt.workItemId,
+            workAuthor: receipt.workAuthor,
+          });
 
           const receiptRejection = evaluateWorkGateReceipt({
             receipt,
@@ -470,11 +482,15 @@ export const POST = wrapRouteHandlerWithLogging(
         }
 
         // Candidate-a release cross-check for sovereign nodes with non-`allRowsNa` receipts.
+        // Only skip as `skipped_all_na` when EVERY requested work item returned a receipt and all are N/A.
         if (receipts.length > 0) {
+          const allReceiptsReturnedAndNa =
+            receipts.length === requestedWorkItemIds.length &&
+            receipts.every((r) => r.artifacts.validation?.allRowsNa === true);
           const needsCandidateCheck =
             !isOperatorSelf &&
             policy.requireCandidateRelease &&
-            receipts.some((r) => r.artifacts.validation?.allRowsNa !== true);
+            !allReceiptsReturnedAndNa;
           let served: boolean | undefined;
           if (needsCandidateCheck) {
             try {
@@ -498,6 +514,7 @@ export const POST = wrapRouteHandlerWithLogging(
           if (served !== undefined || !needsCandidateCheck) {
             const candidateGate = evaluateCandidateReleaseGate({
               receipts,
+              expectedReceiptCount: requestedWorkItemIds.length,
               requireCandidateRelease: policy.requireCandidateRelease,
               isOperatorSelf,
               candidateReleaseServed: served,

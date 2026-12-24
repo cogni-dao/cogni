@@ -183,10 +183,12 @@ describe("POST /api/v1/nodes/[id]/merge-gate/enroll", () => {
     let capturedAuth = "";
     let capturedUrl = "";
     let capturedBody = "";
+    let capturedRedirect: RequestRedirect | undefined;
     globalThis.fetch = vi.fn(async (input, init) => {
       capturedUrl = String(input);
       capturedAuth = new Headers(init?.headers).get("authorization") ?? "";
       capturedBody = String(init?.body ?? "");
+      capturedRedirect = init?.redirect;
       return new Response(JSON.stringify({ status: "pending" }), {
         status: 201,
         headers: { "Content-Type": "application/json" },
@@ -195,6 +197,7 @@ describe("POST /api/v1/nodes/[id]/merge-gate/enroll", () => {
 
     const res = await postEnroll(TARGET_NODE_ID);
     expect(res.status).toBe(201);
+    expect(capturedRedirect).toBe("error");
     const body = await res.json();
     expect(mergeGateEnrollOperation.output.parse(body)).toEqual(
       expect.objectContaining({
@@ -228,5 +231,18 @@ describe("POST /api/v1/nodes/[id]/merge-gate/enroll", () => {
     ]);
     expect(serializedLogs).not.toContain(jwt);
     expect(serializedLogs).not.toContain(TEST_SEED_HEX);
+  });
+
+  it("parses upstream body on HTTP 409 instead of forcing pending", async () => {
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify({ status: "granted" }), {
+        status: 409,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    const res = await postEnroll(TARGET_NODE_ID);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.enrollmentStatus).toBe("granted");
   });
 });

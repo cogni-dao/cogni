@@ -302,11 +302,15 @@ export {
   type HttpWorkMergeReadinessDeps,
 } from "./vcs/http-work-merge-readiness";
 export {
+  canonicalizeJson,
+  computeReadinessDigest,
   createLocalWorkMergeReadiness,
   type EvaluateLocalReadinessInput,
   evaluateLocalWorkMergeReadiness,
   type LocalWorkMergeReadinessDeps,
-  normalizePrUrlForReadiness,
+  parseSpecRef,
+  prUrlsMatch,
+  resolveWorkAuthorFromHistory,
 } from "./vcs/local-work-merge-readiness";
 export {
   createPostgresCandidateReleaseServed,

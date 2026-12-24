@@ -225,6 +225,7 @@ export const POST = wrapRouteHandlerWithLogging<{
           Authorization: authHeader,
         },
         body: JSON.stringify({ scope: MERGE_GATE_SCOPE }),
+        redirect: "error",
         signal: AbortSignal.timeout(ENROLL_TIMEOUT_MS),
       });
     } catch {
@@ -282,8 +283,7 @@ export const POST = wrapRouteHandlerWithLogging<{
       );
     }
 
-    const enrollmentStatus =
-      upstream.status === 409 ? "pending" : parseEnrollmentStatus(upstreamBody);
+    const enrollmentStatus = parseEnrollmentStatus(upstreamBody);
     const httpStatus =
       enrollmentStatus === "granted" ||
       upstream.status === 200 ||

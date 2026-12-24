@@ -115,25 +115,40 @@ function makeReceipt(
   overrides: Partial<MergeReadinessReceipt> = {}
 ): MergeReadinessReceipt {
   return {
-    contract: "work.merge-readiness.v1",
+    contractVersion: "work.merge-readiness.v1",
     ok: true,
     nodeId: "11111111-1111-4111-8111-111111111111",
     workItemId: "task.1234",
+    workItemRevision: 5,
+    status: "needs_merge",
     prUrl: "https://github.com/cogni-dao/creative/pull/42",
     headSha: "a".repeat(40),
-    readinessDigest: "b".repeat(64),
-    missing: [],
+    workAuthor: { actor: "actor:agent-1", actorKind: "ai" },
+    evaluation: {
+      scores: {
+        goal: { v: 4 },
+        time: { v: 3 },
+        unblocks: { v: 4 },
+        ease: { v: 3 },
+        confidence: { v: 4 },
+        agent: { v: 5 },
+      },
+      rankScore: 4,
+      movesCount: 1,
+    },
     artifacts: {
       validation: {
         id: "val-1",
         seq: 4,
-        kind: "validation",
-        outcome: "pass",
-        grade: "pass",
+        verdict: "pass",
+        passGrade: true,
         allRowsNa: false,
+        author: "actor:validator",
+        createdAt: "2026-12-24T00:00:00Z",
       },
     },
-    workAuthors: [],
+    missing: [],
+    readinessDigest: "b".repeat(64),
     ...overrides,
   };
 }
@@ -194,13 +209,23 @@ describe("evaluateWorkGateReceipt", () => {
     ).toBe("work_gate_receipt_mismatch");
   });
 
+  it("fails closed when expectedNodeId is empty", () => {
+    expect(
+      evaluateWorkGateReceipt({
+        receipt: makeReceipt({ nodeId: "" }),
+        expectedNodeId: "",
+        expectedWorkItemId: "task.1234",
+        expectedPrUrl: "https://github.com/Cogni-DAO/Creative/pull/42/",
+        expectedHeadSha: "A".repeat(40),
+      })?.errorCode
+    ).toBe("work_gate_receipt_mismatch");
+  });
+
   it("rejects unmet receipt with missing details", () => {
     const r = evaluateWorkGateReceipt({
       receipt: makeReceipt({
         ok: false,
-        missing: [
-          { code: "validation_missing", message: "missing validation" },
-        ],
+        missing: [{ code: "validation_missing", detail: "missing validation" }],
       }),
       ...expected,
     });
@@ -211,7 +236,7 @@ describe("evaluateWorkGateReceipt", () => {
         details: expect.objectContaining({
           workItemId: "task.1234",
           missing: [
-            { code: "validation_missing", message: "missing validation" },
+            { code: "validation_missing", detail: "missing validation" },
           ],
         }),
       })
@@ -242,27 +267,39 @@ describe("evaluateCandidateReleaseGate", () => {
     ).toEqual({ checked: "unsupported_operator_self", rejection: null });
   });
 
-  it("skips when every receipt has validation.allRowsNa === true", () => {
+  it("skips when every expected receipt has validation.allRowsNa === true, not on partial receipts", () => {
     const naReceipt = makeReceipt({
       artifacts: {
         validation: {
           id: "val-na",
           seq: 4,
-          kind: "validation",
-          outcome: "pass",
-          grade: "pass",
+          verdict: "pass",
+          passGrade: true,
           allRowsNa: true,
+          author: "actor:validator",
+          createdAt: "2026-12-24T00:00:00Z",
         },
       },
     });
     expect(
       evaluateCandidateReleaseGate({
         receipts: [naReceipt],
+        expectedReceiptCount: 1,
         requireCandidateRelease: true,
         isOperatorSelf: false,
         candidateReleaseServed: false,
       })
     ).toEqual({ checked: "skipped_all_na", rejection: null });
+
+    expect(
+      evaluateCandidateReleaseGate({
+        receipts: [naReceipt],
+        expectedReceiptCount: 2,
+        requireCandidateRelease: true,
+        isOperatorSelf: false,
+        candidateReleaseServed: false,
+      }).checked
+    ).toBe("missing");
   });
 
   it("passes when served is true and rejects with 422 when missing", () => {
