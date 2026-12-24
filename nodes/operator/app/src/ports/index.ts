@@ -555,3 +555,11 @@ export type {
   WorkItemSessionRecord,
   WorkItemSessionStatus,
 } from "./work-item-session.port";
+export type {
+  CandidateReleaseServedPort,
+  CheckWorkMergeReadinessInput,
+  NewVcsMergeReceipt,
+  VcsMergeReceiptStore,
+  WorkMergeReadinessPort,
+  WorkMergeReadinessResult,
+} from "./work-merge-readiness.port";

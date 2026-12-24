@@ -297,6 +297,21 @@ export {
   GitHubVcsAdapter,
   type GitHubVcsAdapterConfig,
 } from "./vcs/github-vcs.adapter";
+export {
+  createHttpWorkMergeReadiness,
+  type HttpWorkMergeReadinessDeps,
+} from "./vcs/http-work-merge-readiness";
+export {
+  createLocalWorkMergeReadiness,
+  type EvaluateLocalReadinessInput,
+  evaluateLocalWorkMergeReadiness,
+  type LocalWorkMergeReadinessDeps,
+  normalizePrUrlForReadiness,
+} from "./vcs/local-work-merge-readiness";
+export {
+  createPostgresCandidateReleaseServed,
+  createPostgresVcsMergeReceiptStore,
+} from "./vcs/postgres-vcs-merge-receipts";
 
 // NOTE: PrivyOperatorWalletAdapter lives in @cogni/operator-wallet/adapters/privy.
 // @privy-io/node is heavy — lazy-import in container.ts only.

@@ -112,6 +112,7 @@ export * from "./users.ownership.v1.contract";
 export * from "./users.profile.v1.contract";
 export * from "./vcs.flight.v1.contract";
 export * from "./vcs.merge.v1.contract";
+export * from "./vcs.merge-gate-enroll.v1.contract";
 export * from "./vcs.push-token.v1.contract";
 export * from "./vcs.review.v1.contract";
 // ── VCS ─────────────────────────────────────────────────────────────────────
@@ -122,3 +123,4 @@ export * from "./work.items.delete.v1.contract";
 export * from "./work.items.get.v1.contract";
 export * from "./work.items.list.v1.contract";
 export * from "./work.items.patch.v1.contract";
+export * from "./work.merge-readiness.v1.contract";

@@ -2,8 +2,15 @@
 // SPDX-FileCopyrightText: 2026 Cogni-DAO
 
 import type { CiStatusResult } from "@cogni/ai-tools";
+import type { MergeReadinessReceipt } from "@cogni/node-contracts";
 import { describe, expect, it } from "vitest";
-import { classifyMergeFailure, evaluateMergeGate } from "./merge-gate";
+import {
+  classifyMergeFailure,
+  evaluateCandidateReleaseGate,
+  evaluateMergeGate,
+  evaluateWorkGateReceipt,
+  normalizeWorkItemIds,
+} from "./merge-gate";
 
 /** A green, mergeable PR on main — the only input that passes the gate. */
 function greenCi(overrides: Partial<CiStatusResult> = {}): CiStatusResult {
@@ -101,5 +108,181 @@ describe("classifyMergeFailure", () => {
     expect(classifyMergeFailure(405, "specific reason").error).toBe(
       "specific reason"
     );
+  });
+});
+
+function makeReceipt(
+  overrides: Partial<MergeReadinessReceipt> = {}
+): MergeReadinessReceipt {
+  return {
+    contract: "work.merge-readiness.v1",
+    ok: true,
+    nodeId: "11111111-1111-4111-8111-111111111111",
+    workItemId: "task.1234",
+    prUrl: "https://github.com/cogni-dao/creative/pull/42",
+    headSha: "a".repeat(40),
+    readinessDigest: "b".repeat(64),
+    missing: [],
+    artifacts: {
+      validation: {
+        id: "val-1",
+        seq: 4,
+        kind: "validation",
+        outcome: "pass",
+        grade: "pass",
+        allRowsNa: false,
+      },
+    },
+    workAuthors: [],
+    ...overrides,
+  };
+}
+
+describe("normalizeWorkItemIds", () => {
+  it("merges and deduplicates workItemId and workItemIds preserving order", () => {
+    expect(
+      normalizeWorkItemIds({
+        workItemId: " task.0001 ",
+        workItemIds: ["task.0002", "task.0001", "bug.0003", "  "],
+      })
+    ).toEqual(["task.0001", "task.0002", "bug.0003"]);
+  });
+});
+
+describe("evaluateWorkGateReceipt", () => {
+  const expected = {
+    expectedNodeId: "11111111-1111-4111-8111-111111111111",
+    expectedWorkItemId: "task.1234",
+    expectedPrUrl: "https://github.com/Cogni-DAO/Creative/pull/42/",
+    expectedHeadSha: "A".repeat(40),
+  };
+
+  it("passes a matching ok receipt (case-insensitive PR URL and SHA)", () => {
+    expect(
+      evaluateWorkGateReceipt({ receipt: makeReceipt(), ...expected })
+    ).toBeNull();
+  });
+
+  it("rejects mismatched nodeId, workItemId, prUrl, and headSha", () => {
+    expect(
+      evaluateWorkGateReceipt({
+        receipt: makeReceipt({
+          nodeId: "22222222-2222-4222-8222-222222222222",
+        }),
+        ...expected,
+      })?.errorCode
+    ).toBe("work_gate_receipt_mismatch");
+    expect(
+      evaluateWorkGateReceipt({
+        receipt: makeReceipt({ workItemId: "task.9999" }),
+        ...expected,
+      })?.errorCode
+    ).toBe("work_gate_receipt_mismatch");
+    expect(
+      evaluateWorkGateReceipt({
+        receipt: makeReceipt({
+          prUrl: "https://github.com/cogni-dao/creative/pull/99",
+        }),
+        ...expected,
+      })?.errorCode
+    ).toBe("work_gate_receipt_mismatch");
+    expect(
+      evaluateWorkGateReceipt({
+        receipt: makeReceipt({ headSha: "c".repeat(40) }),
+        ...expected,
+      })?.errorCode
+    ).toBe("work_gate_receipt_mismatch");
+  });
+
+  it("rejects unmet receipt with missing details", () => {
+    const r = evaluateWorkGateReceipt({
+      receipt: makeReceipt({
+        ok: false,
+        missing: [
+          { code: "validation_missing", message: "missing validation" },
+        ],
+      }),
+      ...expected,
+    });
+    expect(r).toEqual(
+      expect.objectContaining({
+        status: 422,
+        errorCode: "work_gate_unmet",
+        details: expect.objectContaining({
+          workItemId: "task.1234",
+          missing: [
+            { code: "validation_missing", message: "missing validation" },
+          ],
+        }),
+      })
+    );
+  });
+});
+
+describe("evaluateCandidateReleaseGate", () => {
+  it("skips when policy disables candidate release check", () => {
+    expect(
+      evaluateCandidateReleaseGate({
+        receipts: [makeReceipt()],
+        requireCandidateRelease: false,
+        isOperatorSelf: false,
+        candidateReleaseServed: false,
+      })
+    ).toEqual({ checked: "skipped_policy", rejection: null });
+  });
+
+  it("marks operator self as unsupported_operator_self without blocking", () => {
+    expect(
+      evaluateCandidateReleaseGate({
+        receipts: [makeReceipt()],
+        requireCandidateRelease: true,
+        isOperatorSelf: true,
+        candidateReleaseServed: false,
+      })
+    ).toEqual({ checked: "unsupported_operator_self", rejection: null });
+  });
+
+  it("skips when every receipt has validation.allRowsNa === true", () => {
+    const naReceipt = makeReceipt({
+      artifacts: {
+        validation: {
+          id: "val-na",
+          seq: 4,
+          kind: "validation",
+          outcome: "pass",
+          grade: "pass",
+          allRowsNa: true,
+        },
+      },
+    });
+    expect(
+      evaluateCandidateReleaseGate({
+        receipts: [naReceipt],
+        requireCandidateRelease: true,
+        isOperatorSelf: false,
+        candidateReleaseServed: false,
+      })
+    ).toEqual({ checked: "skipped_all_na", rejection: null });
+  });
+
+  it("passes when served is true and rejects with 422 when missing", () => {
+    expect(
+      evaluateCandidateReleaseGate({
+        receipts: [makeReceipt()],
+        requireCandidateRelease: true,
+        isOperatorSelf: false,
+        candidateReleaseServed: true,
+      })
+    ).toEqual({ checked: "served", rejection: null });
+
+    const missing = evaluateCandidateReleaseGate({
+      receipts: [makeReceipt()],
+      requireCandidateRelease: true,
+      isOperatorSelf: false,
+      candidateReleaseServed: false,
+    });
+    expect(missing.checked).toBe("missing");
+    expect(missing.rejection?.status).toBe(422);
+    expect(missing.rejection?.errorCode).toBe("candidate_release_missing");
   });
 });

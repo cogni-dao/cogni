@@ -86,3 +86,11 @@ payments_in:
 payments_out:
   steward_wallet:
     address: "0x070075F1389Ae1182aBac722B36CA12285d0c949"
+
+# Work-item & artifact merge-gate policy read from `main` by POST /api/v1/vcs/merge.
+# The operator catalog (`infra/catalog/operator.yaml`) declares `path_prefix: nodes/operator/`,
+# so `deriveCatalogRepoSpecPath` resolves this file as `nodes/operator/.cogni/repo-spec.yaml`.
+merge_gate:
+  mode: strict
+  require_candidate_release: true
+  allow_owner_waiver: true

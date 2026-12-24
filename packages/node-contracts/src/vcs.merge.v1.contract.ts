@@ -32,6 +32,17 @@ export const mergeOperation = {
      * the in-repo node → resolves to the parent monorepo). There is no `nodeId`-less lane.
      */
     nodeId: z.string().min(1),
+    /** Optional single work item id governing this PR. Merged + deduplicated with `workItemIds`. */
+    workItemId: z.string().min(1).max(128).optional(),
+    /** Optional list of work item ids governing this PR (multi-item PRs). */
+    workItemIds: z.array(z.string().min(1).max(128)).min(1).max(10).optional(),
+    /** Optional owner-only waiver (`node.administer`) bypassing the work-item gate with an audited reason. */
+    waiver: z
+      .object({
+        reason: z.string().trim().min(10).max(500),
+      })
+      .strict()
+      .optional(),
   }),
 
   /**
@@ -51,6 +62,10 @@ export const mergeOperation = {
       baseBranch: z.literal("main"),
       method: z.literal("squash"),
       message: z.string(),
+      workItemIds: z.array(z.string()).optional(),
+      policyMode: z.enum(["strict", "advisory", "off"]).optional(),
+      gateOutcome: z.string().optional(),
+      receiptId: z.string().optional(),
     })
     .refine((d) => d.merged !== d.enqueued, {
       message: "exactly one of `merged` | `enqueued` must be true",
