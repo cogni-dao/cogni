@@ -32,6 +32,7 @@
  *     title/tag rules, or moving a shelf (task.5204). The SET runs on the
  *     session-pinned branch connection inside `withBranch`, NEVER on
  *     `this.sql`, so the edit stays on `contrib/*` and reviewable.
+ *   - CITES_NEVER_MOVE_CONFIDENCE: cite/uncite never rewrite the cited row (knowledge-confidence-policy).
  *   - EDO atomic-batch methods (createEdoHypothesis/Decision/Outcome) open a
  *     contrib branch and apply entry + N citations + (for outcomes) confidence
  *     recompute in one Dolt commit on the branch. Mirrors EdoCapability's
@@ -678,19 +679,8 @@ async function applyEdit(input: {
     await conn.unsafe(
       `DELETE FROM citations WHERE citing_id = ${escapeValue(edit.citingId)} AND cited_id = ${escapeValue(edit.citedId)} AND citation_type = ${escapeValue(edit.citationType)}`
     );
-
-    // supports/contradicts affect the cited atom's confidence. Recompute only
-    // when that atom exists on the contribution branch; cross-plane work-item
-    // edges and main-only endpoints have no branch knowledge row to update.
-    if (
-      edit.citationType !== "tracks" &&
-      (edit.citationType === "supports" || edit.citationType === "contradicts")
-    ) {
-      const cited = await resolveCitationEndpoint(conn, mainSql, edit.citedId);
-      if (cited?.kind === "knowledge" && cited.onBranch) {
-        await recomputeConfidenceOnConn(conn, edit.citedId);
-      }
-    }
+    // CITES_NEVER_MOVE_CONFIDENCE (knowledge-confidence-policy): removing an edge
+    // never rewrites the cited row.
     return;
   }
 
@@ -723,7 +713,7 @@ async function applyEdit(input: {
         throw new CitationTargetNotFoundError(knowledgeId);
       }
     }
-    const { citedEndpoint } = await insertCitationRow({
+    await insertCitationRow({
       conn,
       mainSql,
       citingId: edit.citingId,
@@ -732,18 +722,9 @@ async function applyEdit(input: {
       context: edit.context,
       citedEndpoint: cited,
     });
-    // Recompute the cited row's confidence inside the branch so the reviewer
-    // sees the supports/contradicts effect pre-merge (mirrors the EDO outcome
-    // path). Skip when the target lives only on `main` (cross-plane cite,
-    // bug.5024): there is no branch row to UPDATE, and the edge recomputes on
-    // main's own write path. The edge itself is still recorded on the branch.
-    if (
-      citedEndpoint.kind === "knowledge" &&
-      citedEndpoint.onBranch &&
-      edit.citationType !== "tracks"
-    ) {
-      await recomputeConfidenceOnConn(conn, edit.citedId);
-    }
+    // CITES_NEVER_MOVE_CONFIDENCE (knowledge-confidence-policy): the edge is
+    // recorded on the branch and the cited row is not rewritten. A hypothesis
+    // applies accumulated edges at its next outcome write or validates/invalidates merge.
     return;
   }
 
