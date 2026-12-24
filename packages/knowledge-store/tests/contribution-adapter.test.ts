@@ -930,7 +930,7 @@ describe("DoltgresKnowledgeContributionAdapter", () => {
     expect(insert).toMatch(/,\s*NULL,/);
   });
 
-  it("applies a cite edit as a citations insert + cited-row confidence recompute", async () => {
+  it("applies a cite edit as a citations insert and never rewrites the cited row (CITES_NEVER_MOVE_CONFIDENCE)", async () => {
     const fake = new FakeSql();
 
     await adapterFor(fake).appendCommit({
@@ -956,12 +956,90 @@ describe("DoltgresKnowledgeContributionAdapter", () => {
           q.includes("'supports'")
       )
     ).toBe(true);
-    // the edge recomputes the cited row's confidence inside the branch
+    // knowledge-confidence-policy: a cite never rewrites the cited row.
+    expect(
+      fake.conn.queries.some((q) => q.startsWith("UPDATE knowledge SET"))
+    ).toBe(false);
+  });
+
+  it("applies an uncite edit as a citations delete and never rewrites the cited row", async () => {
+    const fake = new FakeSql();
+    const original = fake.conn.unsafe.bind(fake.conn);
+    fake.conn.unsafe = async (query: string) => {
+      if (query.startsWith("SELECT cited_id FROM citations")) {
+        fake.conn.queries.push(query);
+        return [{ cited_id: "oss-promptfoo" }];
+      }
+      return original(query);
+    };
+    await adapterFor(fake).appendCommit({
+      contributionId: "contrib-agent-1-abc123",
+      principal: { id: "agent-1", kind: "agent" },
+      message: "drop a stale link",
+      edits: [
+        {
+          op: "uncite",
+          citingId: "oss-cap-eval-harness",
+          citedId: "oss-promptfoo",
+          citationType: "supports",
+          reason: "the harness no longer uses promptfoo",
+        },
+      ],
+    });
+    expect(
+      fake.conn.queries.some(
+        (q) =>
+          q.startsWith("DELETE FROM citations") && q.includes("'oss-promptfoo'")
+      )
+    ).toBe(true);
+    expect(
+      fake.conn.queries.some((q) => q.startsWith("UPDATE knowledge SET"))
+    ).toBe(false);
+  });
+
+  it("still recomputes a hypothesis when an EDO outcome validates it", async () => {
+    const fake = new FakeSql();
+    const original = fake.conn.unsafe.bind(fake.conn);
+    fake.conn.unsafe = async (query: string) => {
+      if (
+        query.includes("source_type, entry_type, confidence_pct FROM knowledge")
+      ) {
+        fake.conn.queries.push(query);
+        return [
+          {
+            source_type: "agent",
+            entry_type: "hypothesis",
+            confidence_pct: 30,
+          },
+        ];
+      }
+      if (query.includes("citation_type FROM citations WHERE cited_id")) {
+        fake.conn.queries.push(query);
+        return [{ citation_type: "validates" }];
+      }
+      if (query.includes("entry_type FROM knowledge")) {
+        fake.conn.queries.push(query);
+        return [{ entry_type: "hypothesis" }];
+      }
+      return original(query);
+    };
+    await adapterFor(fake).createEdoOutcome({
+      principal: { id: "agent-1", kind: "agent" },
+      message: "outcome resolves the hypothesis",
+      entry: {
+        id: "outcome-a",
+        domain: "strategy",
+        title: "Outcome A",
+        content: "Measured result.",
+      },
+      hypothesisId: "hypo-a",
+      edge: "validates",
+    });
     expect(
       fake.conn.queries.some(
         (q) =>
           q.includes("UPDATE knowledge SET confidence_pct") &&
-          q.includes("'oss-promptfoo'")
+          q.includes("'hypo-a'")
       )
     ).toBe(true);
   });
