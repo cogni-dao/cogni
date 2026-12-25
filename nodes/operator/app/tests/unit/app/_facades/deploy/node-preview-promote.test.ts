@@ -269,6 +269,100 @@ describe("dispatchNodePreviewPromote", () => {
       expect(promoteNode).not.toHaveBeenCalled();
     });
 
+    it("skips without throwing when recordNodeRelease returns env_not_declared", async () => {
+      recordNodeRelease.mockResolvedValue({
+        ok: false,
+        status: 422,
+        body: {
+          error: "env_not_declared",
+          env: "preview",
+          declared: ["candidate-a"],
+        },
+      });
+      await expect(
+        dispatchNodePreviewPromote(mainPushPayload(), ENV, log)
+      ).resolves.toBeUndefined();
+      expect(log.error).not.toHaveBeenCalled();
+      expect(log.info).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: "feature.node_preview_promote.complete",
+          status: "skipped_env_not_declared",
+          httpStatus: 422,
+          workload: "web",
+        }),
+        expect.any(String)
+      );
+      expect(log.info).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: "skipped_env_not_declared",
+          workload: "worker",
+        }),
+        expect.any(String)
+      );
+      expect(promoteNode).not.toHaveBeenCalled();
+    });
+
+    it("skips without throwing when recordNodeRelease returns env_not_admitted", async () => {
+      recordNodeRelease.mockResolvedValue({
+        ok: false,
+        status: 409,
+        body: { error: "env_not_admitted", env: "preview" },
+      });
+      await expect(
+        dispatchNodePreviewPromote(mainPushPayload(), ENV, log)
+      ).resolves.toBeUndefined();
+      expect(log.error).not.toHaveBeenCalled();
+      expect(log.info).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: "feature.node_preview_promote.complete",
+          status: "skipped_env_not_admitted",
+          httpStatus: 409,
+          workload: "web",
+        }),
+        expect.any(String)
+      );
+      expect(log.info).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: "skipped_env_not_admitted",
+          workload: "worker",
+        }),
+        expect.any(String)
+      );
+      expect(promoteNode).not.toHaveBeenCalled();
+    });
+
+    it("still throws for unrelated refusals even when another workload skips with env_not_declared", async () => {
+      recordNodeRelease
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 422,
+          body: { error: "env_not_declared", env: "preview" },
+        })
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 422,
+          body: { error: "workload_manifest_refused" },
+        });
+      await expect(
+        dispatchNodePreviewPromote(mainPushPayload(), ENV, log)
+      ).rejects.toThrow("preview release refused for: worker");
+      expect(log.info).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: "skipped_env_not_declared",
+          workload: "web",
+        }),
+        expect.any(String)
+      );
+      expect(log.error).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: "record_refused",
+          reason: "workload_manifest_refused",
+          workload: "worker",
+        }),
+        expect.any(String)
+      );
+    });
+
     it("preview not served by this operator: skipped_env_not_served, nothing recorded", async () => {
       await dispatchNodePreviewPromote(
         mainPushPayload(),

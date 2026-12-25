@@ -13,6 +13,7 @@
 
 import { LEGACY_DEFAULT_NODE_DEPLOYMENT } from "./node-app-deployment.js";
 import type {
+  DeploymentEnvName,
   GateConfig,
   KnowledgeSpec,
   NodeRegistryEntry,
@@ -125,7 +126,7 @@ export interface NodeServiceConfig {
    * environment. When present, the manifest builder DROPS this service from any environment
    * not listed here (see resolveNodeArtifactBundleForEnvironment).
    */
-  readonly envs?: readonly ("candidate-a" | "preview" | "production")[];
+  readonly envs?: readonly DeploymentEnvName[];
   readonly runtimeProfile?: NodeServiceRuntimeProfileSpec;
   readonly bindings: Readonly<Record<string, string>>;
   readonly bindHost: "0.0.0.0";
@@ -164,6 +165,15 @@ export function extractNodeName(spec: RepoSpec): string {
  */
 export function hasDeclaredNodeDeployment(spec: RepoSpec): boolean {
   return spec.deployment !== undefined;
+}
+
+/**
+ * Return the node's declared `deployment.envs` list, or `undefined` when omitted.
+ */
+export function extractNodeDeploymentEnvs(
+  spec: Pick<RepoSpec, "deployment">
+): readonly DeploymentEnvName[] | undefined {
+  return spec.deployment?.envs;
 }
 
 /**

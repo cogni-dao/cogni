@@ -50,6 +50,7 @@ export {
   extractMergeGatePolicy,
   extractNodeBrandColor,
   extractNodeBrandIcon,
+  extractNodeDeploymentEnvs,
   extractNodeHook,
   extractNodeId,
   extractNodeMission,
