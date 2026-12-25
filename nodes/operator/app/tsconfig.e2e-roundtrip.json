@@ -50,7 +50,9 @@
       "@cogni/ingestion-core/*": ["packages/ingestion-core/src/*"],
       "@cogni/knowledge-base": ["packages/knowledge-base/src/index.ts"],
       "@cogni/knowledge-base/*": ["packages/knowledge-base/src/*"],
-      "@cogni/operator-knowledge-store": ["packages/knowledge-store/src/index.ts"],
+      "@cogni/operator-knowledge-store": [
+        "packages/knowledge-store/src/index.ts"
+      ],
       "@cogni/operator-knowledge-store/*": ["packages/knowledge-store/src/*"],
       "@cogni/langgraph-graphs": ["packages/langgraph-graphs/src/index.ts"],
       "@cogni/langgraph-graphs/*": ["packages/langgraph-graphs/src/*"],
