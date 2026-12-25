@@ -35,6 +35,11 @@ import {
   workItemsHistoryOperation,
   workItemsPatchOperation,
 } from "@cogni/node-contracts";
+import {
+  CORE_MCP_READ_TOOL_NAMES,
+  MCP_WRITE_TOOL_AUTHORITY,
+  WEBMCP_TOOL_NAMES,
+} from "@cogni-dao/node-mcp";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { LangfuseObservationQuerySchema } from "@/contracts/nodes.langfuse.observations.v1.contract";
@@ -162,6 +167,8 @@ export async function GET(request: Request) {
       // live governing index + domain pointers). A SessionStart hook fetches this
       // and injects it — replaces git-synced AGENTS.md sprawl.
       cognition: `${origin}/api/v1/cognition`,
+      // Stateless Streamable HTTP MCP (@cogni-dao/node-mcp); same bearer key or session.
+      mcp: `${origin}/api/v1/mcp`,
     },
     actions: {
       // IDENTITY_SEAM_IS_DISCOVERABLE: `endpoints.agentIdentity` is only a URL.
@@ -320,6 +327,19 @@ export async function GET(request: Request) {
       // public + index-only (full entry bodies stay behind the authed routes).
       bootstrapUrl: `${origin}/api/v1/cognition`,
       sessionStartHook: `curl -fsS ${origin}/api/v1/cognition | jq -r .markdown`,
+    },
+    mcp: {
+      endpoint: `${origin}/api/v1/mcp`,
+      transport: "streamable-http",
+      stateless: true,
+      auth: { type: "bearer" },
+      writeAuthority: "openfga:node.flight (transitional until story.5167)",
+      readTools: CORE_MCP_READ_TOOL_NAMES,
+      writeTools: MCP_WRITE_TOOL_AUTHORITY,
+      browser: {
+        api: "document.modelContext ?? navigator.modelContext",
+        tools: WEBMCP_TOOL_NAMES,
+      },
     },
     defaults: {
       model: "gpt-4o-mini",

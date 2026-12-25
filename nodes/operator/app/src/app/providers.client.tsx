@@ -28,6 +28,7 @@ import {
   createAppLightTheme,
   QueryProvider,
 } from "@cogni/node-app/providers";
+import { NodeWebMcpProvider } from "@cogni-dao/node-mcp/webmcp";
 import { RainbowKitProvider } from "@rainbow-me/rainbowkit";
 import { RainbowKitSiweNextAuthProvider } from "@rainbow-me/rainbowkit-siwe-next-auth";
 import { useTheme } from "next-themes";
@@ -75,7 +76,11 @@ export function Providers({
               statement: "Sign in with Ethereum to the app.",
             })}
           >
-            <RainbowKitThemeProvider>{children}</RainbowKitThemeProvider>
+            <RainbowKitThemeProvider>
+              {/* Browser WebMCP: 7 read-only tools on the tab's modelContext; no-op when absent. */}
+              <NodeWebMcpProvider />
+              {children}
+            </RainbowKitThemeProvider>
           </RainbowKitSiweNextAuthProvider>
         </QueryProvider>
       </AuthProvider>
