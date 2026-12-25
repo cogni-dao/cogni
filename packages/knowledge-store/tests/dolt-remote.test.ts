@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/dolt-remote`
+ * Module: `@cogni/operator-knowledge-store/tests/dolt-remote`
  * Purpose: Unit coverage for the Doltgres push factory — lazy remote registration, SQL shape, error swallowing for re-adds.
  * Scope: Pure tests with a recording fake Sql. Does not exercise a real Doltgres or network. The reserved-connection path is not used by this adapter (push doesn't need branch isolation), so no postgres.js reserve() fake is needed.
  * Invariants: First push registers the remote; subsequent pushes skip the add. "already exists" during add is swallowed; other add errors propagate.

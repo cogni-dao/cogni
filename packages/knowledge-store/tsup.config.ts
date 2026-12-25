@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tsup.config`
+ * Module: `@cogni/operator-knowledge-store/tsup.config`
  * Purpose: Build configuration for knowledge-store package.
  * Scope: Build tooling only; does not contain runtime code.
  * Invariants: Output must be ESM with type declarations. Separate entrypoints per subpath.

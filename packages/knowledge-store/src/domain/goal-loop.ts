@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/goal-loop`
+ * Module: `@cogni/operator-knowledge-store/domain/goal-loop`
  * Purpose: Thin contract seam for the AI goal + KPI loop. A "goal" is a
  *   `hypothesis` knowledge row whose `resolution_strategy` is `metric:<kpi-id>`;
  *   the loop drives toward `metric >= target` until proven or budget-exhausted.

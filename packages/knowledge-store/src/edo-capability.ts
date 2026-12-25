@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/edo-capability`
+ * Module: `@cogni/operator-knowledge-store/edo-capability`
  * Purpose: Factory that wraps KnowledgeStorePort and EdoResolverPort as an EdoCapability with auto-commit on every write.
  * Scope: Pure mapping + composition. Does not load env vars or manage lifecycle.
  * Invariants:

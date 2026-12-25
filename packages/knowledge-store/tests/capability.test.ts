@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/capability`
+ * Module: `@cogni/operator-knowledge-store/tests/capability`
  * Purpose: Unit coverage for the createKnowledgeCapability factory — proves the v0 gate chain runs on every write before reaching the port, and that valid writes are upserted + committed.
  * Scope: Pure tests with a hand-rolled stub port; only exercises the write seam plus a sanity check on a read passthrough. Does not call Doltgres, HTTP, or any real adapter.
  * Invariants: GATES_FAIL_CLOSED, AUTO_COMMIT_ON_WRITE

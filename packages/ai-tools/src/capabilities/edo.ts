@@ -3,7 +3,7 @@
 
 /**
  * Module: `@cogni/ai-tools/capabilities/edo`
- * Purpose: EdoCapability interface and parameter types for atomic four-beat operations on the hypothesis loop.
+ * Purpose: EdoCapability and EdoToolCapability interfaces and parameter types for atomic four-beat operations on the hypothesis loop.
  * Scope: Interface + parameter types only. Does not contain I/O, implementations, or framework dependencies.
  * Invariants:
  *   - AUTH_VIA_CAPABILITY_INTERFACE: tools receive this, never a DSN.
@@ -19,6 +19,7 @@ export type {
   DecideParams,
   EdoCapability,
   EdoSourceType,
+  EdoToolCapability,
   GetChainParams,
   GetChainResult,
   HypothesizeParams,

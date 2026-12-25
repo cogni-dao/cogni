@@ -21,6 +21,7 @@ import {
   artifactsNotConfigured,
   listWorkItemArtifacts,
   recordWorkItemArtifact,
+  routeAttribution,
 } from "@cogni/work-items";
 import { NextResponse } from "next/server";
 
@@ -62,7 +63,12 @@ export const POST = wrapRouteHandlerWithLogging<{
     return respond(
       ctx,
       startedAt,
-      await recordWorkItemArtifact(deps, id, sessionUser.id, body)
+      await recordWorkItemArtifact(
+        deps,
+        id,
+        routeAttribution(sessionUser.id),
+        body
+      )
     );
   }
 );

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/confidence-policy`
+ * Module: `@cogni/operator-knowledge-store/tests/confidence-policy`
  * Purpose: Unit coverage for the central confidence policy — initialize, recompute, and guards.
  * Scope: Pure domain policy assertions; does not connect to the database, adapters, or any I/O.
  * Invariants: CONFIDENCE_IS_POLICY, DERIVED_CONFIDENCE_REQUIRES_BASIS, NO_NULL_CONFIDENCE_WRITES.

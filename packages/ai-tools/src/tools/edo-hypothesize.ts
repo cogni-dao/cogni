@@ -18,14 +18,14 @@
 import { KnowledgeRowSchema } from "@cogni/shared-knowledge-store/contracts";
 import { z } from "zod";
 
-import type { EdoCapability } from "../capabilities/edo";
+import type { EdoToolCapability } from "../capabilities/edo";
 import type { BoundTool, ToolContract, ToolImplementation } from "../types";
 
 // ─── Schemas ─────────────────────────────────────────────────────────────────
 
 // Canonical `resolution_strategy` shape — a namespaced identifier
 // (`agent` | `kind:<value>`, e.g. `market:0x123`, `metric:<kpi-id>`). This is
-// the SAME regex as `ResolutionStrategySchema` in @cogni/knowledge-store; it is
+// the SAME regex as `ResolutionStrategySchema` in @cogni/operator-knowledge-store; it is
 // duplicated here (not imported) because ai-tools is the lower package and
 // knowledge-store depends on it, so importing the domain schema would invert the
 // dependency. Widening the tool boundary to admit `metric:<kpi-id>` is the
@@ -132,7 +132,7 @@ export const edoHypothesizeContract: ToolContract<
 // ─── Implementation ──────────────────────────────────────────────────────────
 
 export interface EdoHypothesizeDeps {
-  edoCapability: EdoCapability;
+  edoCapability: EdoToolCapability;
 }
 
 export function createEdoHypothesizeImplementation(

@@ -26,7 +26,6 @@ import {
   GOAL_LIST_NAME,
   KNOWLEDGE_READ_NAME,
   WORK_ITEM_QUERY_NAME,
-  WORK_ITEM_TRANSITION_NAME,
 } from "@cogni/ai-tools";
 import {
   type BaseMessage,
@@ -43,6 +42,7 @@ import {
 import { createReactAgent } from "@langchain/langgraph/prebuilt";
 
 import type { CreateReactAgentGraphOptions } from "../types";
+import { WORK_ITEM_UPDATE_NAME } from "../work-item-tool-ids";
 import { WORK_PRIORITIZER_SYSTEM_PROMPT } from "./prompts";
 
 export const WORK_PRIORITIZER_GRAPH_NAME = "work-prioritizer" as const;
@@ -81,6 +81,10 @@ const PATCH_FIELDS = [
 type Snapshot = Partial<Record<(typeof PATCH_FIELDS)[number], unknown>>;
 
 const same = isDeepStrictEqual;
+
+/** An update call changed the item when it returned the item id and did not report a refusal (the tool has no `action` argument). */
+const landed = (v: Record<string, unknown>): boolean =>
+  typeof v.id === "string" && v.success !== false;
 
 /** Tool-call args keyed by tool_call id, from every AI message in the transcript. */
 function toolCallArgs(
@@ -188,9 +192,12 @@ export function cycleScores(messages: readonly BaseMessage[]) {
         seen.set(it.id, snap);
         queryReadIds.add(it.id);
       }
-    } else if (m.name === WORK_ITEM_TRANSITION_NAME && v.success === true) {
-      const args = call?.args;
-      if (args?.action !== "patch") continue;
+    } else if (m.name === WORK_ITEM_UPDATE_NAME && landed(v)) {
+      if (call?.name !== WORK_ITEM_UPDATE_NAME) continue;
+      // The fields the call sent live under `set`.
+      const args = {
+        ...((call.args.set as object | undefined) ?? {}),
+      } as Record<string, unknown>;
       patches++;
       const prior = seen.get(String(v.id));
       const sent = PATCH_FIELDS.filter((f) => f in args);
@@ -284,7 +291,7 @@ export function cycleTelemetry(
       else toolErrorCount++;
     } else if (m.name === GOAL_LIST_NAME && Array.isArray(v.goals)) {
       goalIds = v.goals.map((g: { id?: unknown }) => String(g?.id));
-    } else if (m.name === WORK_ITEM_TRANSITION_NAME && v.success === true) {
+    } else if (m.name === WORK_ITEM_UPDATE_NAME && landed(v)) {
       changedItemIds.push(String(v.id));
     } else if (m.name === EDO_DECIDE_NAME) {
       const id = (v.entry as { id?: unknown } | undefined)?.id;

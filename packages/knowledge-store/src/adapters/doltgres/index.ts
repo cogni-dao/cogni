@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/adapters/doltgres`
+ * Module: `@cogni/operator-knowledge-store/adapters/doltgres`
  * Purpose: DoltgresKnowledgeStoreAdapter — Doltgres-backed implementation of KnowledgeStorePort.
  * Scope: Adapter only. Uses postgres.js sql.unsafe() for all queries (Doltgres doesn't support
  *   the extended query protocol that postgres.js uses for parameterized queries).

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/sanitize`
+ * Module: `@cogni/operator-knowledge-store/domain/sanitize`
  * Purpose: Normalise free-text knowledge fields at the write boundary so stored content can never carry raw control bytes.
  * Scope: Pure string helpers. Does not perform I/O or depend on any framework.
  * Invariants:

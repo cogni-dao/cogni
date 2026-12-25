@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/governing-index`
+ * Module: `@cogni/operator-knowledge-store/tests/governing-index`
  * Purpose: The governing predicate and the cross-domain governing index query, on the pure selector, the Doltgres adapter and the fake adapter.
  * Scope: Fake postgres.js client and in-memory fake store; does not connect to live Doltgres.
  * Invariants: GOVERNING_SET_DEFINED_ONCE, INDEX_BUILT_BY_OWN_QUERY, SUPERSEDED_EXCLUDED, NO_USEWHEN_NO_ROUTE, INDEX_CARRIES_NO_CONTENT.

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/kpi-reader`
+ * Module: `@cogni/operator-knowledge-store/domain/kpi-reader`
  * Purpose: A `kpiId → KpiReader` registry plus the v0 readers. Ships ONE
  *   verifier-independent reader (`external-count`, normalized to 0–100 against
  *   a denominator) and ONE fenced smoke reader (`confidence-smoke`) that exists

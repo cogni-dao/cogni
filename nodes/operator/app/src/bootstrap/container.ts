@@ -47,24 +47,6 @@ import type { FinancialLedgerPort } from "@cogni/financial-ledger";
 import { createTigerBeetleAdapter } from "@cogni/financial-ledger/adapters";
 import type { UserId } from "@cogni/ids";
 import { toUserId, userActor } from "@cogni/ids";
-import {
-  type ContributionService,
-  createContributionService,
-  createEdoCapability,
-  createKnowledgeCapability,
-  defaultCanMergeKnowledge,
-  type KnowledgeStorePort,
-  shapeGate,
-} from "@cogni/knowledge-store";
-import {
-  buildDoltgresClient,
-  createDoltgresPusher,
-  DoltBranchSessionRunner,
-  DoltgresEdoResolverAdapter,
-  DoltgresKnowledgeContributionAdapter,
-  DoltgresKnowledgeStoreAdapter,
-  wrapPushSafe,
-} from "@cogni/knowledge-store/adapters/doltgres";
 import { parseMcpConfigFromEnv } from "@cogni/langgraph-graphs";
 import {
   COGNI_SYSTEM_PRINCIPAL_USER_ID,
@@ -76,14 +58,35 @@ import {
   type NodeStreamPort,
   RedisNodeStreamAdapter,
 } from "@cogni/node-streams";
+import {
+  type ContributionService,
+  createContributionService,
+  createEdoCapability,
+  createKnowledgeCapability,
+  defaultCanMergeKnowledge,
+  type KnowledgeStorePort,
+  shapeGate,
+} from "@cogni/operator-knowledge-store";
+import {
+  buildDoltgresClient,
+  createDoltgresPusher,
+  DoltBranchSessionRunner,
+  DoltgresEdoResolverAdapter,
+  DoltgresKnowledgeContributionAdapter,
+  DoltgresKnowledgeStoreAdapter,
+  wrapPushSafe,
+} from "@cogni/operator-knowledge-store/adapters/doltgres";
 import { numberToPpm } from "@cogni/operator-wallet";
 import { PrivyOperatorWalletAdapter } from "@cogni/operator-wallet/adapters/privy";
 import type { ScheduleControlPort } from "@cogni/scheduler-core";
 import type { ScheduleRunReader } from "@cogni/scheduling";
 import { PostgresScheduleRunReader } from "@cogni/scheduling/adapters/postgres";
-import type {
-  WorkItemArtifactDeps,
-  WorkItemQueryPort,
+import { bindEdoToolCapability } from "@cogni/shared-knowledge-store";
+import {
+  createRunAttribution,
+  createWorkItemWriters,
+  type WorkItemArtifactDeps,
+  type WorkItemQueryPort,
 } from "@cogni/work-items";
 import { MarkdownWorkItemAdapter } from "@cogni/work-items/markdown";
 import type { GoalsProgress, MetricService } from "@cogni-dao/metrics";
@@ -225,6 +228,7 @@ import type { RateLimitBypassConfig } from "@/bootstrap/http/wrapPublicRoute";
 import { resolveNodeKnowledgeRemoteUrl } from "@/bootstrap/knowledge-mirror";
 import { startNodeAdminSyncOnBoot } from "@/bootstrap/node-admin-sync";
 import { createGoalPrometheusReader } from "@/bootstrap/observability.factory";
+import { getCurrentTraceId } from "@/bootstrap/otel";
 import { startProcessHealthPublisher } from "@/bootstrap/publishers";
 import { remoteKnowledgeCapabilityFor } from "@/bootstrap/review/remote-knowledge";
 import {
@@ -1229,8 +1233,8 @@ function createContainer(): Container {
   {
     const citePairs = new CitePairRecorder(serviceDb.$client, logUsage);
     const leased = doltgresWorkItems;
-    const patch: WorkItemsContentPort["patch"] = async (input, principalId) => {
-      const item = await leased.patch(input, principalId);
+    const patch: WorkItemsContentPort["patch"] = async (input, attribution) => {
+      const item = await leased.patch(input, attribution);
       if (input.cites?.length) {
         citePairs.record(item.id, item.revision, input.cites);
       }
@@ -1266,6 +1270,15 @@ function createContainer(): Container {
   // land — attributed to the system principal scheduled runs execute as, under the
   // store's unchanged authority (non-creator ⇒ triage fields only) and with the
   // caller's optional `expectedRevision` as compare-and-set.
+  // ACTING_PRINCIPAL_FOR_WRITES (task.0133): every tool write of the work-item capability is attributed here, and only here
+  // (`createWorkItemWriters` in `@cogni/work-items`), from the run scope each call reads.
+  const workItemWriters = createWorkItemWriters({
+    log,
+    scope: getExecutionScope,
+    traceId: getCurrentTraceId,
+    store: () => doltgresWorkItems,
+    artifacts: () => workItemArtifacts,
+  });
   const workItemCapability = createWorkItemCapability({
     workItemQuery: workItemAdapter,
     workItemCommand: workItemAdapter,
@@ -1273,10 +1286,9 @@ function createContainer(): Container {
     links: createCitationLinksPort(() => knowledgeStorePort),
     log: (event) => log.warn(event, "work.items.envelope_degraded"),
     backlogReader: doltgresWorkItems,
-    backlogWriter: {
-      store: doltgresWorkItems,
-      principalId: `actor:${COGNI_SYSTEM_PRINCIPAL_USER_ID}`,
-    },
+    backlogWriter: workItemWriters.backlogWriter,
+    // task.0122: an agent records the triage artifact through the same handler the route calls, and logs the same terminal event.
+    artifacts: workItemWriters.artifacts,
   });
 
   // ToolSource with real implementations (per CAPABILITY_INJECTION)
@@ -1303,7 +1315,12 @@ function createContainer(): Container {
         ? findServiceLinkTarget(subject.nodeId)?.origin
         : undefined;
     },
-    edoCapability,
+    // ACTING_PRINCIPAL_FOR_WRITES (task.0133): a tool never builds an attribution; the host binds the run's at each call.
+    // The private createEdoCapability accepts the attribution and ignores it until the private-store swap.
+    edoCapability: bindEdoToolCapability(
+      edoCapability,
+      createRunAttribution({ scope: getExecutionScope, log })
+    ),
     metricsCapability,
     webSearchCapability,
     repoCapability,

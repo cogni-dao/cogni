@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/gates/types`
+ * Module: `@cogni/operator-knowledge-store/domain/gates/types`
  * Purpose: Type contract for the knowledge write gate chain — the Dolt-side equivalent of CI/CD gates that decide whether a write may merge to trunk.
  * Scope: Pure type declarations + structured error class. Does not perform I/O, side effects, or any actual validation logic.
  * Invariants:

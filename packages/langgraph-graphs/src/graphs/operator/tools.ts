@@ -18,17 +18,22 @@ import {
   METRICS_QUERY_NAME,
   SCHEDULE_LIST_NAME,
   WORK_ITEM_QUERY_NAME,
-  WORK_ITEM_TRANSITION_NAME,
 } from "@cogni/ai-tools";
+
+import {
+  WORK_ITEM_ARTIFACT_RECORD_NAME,
+  WORK_ITEM_UPDATE_NAME,
+} from "../work-item-tool-ids";
 
 /**
  * Tool IDs for Operating Review.
- * Read-mostly: query items, patch priority/labels, triage status transitions.
+ * Read-mostly: query items, patch priority/labels/status through core__work_item_update, record the artifact a status gate needs.
  * Schedule read-only (no SCHEDULE_MANAGE — planner must not modify its own schedule).
  */
 export const OPERATING_REVIEW_TOOL_IDS = [
   WORK_ITEM_QUERY_NAME,
-  WORK_ITEM_TRANSITION_NAME,
+  WORK_ITEM_UPDATE_NAME,
+  WORK_ITEM_ARTIFACT_RECORD_NAME,
   GET_CURRENT_TIME_NAME,
   METRICS_QUERY_NAME,
   SCHEDULE_LIST_NAME,

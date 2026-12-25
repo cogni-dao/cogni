@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/resolver-dispatch`
+ * Module: `@cogni/operator-knowledge-store/domain/resolver-dispatch`
  * Purpose: Pure router that classifies a pending hypothesis's `resolution_strategy` into the resolver that should handle it; a `metric:<kpi-id>` row routes to the goal-loop controller (GoalLoopWorkflow), everything else to the generic `agent`/manual path.
  * Scope: Pure classification only; does not touch Temporal or I/O — the cron
  *   consumes this to pick a handler. Unit-testable without any orchestration plane.
