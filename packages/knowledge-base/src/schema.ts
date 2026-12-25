@@ -374,6 +374,10 @@ export const workItemArtifacts = pgTable(
     body: text("body"),
     url: text("url"),
     author: text("author").notNull(),
+    // The node run that wrote the artifact (activity-attribution, task.0133): null for a direct write (a route, a session or an
+    // outside AI's key). `run_kind` is the run record's kind: user_immediate, system_scheduled or system_webhook. Both host-set.
+    runId: text("run_id"),
+    runKind: text("run_kind"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
