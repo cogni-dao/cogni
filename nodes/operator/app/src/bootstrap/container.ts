@@ -174,6 +174,12 @@ import { StaticNodeRegistryAdapter } from "@/adapters/server/node-registry/stati
 import { DrizzleNodeMigrationReportStore } from "@/adapters/server/observability/drizzle-node-migration-report.adapter";
 import { ServiceDrizzlePaymentAttemptRepository } from "@/adapters/server/payments/drizzle-payment-attempt.adapter";
 import { SplitTreasurySettlementAdapter } from "@/adapters/server/treasury/split-treasury-settlement.adapter";
+import { createHttpWorkMergeReadiness } from "@/adapters/server/vcs/http-work-merge-readiness";
+import { createLocalWorkMergeReadiness } from "@/adapters/server/vcs/local-work-merge-readiness";
+import {
+  createPostgresCandidateReleaseServed,
+  createPostgresVcsMergeReceiptStore,
+} from "@/adapters/server/vcs/postgres-vcs-merge-receipts";
 import {
   FakeMetricsAdapter,
   getTestEvmOnchainClient,
@@ -227,6 +233,11 @@ import {
 } from "@/bootstrap/startup-reconcile";
 import { createStreamRedisClient } from "@/bootstrap/stream-redis-client";
 import {
+  getMergeGateSigner,
+  MERGE_GATE_SCOPE,
+  MERGE_GATE_SERVICE,
+} from "@/bootstrap/vcs/merge-gate-signer";
+import {
   type AttributionProfileResolver,
   createAttributionProfileResolver,
   selectLocalAttributionNodes,
@@ -238,6 +249,7 @@ import {
 import type {
   AccountService,
   AiTelemetryPort,
+  CandidateReleaseServedPort,
   Clock,
   ComputeCostReport,
   ComputeCostStorePort,
@@ -269,7 +281,9 @@ import type {
   ThreadPersistencePort,
   TreasuryReadPort,
   TreasurySettlementPort,
+  VcsMergeReceiptStore,
   WorkItemSessionPort,
+  WorkMergeReadinessPort,
 } from "@/ports";
 import { PaymentRailMisconfiguredPortError } from "@/ports";
 import type {
@@ -415,6 +429,14 @@ export interface Container {
   workItemArtifacts: WorkItemArtifactDeps | undefined;
   /** Operator-local active work-item coordination sessions. */
   workItemSessions: WorkItemSessionPort;
+  /** Signed HTTP reader of sovereign nodes' `work.merge-readiness.v1` receipts. */
+  workMergeReadiness: WorkMergeReadinessPort;
+  /** In-process `work.merge-readiness.v1` evaluator for operator work items. */
+  localWorkMergeReadiness: WorkMergeReadinessPort;
+  /** Append-only audit store for executed PR merges (`vcs_merge_receipts`). */
+  vcsMergeReceipts: VcsMergeReceiptStore;
+  /** Checks whether a sovereign node release served `candidate-a` at a commit SHA. */
+  candidateReleaseServed: CandidateReleaseServedPort;
   /** Run event streaming — publish/subscribe via Redis Streams */
   runStream: RunStreamPort;
   /** Node-level event streaming — undefined when REDIS_URL not set */
@@ -1564,6 +1586,35 @@ function createContainer(): Container {
     doltgresWorkItems,
     workItemArtifacts,
     workItemSessions,
+    workMergeReadiness: createHttpWorkMergeReadiness({
+      service: MERGE_GATE_SERVICE,
+      scope: MERGE_GATE_SCOPE,
+      findTargetOrigin: (targetNodeId) =>
+        findServiceLinkTarget(targetNodeId)?.origin,
+      authorizationHeader: async (request) => {
+        const signerResult = await getMergeGateSigner({
+          mergeGateSeedHex: env.MERGE_GATE_SIGNING_SEED,
+          gitReviewSeedHex: env.GIT_REVIEW_SIGNING_SEED,
+          appBaseUrl: env.APP_BASE_URL,
+        });
+        if (!signerResult.ok) {
+          throw new Error("merge_gate_signer_unavailable");
+        }
+        return signerResult.signer.authorizationHeader({
+          service: request.service,
+          audienceNodeId: request.audienceNodeId,
+          scope: request.scope,
+        });
+      },
+    }),
+    localWorkMergeReadiness: createLocalWorkMergeReadiness({
+      nodeId,
+      getItems: () => doltgresWorkItems,
+      getArtifacts: () => workItemArtifacts?.artifacts,
+      getKnowledge: () => knowledgeStorePort,
+    }),
+    vcsMergeReceipts: createPostgresVcsMergeReceiptStore(serviceDb),
+    candidateReleaseServed: createPostgresCandidateReleaseServed(serviceDb),
     runStream,
     nodeStream,
     get webhookRegistrations() {

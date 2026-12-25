@@ -37,6 +37,7 @@ export default defineConfig({
     "./nodes/operator/app/src/shared/db/candidate-reset-requests.ts",
     "./nodes/operator/app/src/shared/db/compute-cost-intervals.ts",
     "./nodes/operator/app/src/shared/db/metric-observations.ts",
+    "./nodes/operator/app/src/shared/db/vcs-merge-receipts.ts",
   ],
   out: "./nodes/operator/app/src/adapters/server/db/migrations",
   dialect: "postgresql",

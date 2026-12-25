@@ -21,6 +21,7 @@
 
 import { NextResponse } from "next/server";
 import { getGitReviewSigner } from "@/bootstrap/review/git-review-signer";
+import { getMergeGateSigner } from "@/bootstrap/vcs/merge-gate-signer";
 import { serverEnv } from "@/shared/env";
 import {
   attestationPublicJwks,
@@ -56,12 +57,39 @@ async function reviewSigningKeys(
   }
 }
 
+async function mergeGateSigningKeys(
+  mergeGateSeedHex: string | undefined,
+  appBaseUrl: string | undefined
+): Promise<readonly { kid?: string }[]> {
+  if (!mergeGateSeedHex) return [];
+  try {
+    const result = await getMergeGateSigner({
+      mergeGateSeedHex,
+      appBaseUrl,
+    });
+    return result.ok ? result.signer.jwks().keys : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function GET() {
   const env = serverEnv();
   const headers = { "cache-control": CACHE_CONTROL };
-  const keys = [
+  const allKeys: readonly { kid?: string }[] = [
     ...(await attestationKeys(env.IDENTITY_ATTESTATION_PRIVATE_KEY)),
     ...(await reviewSigningKeys(env.GIT_REVIEW_SIGNING_SEED, env.APP_BASE_URL)),
+    ...(await mergeGateSigningKeys(
+      env.MERGE_GATE_SIGNING_SEED,
+      env.APP_BASE_URL
+    )),
   ];
+  const seenKids = new Set<string>();
+  const keys = allKeys.filter((k) => {
+    if (typeof k.kid !== "string") return true;
+    if (seenKids.has(k.kid)) return false;
+    seenKids.add(k.kid);
+    return true;
+  });
   return NextResponse.json({ keys }, { headers });
 }

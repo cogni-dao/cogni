@@ -20,7 +20,10 @@
  */
 
 import { FakeAuthorizationAdapter } from "@cogni/authorization-core";
-import { mergeOperation } from "@cogni/node-contracts";
+import {
+  type MergeReadinessReceipt,
+  mergeOperation,
+} from "@cogni/node-contracts";
 import { TEST_SESSION_USER_1 } from "@tests/_fakes/ids";
 import { testApiHandler } from "next-test-api-route-handler";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -42,6 +45,11 @@ const fakeVcs = vi.hoisted(() => ({
 
 const mockResolveNodeRepo = vi.hoisted(() => vi.fn());
 const mockClassifyEnvManagerPr = vi.hoisted(() => vi.fn());
+const mockFetchFileText = vi.hoisted(() => vi.fn());
+const mockWorkMergeReadinessCheck = vi.hoisted(() => vi.fn());
+const mockLocalWorkMergeReadinessCheck = vi.hoisted(() => vi.fn());
+const mockReceiptInsert = vi.hoisted(() => vi.fn());
+const mockHasServedCandidateRelease = vi.hoisted(() => vi.fn());
 // Fresh adapter per test (no reset API); holder swapped in beforeEach.
 const authzHolder = vi.hoisted(
   () =>
@@ -82,6 +90,7 @@ vi.mock("@/bootstrap/capabilities/operator-deploy-plane", () => ({
   createOperatorDeployPlane: () => ({
     resolveNodeRepo: mockResolveNodeRepo,
     classifyEnvManagerPr: mockClassifyEnvManagerPr,
+    fetchFileText: mockFetchFileText,
   }),
 }));
 
@@ -97,8 +106,18 @@ vi.mock("@/bootstrap/container", () => ({
     config: { unhandledErrorPolicy: "rethrow" },
     authorization: authzHolder.current,
     vcsCapability: containerVcs.current,
+    workMergeReadiness: { check: mockWorkMergeReadinessCheck },
+    localWorkMergeReadiness: { check: mockLocalWorkMergeReadinessCheck },
+    vcsMergeReceipts: { insert: mockReceiptInsert },
+    candidateReleaseServed: {
+      hasServedCandidateRelease: mockHasServedCandidateRelease,
+    },
   }),
   resolveServiceDb: () => ({}),
+}));
+
+vi.mock("@/shared/config", () => ({
+  getNodeId: () => OPERATOR_NODE_ID,
 }));
 
 vi.mock("@/features/nodes/node-lookup", () => ({
@@ -210,8 +229,84 @@ describe("POST /api/v1/vcs/merge", () => {
     });
     // Default: not a signed env-membership PR (ordinary merge).
     mockClassifyEnvManagerPr.mockResolvedValue({ isEnvManagerPr: false });
+    // Default: no repo-spec on main → migration default `advisory` mode.
+    mockFetchFileText.mockResolvedValue(null);
+    mockReceiptInsert.mockResolvedValue({
+      id: "99999999-9999-4999-8999-999999999999",
+    });
+    mockHasServedCandidateRelease.mockResolvedValue(true);
+    mockWorkMergeReadinessCheck.mockResolvedValue({
+      ok: true,
+      receipt: makeReceipt(),
+    });
+    mockLocalWorkMergeReadinessCheck.mockResolvedValue({
+      ok: true,
+      receipt: makeReceipt({ nodeId: OPERATOR_NODE_ID }),
+    });
     // FakeAuthorizationAdapter denies by default; each test grants what it needs.
   });
+
+  function strictRepoSpecYaml(allowOwnerWaiver = true): string {
+    return [
+      `node_id: "${NODE_ID}"`,
+      "governance: {}",
+      "merge_gate:",
+      "  mode: strict",
+      "  require_candidate_release: true",
+      `  allow_owner_waiver: ${allowOwnerWaiver}`,
+    ].join("\n");
+  }
+
+  function makeReceipt(
+    overrides: Partial<MergeReadinessReceipt> = {}
+  ): MergeReadinessReceipt {
+    return {
+      contractVersion: "work.merge-readiness.v1",
+      ok: true,
+      nodeId: NODE_ID,
+      workItemId: "task.1001",
+      workItemRevision: 3,
+      status: "needs_merge",
+      prUrl: `https://github.com/Cogni-DAO/${NODE_SLUG}/pull/42`,
+      headSha: "0123456789012345678901234567890123456789",
+      workAuthor: { actor: "actor:agent-1", actorKind: "ai" },
+      evaluation: {
+        scores: {
+          goal: { v: 4 },
+          time: { v: 3 },
+          unblocks: { v: 4 },
+          ease: { v: 3 },
+          confidence: { v: 4 },
+          agent: { v: 5 },
+        },
+        rankScore: 4,
+        movesCount: 1,
+      },
+      artifacts: {
+        validation: {
+          id: "val-1",
+          seq: 5,
+          verdict: "pass",
+          passGrade: true,
+          allRowsNa: false,
+          author: "actor:validator",
+          createdAt: "2026-12-24T00:00:00Z",
+        },
+      },
+      missing: [],
+      readinessDigest: "d".repeat(64),
+      ...overrides,
+    };
+  }
+
+  function grantAdmin(nodeId: string): void {
+    authzHolder.current?.allow({
+      actorId: `user:${TEST_SESSION_USER_1.id}`,
+      action: "node.administer",
+      resource: `node:${nodeId}`,
+      context: { tenantId: nodeId, nodeId },
+    });
+  }
 
   function grant(nodeId: string): void {
     authzHolder.current?.allow({
@@ -566,5 +661,240 @@ describe("POST /api/v1/vcs/merge", () => {
       prNumber: 42,
       method: "squash",
     });
+  });
+
+  // -------------------------------------------------------------------------
+  // Work-item & artifact merge gate
+  // -------------------------------------------------------------------------
+
+  it("strict mode rejects missing workItemId with 422 work_item_required", async () => {
+    grant(NODE_ID);
+    mockFetchFileText.mockResolvedValue(strictRepoSpecYaml());
+    const res = await post({ prNumber: 42, nodeId: NODE_SLUG });
+    expect(res.status).toBe(422);
+    expect((await res.json()).errorCode).toBe("work_item_required");
+    expect(fakeVcs.mergePr).not.toHaveBeenCalled();
+  });
+
+  it("strict mode rejects unmet receipt (e.g. needs_design_review) with missing details", async () => {
+    grant(NODE_ID);
+    mockFetchFileText.mockResolvedValue(strictRepoSpecYaml());
+    mockWorkMergeReadinessCheck.mockResolvedValue({
+      ok: true,
+      receipt: makeReceipt({
+        ok: false,
+        status: "needs_design_review",
+        missing: [
+          {
+            code: "status_not_ready",
+            detail: "primary PR requires status needs_merge",
+          },
+        ],
+      }),
+    });
+    const res = await post({
+      prNumber: 42,
+      nodeId: NODE_SLUG,
+      workItemId: "task.1001",
+    });
+    expect(res.status).toBe(422);
+    const body = await res.json();
+    expect(body.errorCode).toBe("work_gate_unmet");
+    expect(body.workItemId).toBe("task.1001");
+    expect(body.missing).toEqual([
+      {
+        code: "status_not_ready",
+        detail: "primary PR requires status needs_merge",
+      },
+    ]);
+    expect(fakeVcs.mergePr).not.toHaveBeenCalled();
+  });
+
+  it("strict mode rejects receipt headSha mismatch with 422", async () => {
+    grant(NODE_ID);
+    mockFetchFileText.mockResolvedValue(strictRepoSpecYaml());
+    mockWorkMergeReadinessCheck.mockResolvedValue({
+      ok: true,
+      receipt: makeReceipt({ headSha: "f".repeat(40) }),
+    });
+    const res = await post({
+      prNumber: 42,
+      nodeId: NODE_SLUG,
+      workItemId: "task.1001",
+    });
+    expect(res.status).toBe(422);
+    expect((await res.json()).errorCode).toBe("work_gate_receipt_mismatch");
+    expect(fakeVcs.mergePr).not.toHaveBeenCalled();
+  });
+
+  it("strict mode skips candidate-a release check when validation.allRowsNa is true", async () => {
+    grant(NODE_ID);
+    mockFetchFileText.mockResolvedValue(strictRepoSpecYaml());
+    mockHasServedCandidateRelease.mockResolvedValue(false);
+    mockWorkMergeReadinessCheck.mockResolvedValue({
+      ok: true,
+      receipt: makeReceipt({
+        artifacts: {
+          validation: {
+            id: "val-na",
+            seq: 5,
+            verdict: "pass",
+            passGrade: true,
+            allRowsNa: true,
+            author: "actor:validator",
+            createdAt: "2026-12-24T00:00:00Z",
+          },
+        },
+      }),
+    });
+    const res = await post({
+      prNumber: 42,
+      nodeId: NODE_SLUG,
+      workItemId: "task.1001",
+    });
+    expect(res.status).toBe(200);
+    expect(mockHasServedCandidateRelease).not.toHaveBeenCalled();
+    expect(mockReceiptInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        candidateReleaseChecked: "skipped_all_na",
+        mergeActorPrincipalId: TEST_SESSION_USER_1.id,
+      })
+    );
+  });
+
+  it("strict mode rejects runtime PR without served candidate-a release", async () => {
+    grant(NODE_ID);
+    mockFetchFileText.mockResolvedValue(strictRepoSpecYaml());
+    mockHasServedCandidateRelease.mockResolvedValue(false);
+    const res = await post({
+      prNumber: 42,
+      nodeId: NODE_SLUG,
+      workItemId: "task.1001",
+    });
+    expect(res.status).toBe(422);
+    expect((await res.json()).errorCode).toBe("candidate_release_missing");
+    expect(fakeVcs.mergePr).not.toHaveBeenCalled();
+  });
+
+  it("strict mode merges runtime PR with served candidate-a release and persists receipt", async () => {
+    grant(NODE_ID);
+    mockFetchFileText.mockResolvedValue(strictRepoSpecYaml());
+    mockHasServedCandidateRelease.mockResolvedValue(true);
+    const res = await post({
+      prNumber: 42,
+      nodeId: NODE_SLUG,
+      workItemId: "task.1001",
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(mergeOperation.output.safeParse(body).success).toBe(true);
+    expect(body.policyMode).toBe("strict");
+    expect(body.gateOutcome).toBe("passed");
+    expect(body.receiptId).toBe("99999999-9999-4999-8999-999999999999");
+    expect(mockReceiptInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        nodeId: NODE_ID,
+        mergeActorPrincipalId: TEST_SESSION_USER_1.id,
+        policyMode: "strict",
+        gateOutcome: "passed",
+        candidateReleaseChecked: "served",
+        workItemIds: ["task.1001"],
+        workAuthors: [
+          {
+            workItemId: "task.1001",
+            workAuthor: { actor: "actor:agent-1", actorKind: "ai" },
+          },
+        ],
+        readinessDigests: ["d".repeat(64)],
+        waived: false,
+      })
+    );
+  });
+
+  it("strict mode maps not_authorized readiness result to 422 merge_gate_not_authorized", async () => {
+    grant(NODE_ID);
+    mockFetchFileText.mockResolvedValue(strictRepoSpecYaml());
+    mockWorkMergeReadinessCheck.mockResolvedValue({
+      ok: false,
+      reason: "not_authorized",
+      status: 403,
+      message: "enroll merge-gate first",
+    });
+    const res = await post({
+      prNumber: 42,
+      nodeId: NODE_SLUG,
+      workItemId: "task.1001",
+    });
+    expect(res.status).toBe(422);
+    expect((await res.json()).errorCode).toBe("merge_gate_not_authorized");
+    expect(fakeVcs.mergePr).not.toHaveBeenCalled();
+  });
+
+  it("env_manager PR is exempt from strict work gate and records exempt receipt", async () => {
+    grantManageEnvs(NODE_ID);
+    mockFetchFileText.mockResolvedValue(strictRepoSpecYaml());
+    mockResolveNodeRepo.mockResolvedValue({
+      owner: "cogni-test-org",
+      repo: "cogni-monorepo",
+    });
+    mockClassifyEnvManagerPr.mockResolvedValue({
+      isEnvManagerPr: true,
+      targetNodeRef: NODE_SLUG,
+    });
+    const res = await post({ prNumber: 42, nodeId: "operator" });
+    expect(res.status).toBe(200);
+    expect(mockFetchFileText).not.toHaveBeenCalled();
+    expect(mockReceiptInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        authzPath: "env_manager",
+        gateOutcome: "exempt_env_manager",
+        mergeActorPrincipalId: TEST_SESSION_USER_1.id,
+      })
+    );
+  });
+
+  it("rejects non-owner waiver with 403 waiver_requires_owner", async () => {
+    grant(NODE_ID);
+    mockFetchFileText.mockResolvedValue(strictRepoSpecYaml(true));
+    const res = await post({
+      prNumber: 42,
+      nodeId: NODE_SLUG,
+      waiver: { reason: "Emergency hotfix restoring prod availability" },
+    });
+    expect(res.status).toBe(403);
+    expect((await res.json()).errorCode).toBe("waiver_requires_owner");
+    expect(fakeVcs.mergePr).not.toHaveBeenCalled();
+  });
+
+  it("allows owner waiver with node.administer and persists waived receipt", async () => {
+    grant(NODE_ID);
+    grantAdmin(NODE_ID);
+    mockFetchFileText.mockResolvedValue(strictRepoSpecYaml(true));
+    const res = await post({
+      prNumber: 42,
+      nodeId: NODE_SLUG,
+      waiver: { reason: "Emergency hotfix restoring prod availability" },
+    });
+    expect(res.status).toBe(200);
+    expect(mockReceiptInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        waived: true,
+        waiverReason: "Emergency hotfix restoring prod availability",
+        gateOutcome: "waived_by_owner",
+        mergeActorPrincipalId: TEST_SESSION_USER_1.id,
+      })
+    );
+  });
+
+  it("advisory mode (omitted merge_gate) warns and allows merge without workItemId", async () => {
+    grant(NODE_ID);
+    mockFetchFileText.mockResolvedValue(null);
+    const res = await post({ prNumber: 42, nodeId: NODE_SLUG });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.policyMode).toBe("advisory");
+    expect(body.gateOutcome).toBe("advisory_missing_work_item");
+    expect(mockLog.info).toHaveBeenCalled();
+    expect(mockLog.warn).toHaveBeenCalled();
   });
 });

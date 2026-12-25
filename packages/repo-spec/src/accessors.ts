@@ -451,6 +451,43 @@ export function extractGatesConfig(spec: RepoSpec): GatesConfig {
   };
 }
 
+export interface MergeGatePolicy {
+  /** Whether work-item & artifact readiness blocks merges, warns only, or is disabled. */
+  readonly mode: "strict" | "advisory" | "off";
+  /** Whether non-`allRowsNa` sovereign-node PRs must prove a served `candidate-a` release at `headSha`. */
+  readonly requireCandidateRelease: boolean;
+  /** Whether a node owner (`node.administer`) may merge with a recorded waiver reason. */
+  readonly allowOwnerWaiver: boolean;
+  /** `declared` when `.cogni/repo-spec.yaml` specifies `merge_gate`; `default` during migration. */
+  readonly source: "declared" | "default";
+}
+
+/**
+ * Extract the node's work-item merge-gate policy from a parsed repo-spec.
+ *
+ * During fleet migration an omitted `merge_gate` block defaults to `advisory` so
+ * existing sovereign nodes that have not enrolled or declared a mode warn rather
+ * than break. Once a node declares `merge_gate: {}`, the schema default is `strict`.
+ */
+export function extractMergeGatePolicy(
+  spec: Pick<RepoSpec, "merge_gate">
+): MergeGatePolicy {
+  if (!spec.merge_gate) {
+    return {
+      mode: "advisory",
+      requireCandidateRelease: true,
+      allowOwnerWaiver: true,
+      source: "default",
+    };
+  }
+  return {
+    mode: spec.merge_gate.mode,
+    requireCandidateRelease: spec.merge_gate.require_candidate_release,
+    allowOwnerWaiver: spec.merge_gate.allow_owner_waiver,
+    source: "declared",
+  };
+}
+
 export interface ReviewConfig {
   /** Whether the operator runs PR review for this node. */
   enabled: boolean;

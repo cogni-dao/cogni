@@ -3,57 +3,35 @@
 
 /**
  * Module: `@app/api/v1/vcs/merge`
- * Purpose: Agent-initiated, operator-executed merge of a green operator-monorepo PR into `main`.
- *   The external agent (e.g. `flock-leader`, read-only on GitHub) can never `gh pr merge`; it
- *   calls this route and the operator GitHub App performs the merge on its behalf — the App is
- *   the sole GitHub-privilege bridge.
- * Scope: Auth → RBAC → CI/state gate → merge. Wraps the existing `VcsCapability.mergePr`; adds NO
- *   deploy-brain / script / workflow logic (freeze-policy compliant).
+ * Purpose: Agent-initiated, operator-executed merge of a green PR into `main`,
+ *   enforcing CI/state gates, `repo-spec.yaml` `merge_gate` policy (read from `main`),
+ *   work-item & artifact readiness receipts, sovereign-node `candidate-a` release proof,
+ *   optional owner-only waivers (`node.administer`), and append-only `vcs_merge_receipts`.
+ * Scope: Auth → RBAC → repo resolution → CI/state gate → work-item/artifact gate →
+ *   merge → append-only receipt persistence.
  * Invariants:
  *   - AUTH_REQUIRED: Bearer token (machine agents) or SIWE session.
- *   - NODE_SCOPED: `nodeId` (id-or-slug) is REQUIRED — every merge, including the operator's own
- *     monorepo PRs (`nodeId:operator`), is addressed by node. Authorized via `resolveNodeAndAuthorize`
- *     against THAT node (reusing `can_flight`); an agent holding RBAC for a node may merge any PR to
- *     that node's repo, INCLUDING a PR it authored from its own fork (the owner-granted RBAC tuple IS
- *     the trust boundary; no self-merge / probation check). The merge target is resolved by ONE path
- *     (`resolveNodeRepo`): an in-repo node (the operator, no catalog `source_repo`) → the parent
- *     monorepo; a remote-source node → its own `source_repo`. There is NO `nodeId`-less / env-direct
- *     legacy lane. NOTE: gating the single most IRREVERSIBLE repo action (merge-to-main) on
- *     `can_flight` is a deliberate least-privilege MVP concession — a dedicated `can_merge` role +
- *     probation tier is the COMMITTED vNext. The seam FAILS CLOSED (503) when no authority is configured.
- *   - ENV_MANAGER_SELF_MERGE: an `env_manager` may merge ITS OWN env-membership PR without
- *     `can_flight`. The `POST /nodes/{id}/envs` verb authors an App-signed `cogni.env-manager.v1`
- *     catalog PR into the operator's PARENT MONOREPO, so `nodeId:operator` (→ monorepo) is the only
- *     way to address it — which otherwise demands `can_flight` on the operator. When `can_flight` is
- *     DENIED and the PR classifies as a signed env-membership PR (`classifyEnvManagerPr`: reserved
- *     branch family + `Cogni-Change-Type`/`Cogni-Node` trailers + an App SIGNATURE), the merge is
- *     authorized instead by `node.manage_envs` on the TARGET node (the `Cogni-Node` trailer). Repo
- *     resolution is UNCHANGED (still `nodeId:operator` → monorepo); only WHO may authorize changes.
- *     The App signature is the anti-spoof line — a human cannot forge it — and classification fails
- *     CLOSED to the `can_flight` denial, so the default gate is never weakened (task.5141).
- *   - NODE_SCOPED_NEVER_RETARGETS: only a KNOWN in-repo node (operator) retargets to the monorepo; a
- *     typo'd / unknown slug hard-404s (`catalog_missing`), never a silent retarget.
- *   - NO_REPO_FROM_AGENT: owner/repo are operator-resolved via `resolveNodeRepo` (the node's catalog
- *     row), never the body (anti-spoof).
- *   - BRANCH_PROTECTION_IS_AUTHORITY: GitHub independently rejects a non-green merge (405); the
- *     `evaluateMergeGate` pre-check is fast-fail UX + clear errors, not the sole gate.
- *   - SIGNED_ENV_PR_BYPASSES_QUEUE: only the `env_manager` authorization path above requests a
- *     direct merge. GitHub still enforces every classic required check; the queue ruleset grants
- *     its sole bypass to the executing App, while this route grants use of that bypass only after
- *     the reserved branch + trailers + App-signature classifier and target-node RBAC both pass.
- *     Ordinary PRs remain queue-tolerant: required queue → `enqueued`, otherwise direct merge.
- *   - NO_SEPARATION_OF_DUTIES (V0): autonomous self-merge on green is intended ("no human required
- *     for routine merges"); a second-reviewer policy is vNext. The operator-App execution boundary
- *     is the structural control today.
+ *   - NODE_SCOPED: `nodeId` (id-or-slug) is REQUIRED — every merge is addressed by node.
+ *   - ENV_MANAGER_SELF_MERGE: signed `cogni.env-manager.v1` PRs authorized by
+ *     `node.manage_envs` bypass the merge queue AND are exempt from the work-item gate.
+ *   - POLICY_FROM_MAIN: `merge_gate` policy is read from `main`, never from the PR head.
+ *   - ZERO_SHARED_SECRET: sovereign node readiness calls use EdDSA service assertions.
+ *   - NEVER_LIE_ABOUT_MERGE: if persisting the receipt fails after GitHub already merged,
+ *     emit `VCS_MERGE_RECEIPT_PERSIST_FAILED` loudly and still return 200.
  *   - CONTRACTS_ARE_TRUTH: input/output parsed through `mergeOperation`.
- * Side-effects: IO (DB read, GitHub REST merge via VcsCapability).
+ * Side-effects: IO (DB read/write, GitHub REST API, optional signed HTTPS read to node)
  * Links: packages/node-contracts/src/vcs.merge.v1.contract.ts,
  *   nodes/operator/app/src/features/vcs/merge-gate.ts,
- *   nodes/operator/app/src/app/_lib/node-rbac.ts, https://node-template.cognidao.org/knowledge/work-item-status-machine
+ *   nodes/operator/app/src/app/_lib/node-rbac.ts
  * @public
  */
 
-import { mergeOperation } from "@cogni/node-contracts";
+import {
+  type MergeReadinessReceipt,
+  type MergeReadinessWorkAuthor,
+  mergeOperation,
+} from "@cogni/node-contracts";
+import { extractMergeGatePolicy, parseRepoSpec } from "@cogni/repo-spec";
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/app/_lib/auth/session";
 import { resolveNodeAndAuthorize } from "@/app/_lib/node-rbac";
@@ -63,9 +41,14 @@ import { getContainer } from "@/bootstrap/container";
 import { wrapRouteHandlerWithLogging } from "@/bootstrap/http";
 import { classifyGithubOpError } from "@/features/vcs/github-op-error";
 import {
+  type CandidateReleaseCheckStatus,
   classifyMergeFailure,
+  evaluateCandidateReleaseGate,
   evaluateMergeGate,
+  evaluateWorkGateReceipt,
+  normalizeWorkItemIds,
 } from "@/features/vcs/merge-gate";
+import { getNodeId } from "@/shared/config";
 import { serverEnv } from "@/shared/env";
 import { EVENT_NAMES, logEvent } from "@/shared/observability";
 
@@ -81,7 +64,8 @@ export const POST = wrapRouteHandlerWithLogging(
       status: number,
       errorCode: string,
       error: string,
-      extra: Record<string, unknown> = {}
+      extra: Record<string, unknown> = {},
+      bodyExtra: Record<string, unknown> = {}
     ): NextResponse => {
       const level = status >= 500 ? "error" : "warn";
       ctx.log[level](
@@ -97,7 +81,7 @@ export const POST = wrapRouteHandlerWithLogging(
         },
         EVENT_NAMES.VCS_MERGE_REQUEST_COMPLETE
       );
-      return NextResponse.json({ error, errorCode }, { status });
+      return NextResponse.json({ error, errorCode, ...bodyExtra }, { status });
     };
 
     // 1. Validate input. owner/repo are NOT accepted from the agent.
@@ -105,7 +89,11 @@ export const POST = wrapRouteHandlerWithLogging(
     if (!parsed.success) {
       return fail(400, "validation_error", "Invalid request");
     }
-    const { prNumber, method, nodeId } = parsed.data;
+    const { prNumber, method, nodeId, waiver } = parsed.data;
+    const requestedWorkItemIds = normalizeWorkItemIds({
+      workItemId: parsed.data.workItemId,
+      workItemIds: parsed.data.workItemIds,
+    });
 
     const mapRbacError = (errorCode: string): string =>
       errorCode === "authz_unavailable"
@@ -114,18 +102,13 @@ export const POST = wrapRouteHandlerWithLogging(
           ? "node not found"
           : "not authorized";
 
-    // 2. RBAC — the node-authz seam, against the named node (the operator is addressed by its own
-    //    `nodeId` like any node — see NODE_SCOPED). The DEFAULT gate reuses `can_flight`. It fails
-    //    closed (503) when no authority is configured. An env-manager exception (step 3) lets an
-    //    `env_manager` merge ITS OWN signed env-membership PR via `node.manage_envs` — see below.
+    // 2. RBAC — default gate reuses `can_flight`. Only `authz_denied` falls through
+    //    to env-manager classification.
     const flightRbac = await resolveNodeAndAuthorize({
       id: nodeId,
       userId: sessionUser.id,
       action: "node.flight",
     });
-    // A node that does not resolve, or authz that is unavailable, is terminal for BOTH paths — the
-    // env-manager exception can only RESCUE a `can_flight` denial, never manufacture a node or an
-    // authority. Only `authz_denied` falls through to the env-manager classification.
     if (!flightRbac.ok && flightRbac.errorCode !== "authz_denied") {
       return fail(
         flightRbac.status,
@@ -134,15 +117,12 @@ export const POST = wrapRouteHandlerWithLogging(
         { prNumber }
       );
     }
-    // The node resolved in every remaining case, so a slug is always present.
     const slug = flightRbac.ok ? flightRbac.node.slug : (flightRbac.slug ?? "");
+    const resolvedNodeId = flightRbac.ok
+      ? flightRbac.node.nodeId
+      : (flightRbac.nodeId ?? "");
 
-    // 3. Merge target (operator-resolved, anti-spoof): ONE resolution path for every node via
-    //    `resolveNodeRepo`. An in-repo node (the operator, no catalog `source_repo`) resolves to the
-    //    parent monorepo; a remote-source node to its own `source_repo`. A typo'd / unknown slug
-    //    hard-404s (`catalog_missing`) — NEVER a silent retarget (NODE_SCOPED_NEVER_RETARGETS). There
-    //    is no env-direct lane and no per-site operator special-case. WHERE the PR lives never changes
-    //    with the authz path — only WHO may authorize does.
+    // 3. Merge target (operator-resolved, anti-spoof).
     const env = serverEnv();
     const parentOwner = env.NODE_SUBMODULE_PARENT_OWNER;
     const parentRepo = env.NODE_SUBMODULE_PARENT_REPO;
@@ -177,15 +157,7 @@ export const POST = wrapRouteHandlerWithLogging(
       );
     }
 
-    // 3a. Authorization path. `can_flight` on the named node is the default gate. A signed
-    //     env-membership PR in the parent monorepo takes the NARROWER env-manager path whenever the
-    //     principal also holds `node.manage_envs` on its TARGET node — even if that principal happens
-    //     to hold `node.flight` on the operator too. Otherwise a privileged operator session would
-    //     silently select the ordinary queue path and make the signed fast path unreachable.
-    //
-    //     The App signature is the anti-spoof: a human cannot forge it, so a look-alike
-    //     branch+trailers cannot steal this path. Classification or target-RBAC failure falls back to
-    //     `node.flight` only when that independent authority already passed; otherwise it fails closed.
+    // 3a. Authorization path (`env_manager` bypass vs ordinary `node_flight`).
     let authzPath: "env_manager" | "node_flight" | undefined;
     const targetsParentMonorepo =
       owner.toLowerCase() === parentOwner.toLowerCase() &&
@@ -228,17 +200,16 @@ export const POST = wrapRouteHandlerWithLogging(
       authzPath = "node_flight";
     }
 
-    // 4. VcsCapability configured? (stub throws on use — detect structurally.)
-    const vcs = getContainer().vcsCapability;
+    // 4. VcsCapability configured?
+    const container = getContainer();
+    const vcs = container.vcsCapability;
     if (vcs === stubVcsCapability) {
       return fail(503, "vcs_not_configured", "VCS not configured", {
         prNumber,
       });
     }
 
-    // 5. CI / state gate (fast-fail; GitHub branch protection is the real backstop).
-    //    Guard the read: a node-scoped target may be a repo the App isn't installed on, or the PR
-    //    may not exist — emit the terminal event with a coded status, never an opaque 500.
+    // 5. CI / state gate.
     let ci: Awaited<ReturnType<typeof vcs.getCiStatus>>;
     try {
       ci = await vcs.getCiStatus({ owner, repo, prNumber });
@@ -262,10 +233,326 @@ export const POST = wrapRouteHandlerWithLogging(
       );
     }
 
-    // 6. Merge. The signed env-manager path is the ONE queue bypass: it has already passed the
-    //    App-signature classifier + target-node RBAC above, and all required checks are green.
-    //    Every ordinary PR remains queue-tolerant. GitHub independently rejects the direct call
-    //    unless the executing App is the queue ruleset's configured bypass actor.
+    // 6. Work-item & artifact merge gate (policy read from `main`, never PR head).
+    const prUrl = `https://github.com/${owner}/${repo}/pull/${prNumber}`;
+    const headSha = ci.headSha.toLowerCase();
+    const operatorNodeId = getNodeId();
+    const isOperatorSelf = resolvedNodeId === operatorNodeId;
+
+    let policyMode: "strict" | "advisory" | "off" = "off";
+    let gateOutcome = "exempt_env_manager";
+    let candidateReleaseChecked: CandidateReleaseCheckStatus = "skipped_policy";
+    let waived = false;
+    let waiverReason: string | null = null;
+    const receipts: MergeReadinessReceipt[] = [];
+    const workAuthors: {
+      readonly workItemId: string;
+      readonly workAuthor: MergeReadinessWorkAuthor | null;
+    }[] = [];
+    const readinessDigests: string[] = [];
+
+    if (authzPath !== "env_manager") {
+      // Read node's repo-spec from `main`. In-repo operator uses `nodes/operator/.cogni/repo-spec.yaml`
+      // (matching `deriveCatalogRepoSpecPath` for `infra/catalog/operator.yaml`).
+      const repoSpecPath = targetsParentMonorepo
+        ? `nodes/${slug}/.cogni/repo-spec.yaml`
+        : ".cogni/repo-spec.yaml";
+      let repoSpecText: string | null;
+      try {
+        repoSpecText = await deployPlane.fetchFileText({
+          owner,
+          repo,
+          path: repoSpecPath,
+          ref: "main",
+        });
+      } catch {
+        return fail(
+          503,
+          "merge_gate_policy_unavailable",
+          `could not read ${repoSpecPath} from main`,
+          { ...prCtx, repoSpecPath }
+        );
+      }
+
+      let policy = extractMergeGatePolicy({ merge_gate: undefined });
+      if (repoSpecText !== null) {
+        try {
+          policy = extractMergeGatePolicy(parseRepoSpec(repoSpecText));
+        } catch {
+          return fail(
+            503,
+            "merge_gate_policy_invalid",
+            `invalid repo-spec at ${repoSpecPath} on main`,
+            { ...prCtx, repoSpecPath }
+          );
+        }
+      } else {
+        ctx.log.warn(
+          {
+            event: EVENT_NAMES.VCS_MERGE_GATE_CHECK,
+            reqId: ctx.reqId,
+            routeId: ctx.routeId,
+            nodeId: resolvedNodeId,
+            slug,
+            prNumber,
+            repoSpecPath,
+            outcome: "policy_missing_default_advisory",
+          },
+          EVENT_NAMES.VCS_MERGE_GATE_CHECK
+        );
+      }
+
+      policyMode = policy.mode;
+
+      if (waiver) {
+        if (!policy.allowOwnerWaiver) {
+          return fail(
+            403,
+            "waiver_disabled",
+            "owner waiver is disabled by this node's merge_gate policy",
+            { ...prCtx, nodeId: resolvedNodeId, policyMode }
+          );
+        }
+        const ownerRbac = await resolveNodeAndAuthorize({
+          id: resolvedNodeId,
+          userId: sessionUser.id,
+          action: "node.administer",
+        });
+        if (!ownerRbac.ok) {
+          if (ownerRbac.errorCode === "authz_unavailable") {
+            return fail(503, "authz_unavailable", "authorization unavailable", {
+              ...prCtx,
+              nodeId: resolvedNodeId,
+            });
+          }
+          return fail(
+            403,
+            "waiver_requires_owner",
+            "merge-gate waiver requires node.administer authority",
+            { ...prCtx, nodeId: resolvedNodeId }
+          );
+        }
+        waived = true;
+        waiverReason = waiver.reason;
+        gateOutcome = "waived_by_owner";
+      } else if (policy.mode === "off") {
+        gateOutcome = "skipped_policy_off";
+      } else if (requestedWorkItemIds.length === 0) {
+        if (policy.mode === "strict") {
+          return fail(
+            422,
+            "work_item_required",
+            "strict merge_gate requires workItemId or workItemIds",
+            { ...prCtx, nodeId: resolvedNodeId, policyMode }
+          );
+        }
+        gateOutcome = "advisory_missing_work_item";
+        ctx.log.warn(
+          {
+            event: EVENT_NAMES.VCS_MERGE_GATE_CHECK,
+            reqId: ctx.reqId,
+            routeId: ctx.routeId,
+            nodeId: resolvedNodeId,
+            slug,
+            prNumber,
+            policyMode,
+            outcome: gateOutcome,
+          },
+          EVENT_NAMES.VCS_MERGE_GATE_CHECK
+        );
+      } else {
+        const reader = isOperatorSelf
+          ? container.localWorkMergeReadiness
+          : container.workMergeReadiness;
+        let advisoryIssue: string | undefined;
+
+        for (const workItemId of requestedWorkItemIds) {
+          const readiness = await reader.check({
+            nodeId: resolvedNodeId,
+            workItemId,
+            prUrl,
+            headSha,
+          });
+          if (!readiness.ok) {
+            ctx.log.warn(
+              {
+                event: EVENT_NAMES.VCS_MERGE_GATE_CHECK,
+                reqId: ctx.reqId,
+                routeId: ctx.routeId,
+                nodeId: resolvedNodeId,
+                slug,
+                prNumber,
+                workItemId,
+                policyMode,
+                outcome: readiness.reason,
+                upstreamStatus: readiness.status,
+              },
+              EVENT_NAMES.VCS_MERGE_GATE_CHECK
+            );
+            if (policy.mode === "strict") {
+              if (readiness.reason === "invalid_input") {
+                return fail(
+                  400,
+                  "invalid_input",
+                  readiness.message,
+                  { ...prCtx, nodeId: resolvedNodeId, workItemId },
+                  { workItemId }
+                );
+              }
+              if (readiness.reason === "not_authorized") {
+                return fail(
+                  422,
+                  "merge_gate_not_authorized",
+                  readiness.message,
+                  { ...prCtx, nodeId: resolvedNodeId, workItemId },
+                  { workItemId }
+                );
+              }
+              if (readiness.reason === "not_found") {
+                return fail(
+                  422,
+                  "work_item_not_found",
+                  readiness.message,
+                  { ...prCtx, nodeId: resolvedNodeId, workItemId },
+                  { workItemId }
+                );
+              }
+              const errorCode =
+                readiness.errorCode === "artifacts_truncated"
+                  ? "artifacts_truncated"
+                  : "merge_gate_unavailable";
+              return fail(
+                503,
+                errorCode,
+                readiness.message,
+                { ...prCtx, nodeId: resolvedNodeId, workItemId },
+                { workItemId }
+              );
+            }
+            advisoryIssue ??= `advisory_${readiness.reason}`;
+            continue;
+          }
+
+          const { receipt } = readiness;
+          receipts.push(receipt);
+          readinessDigests.push(receipt.readinessDigest);
+          workAuthors.push({
+            workItemId: receipt.workItemId,
+            workAuthor: receipt.workAuthor,
+          });
+
+          const receiptRejection = evaluateWorkGateReceipt({
+            receipt,
+            expectedNodeId: resolvedNodeId,
+            expectedWorkItemId: workItemId,
+            expectedPrUrl: prUrl,
+            expectedHeadSha: headSha,
+          });
+          if (receiptRejection) {
+            ctx.log.warn(
+              {
+                event: EVENT_NAMES.VCS_MERGE_GATE_CHECK,
+                reqId: ctx.reqId,
+                routeId: ctx.routeId,
+                nodeId: resolvedNodeId,
+                slug,
+                prNumber,
+                workItemId,
+                policyMode,
+                outcome: receiptRejection.errorCode,
+                ...(receiptRejection.details ?? {}),
+              },
+              EVENT_NAMES.VCS_MERGE_GATE_CHECK
+            );
+            if (policy.mode === "strict") {
+              return fail(
+                receiptRejection.status,
+                receiptRejection.errorCode,
+                receiptRejection.error,
+                {
+                  ...prCtx,
+                  nodeId: resolvedNodeId,
+                  ...(receiptRejection.details ?? {}),
+                },
+                { ...(receiptRejection.details ?? {}) }
+              );
+            }
+            advisoryIssue ??= `advisory_${receiptRejection.errorCode}`;
+          }
+        }
+
+        // Candidate-a release cross-check for sovereign nodes with non-`allRowsNa` receipts.
+        // Only skip as `skipped_all_na` when EVERY requested work item returned a receipt and all are N/A.
+        if (receipts.length > 0) {
+          const allReceiptsReturnedAndNa =
+            receipts.length === requestedWorkItemIds.length &&
+            receipts.every((r) => r.artifacts.validation?.allRowsNa === true);
+          const needsCandidateCheck =
+            !isOperatorSelf &&
+            policy.requireCandidateRelease &&
+            !allReceiptsReturnedAndNa;
+          let served: boolean | undefined;
+          if (needsCandidateCheck) {
+            try {
+              served =
+                await container.candidateReleaseServed.hasServedCandidateRelease(
+                  resolvedNodeId,
+                  headSha
+                );
+            } catch {
+              if (policy.mode === "strict") {
+                return fail(
+                  503,
+                  "merge_gate_unavailable",
+                  "could not verify candidate-a release status",
+                  { ...prCtx, nodeId: resolvedNodeId }
+                );
+              }
+              advisoryIssue ??= "advisory_candidate_release_check_failed";
+            }
+          }
+          if (served !== undefined || !needsCandidateCheck) {
+            const candidateGate = evaluateCandidateReleaseGate({
+              receipts,
+              expectedReceiptCount: requestedWorkItemIds.length,
+              requireCandidateRelease: policy.requireCandidateRelease,
+              isOperatorSelf,
+              candidateReleaseServed: served,
+            });
+            candidateReleaseChecked = candidateGate.checked;
+            if (candidateGate.rejection) {
+              ctx.log.warn(
+                {
+                  event: EVENT_NAMES.VCS_MERGE_GATE_CHECK,
+                  reqId: ctx.reqId,
+                  routeId: ctx.routeId,
+                  nodeId: resolvedNodeId,
+                  slug,
+                  prNumber,
+                  headSha,
+                  policyMode,
+                  outcome: candidateGate.rejection.errorCode,
+                },
+                EVENT_NAMES.VCS_MERGE_GATE_CHECK
+              );
+              if (policy.mode === "strict") {
+                return fail(
+                  candidateGate.rejection.status,
+                  candidateGate.rejection.errorCode,
+                  candidateGate.rejection.error,
+                  { ...prCtx, nodeId: resolvedNodeId, headSha }
+                );
+              }
+              advisoryIssue ??= "advisory_candidate_release_missing";
+            }
+          }
+        }
+
+        gateOutcome = advisoryIssue ?? "passed";
+      }
+    }
+
+    // 7. Merge.
     let result: Awaited<ReturnType<typeof vcs.mergePr>>;
     try {
       result = await vcs.mergePr({
@@ -279,7 +566,6 @@ export const POST = wrapRouteHandlerWithLogging(
       const g = classifyGithubOpError(error);
       return fail(g.status, g.errorCode, g.error, prCtx);
     }
-    // Failure = neither merged nor enqueued.
     if (!result.merged && !result.enqueued) {
       const f = classifyMergeFailure(result.status, result.message);
       return fail(f.status, f.errorCode, f.error, {
@@ -288,9 +574,54 @@ export const POST = wrapRouteHandlerWithLogging(
       });
     }
 
-    // 7. Success — merged synchronously, or enqueued (merge completes async on
-    //    the queue's rebased candidate; no merge SHA yet — callers must poll).
     const enqueued = result.enqueued === true;
+
+    // 8. Append-only receipt persistence (never fail 200 after GitHub already merged!).
+    let receiptId: string | undefined;
+    if (resolvedNodeId) {
+      try {
+        const persisted = await container.vcsMergeReceipts.insert({
+          nodeId: resolvedNodeId,
+          repoOwner: owner,
+          repoName: repo,
+          prNumber,
+          headSha,
+          mergeSha: result.sha ?? null,
+          enqueued,
+          mergeMethod: method,
+          mergeActorPrincipalId: sessionUser.id,
+          authzPath,
+          policyMode,
+          gateOutcome,
+          workItemIds: requestedWorkItemIds,
+          workAuthors: workAuthors.map((a) => ({ ...a })),
+          readinessDigests,
+          readinessSnapshots: receipts.map((r) => ({ ...r })),
+          candidateReleaseChecked,
+          waived,
+          waiverReason,
+        });
+        receiptId = persisted.id;
+      } catch (error) {
+        ctx.log.error(
+          {
+            event: EVENT_NAMES.VCS_MERGE_RECEIPT_PERSIST_FAILED,
+            reqId: ctx.reqId,
+            routeId: ctx.routeId,
+            nodeId: resolvedNodeId,
+            repoOwner: owner,
+            repoName: repo,
+            prNumber,
+            headSha,
+            mergeSha8: result.sha?.slice(0, 8),
+            errorName: error instanceof Error ? error.name : "UnknownError",
+          },
+          EVENT_NAMES.VCS_MERGE_RECEIPT_PERSIST_FAILED
+        );
+      }
+    }
+
+    // 9. Success.
     logEvent(
       ctx.log,
       EVENT_NAMES.VCS_MERGE_REQUEST_COMPLETE,
@@ -301,7 +632,16 @@ export const POST = wrapRouteHandlerWithLogging(
         status: 200,
         prNumber,
         prAuthor: ci.author,
+        actorUserId: sessionUser.id,
         authzPath,
+        policyMode,
+        gateOutcome,
+        workItemIds: requestedWorkItemIds,
+        workAuthors,
+        readinessDigests,
+        candidateReleaseChecked,
+        waived,
+        receiptId,
         enqueued,
         mergeSha8: result.sha?.slice(0, 8),
         durationMs: durationMs(),
@@ -314,11 +654,14 @@ export const POST = wrapRouteHandlerWithLogging(
         merged: result.merged,
         enqueued,
         prNumber,
-        // exactOptionalPropertyTypes: omit `sha` entirely on the enqueued path.
         ...(result.sha ? { sha: result.sha } : {}),
         baseBranch: "main",
         method,
         message: result.message,
+        workItemIds: requestedWorkItemIds,
+        policyMode,
+        gateOutcome,
+        ...(receiptId ? { receiptId } : {}),
       }),
       { status: 200 }
     );

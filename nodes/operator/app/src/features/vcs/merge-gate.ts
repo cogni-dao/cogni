@@ -24,12 +24,162 @@
  */
 
 import type { CiStatusResult } from "@cogni/ai-tools";
+import type { MergeReadinessReceipt } from "@cogni/node-contracts";
 
 /** A merge refusal: the HTTP status to return, a stable code, and a human message. */
 export interface MergeGateRejection {
   readonly status: number;
   readonly errorCode: string;
   readonly error: string;
+  readonly details?: Readonly<Record<string, unknown>>;
+}
+
+function normalizePrUrl(url: string): string {
+  const match = url
+    .trim()
+    .match(/^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)\/?$/i);
+  if (match?.[1] && match[2] && match[3]) {
+    return `https://github.com/${match[1].toLowerCase()}/${match[2].toLowerCase()}/pull/${match[3]}`;
+  }
+  return url.trim().replace(/\/+$/, "").toLowerCase();
+}
+
+/** Merge + deduplicate `workItemId` and `workItemIds`, preserving first-seen order. */
+export function normalizeWorkItemIds(input: {
+  readonly workItemId?: string | undefined;
+  readonly workItemIds?: readonly string[] | undefined;
+}): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string | undefined) => {
+    const id = raw?.trim();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    out.push(id);
+  };
+  add(input.workItemId);
+  for (const id of input.workItemIds ?? []) add(id);
+  return out;
+}
+
+/**
+ * Validate a `work.merge-readiness.v1` receipt against the PR being merged.
+ * Checks node binding (when non-empty), work-item id, normalized PR URL,
+ * lowercased head SHA, and `receipt.ok`.
+ */
+export function evaluateWorkGateReceipt(input: {
+  readonly receipt: MergeReadinessReceipt;
+  readonly expectedNodeId: string;
+  readonly expectedWorkItemId: string;
+  readonly expectedPrUrl: string;
+  readonly expectedHeadSha: string;
+}): MergeGateRejection | null {
+  const { receipt } = input;
+  if (!input.expectedNodeId) {
+    return {
+      status: 422,
+      errorCode: "work_gate_receipt_mismatch",
+      error: "expectedNodeId is required to validate readiness receipt",
+      details: { workItemId: input.expectedWorkItemId },
+    };
+  }
+  if (receipt.nodeId !== input.expectedNodeId) {
+    return {
+      status: 422,
+      errorCode: "work_gate_receipt_mismatch",
+      error: `readiness receipt nodeId '${receipt.nodeId}' does not match '${input.expectedNodeId}'`,
+      details: { workItemId: input.expectedWorkItemId },
+    };
+  }
+  if (receipt.workItemId !== input.expectedWorkItemId) {
+    return {
+      status: 422,
+      errorCode: "work_gate_receipt_mismatch",
+      error: `readiness receipt workItemId '${receipt.workItemId}' does not match '${input.expectedWorkItemId}'`,
+      details: { workItemId: input.expectedWorkItemId },
+    };
+  }
+  if (normalizePrUrl(receipt.prUrl) !== normalizePrUrl(input.expectedPrUrl)) {
+    return {
+      status: 422,
+      errorCode: "work_gate_receipt_mismatch",
+      error: `readiness receipt prUrl '${receipt.prUrl}' does not match '${input.expectedPrUrl}'`,
+      details: { workItemId: input.expectedWorkItemId },
+    };
+  }
+  if (receipt.headSha.toLowerCase() !== input.expectedHeadSha.toLowerCase()) {
+    return {
+      status: 422,
+      errorCode: "work_gate_receipt_mismatch",
+      error: `readiness receipt headSha '${receipt.headSha}' does not match '${input.expectedHeadSha}'`,
+      details: { workItemId: input.expectedWorkItemId },
+    };
+  }
+  if (!receipt.ok) {
+    const reasons = receipt.missing.map((m) => m.code).join(", ");
+    return {
+      status: 422,
+      errorCode: "work_gate_unmet",
+      error: reasons
+        ? `work item ${input.expectedWorkItemId} is not merge-ready: ${reasons}`
+        : `work item ${input.expectedWorkItemId} is not merge-ready`,
+      details: {
+        workItemId: input.expectedWorkItemId,
+        missing: receipt.missing,
+      },
+    };
+  }
+  return null;
+}
+
+export type CandidateReleaseCheckStatus =
+  | "skipped_policy"
+  | "skipped_all_na"
+  | "unsupported_operator_self"
+  | "served"
+  | "missing";
+
+/**
+ * Pure decision helper for whether a PR must prove a served `candidate-a` release.
+ * Only applies to sovereign nodes when policy requires it and at least one receipt
+ * is NOT `allRowsNa`.
+ */
+export function evaluateCandidateReleaseGate(input: {
+  readonly receipts: readonly MergeReadinessReceipt[];
+  readonly expectedReceiptCount?: number | undefined;
+  readonly requireCandidateRelease: boolean;
+  readonly isOperatorSelf: boolean;
+  readonly candidateReleaseServed: boolean | undefined;
+}): {
+  readonly checked: CandidateReleaseCheckStatus;
+  readonly rejection: MergeGateRejection | null;
+} {
+  if (!input.requireCandidateRelease) {
+    return { checked: "skipped_policy", rejection: null };
+  }
+  if (input.isOperatorSelf) {
+    return { checked: "unsupported_operator_self", rejection: null };
+  }
+  const expectedCount = input.expectedReceiptCount ?? input.receipts.length;
+  const allNa =
+    input.receipts.length > 0 &&
+    input.receipts.length === expectedCount &&
+    input.receipts.every((r) => r.artifacts.validation?.allRowsNa === true);
+  if (allNa) {
+    return { checked: "skipped_all_na", rejection: null };
+  }
+  if (input.candidateReleaseServed) {
+    return { checked: "served", rejection: null };
+  }
+  return {
+    checked: "missing",
+    rejection: {
+      status: 422,
+      errorCode: "candidate_release_missing",
+      error:
+        "no served candidate-a release found for this PR head SHA; flight to candidate-a before merging",
+    },
+  };
 }
 
 /**

@@ -24,6 +24,8 @@ import {
   agentMeOperation,
   flightOperation,
   knowledgeHistoryOperation,
+  mergeGateEnrollOperation,
+  mergeOperation,
   reviewOperation,
   workItemsArtifactGetOperation,
   workItemsArtifactsCreateOperation,
@@ -111,6 +113,7 @@ export async function GET(request: Request) {
     // authenticates a GitHub account through this environment's OAuth client — no
     // operator account is involved on either side of the seam.
     jwks_uri: `${origin}/.well-known/jwks.json`,
+    workMergeReadinessContract: "work.merge-readiness.v1",
     endpoints: {
       completions: `${origin}/api/v1/chat/completions`,
       graphs: `${origin}/api/v1/ai/agents`,
@@ -122,6 +125,7 @@ export async function GET(request: Request) {
       workItemCoordination: `${origin}/api/v1/work/items/{id}/coordination`,
       workItemArtifacts: `${origin}/api/v1/work/items/{id}/artifacts`,
       workItemHistory: `${origin}/api/v1/work/items/{id}/history`,
+      workItemMergeReadiness: `${origin}/api/v1/work/items/{id}/merge-readiness`,
       runs: `${origin}/api/v1/agent/runs`,
       nodeTraceObservations: `${origin}/api/v1/nodes/{id}/observability/langfuse/api/public/v2/observations`,
       runStream: `${origin}/api/v1/agent/runs/{runId}/stream`,
@@ -141,6 +145,8 @@ export async function GET(request: Request) {
       flight: `${origin}/api/v1/vcs/flight`,
       // Developer-requested PR review (story.5102) — the ONLY review trigger; no webhook starts one.
       review: `${origin}/api/v1/vcs/review`,
+      merge: `${origin}/api/v1/vcs/merge`,
+      mergeGateEnroll: `${origin}/api/v1/nodes/{id}/merge-gate/enroll`,
       promote: `${origin}/api/v1/deploy/promote`,
       // Node-deploy verb (task.5400): POST records intent to blue/green-deploy one declared
       // workload at a sha; GET reads desired + releaseState (queued|deploying|active|parked|
@@ -193,6 +199,26 @@ export async function GET(request: Request) {
         },
         inputSchema: z.toJSONSchema(reviewOperation.input),
         outputSchema: z.toJSONSchema(reviewOperation.output),
+      },
+      mergePr: {
+        method: "POST",
+        endpoint: `${origin}/api/v1/vcs/merge`,
+        auth: {
+          type: "bearer",
+          capability: "node.flight",
+        },
+        inputSchema: z.toJSONSchema(mergeOperation.input),
+        outputSchema: z.toJSONSchema(mergeOperation.output),
+      },
+      enrollMergeGate: {
+        method: "POST",
+        endpoint: `${origin}/api/v1/nodes/{id}/merge-gate/enroll`,
+        auth: {
+          type: "bearer",
+          capability: "node.flight",
+        },
+        inputSchema: z.toJSONSchema(mergeGateEnrollOperation.input),
+        outputSchema: z.toJSONSchema(mergeGateEnrollOperation.output),
       },
       // WRITE_SEAM_IS_DISCOVERABLE: `endpoints.workItems` is only a URL — it cannot
       // tell an agent that the route accepts POST, what body it takes, or that the

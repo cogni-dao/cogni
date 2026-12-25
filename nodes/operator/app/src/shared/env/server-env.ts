@@ -439,6 +439,11 @@ export const serverSchema = z.object({
   // refused with a typed 503 when unset; the operator's own reviews never read it.
   GIT_REVIEW_SIGNING_SEED: optionalString,
 
+  // merge-gate signs per-call assertions (`sub: "merge-gate"`, `scope: "work_item:read"`)
+  // to linked nodes for work-item readiness checks and enrollment. Optional: falls back to
+  // GIT_REVIEW_SIGNING_SEED so candidate-a works immediately with the deployed JWKS key.
+  MERGE_GATE_SIGNING_SEED: optionalString,
+
   // Dedicated HMAC root of every workload identity token (task.5539), 32 bytes hex. Operator-only. Never derived from
   // METRICS_TOKEN or a signing seed. Unset: the selection route answers 503 and the sequencer injects no token.
   WORKLOAD_IDENTITY_ROOT: optionalString,
