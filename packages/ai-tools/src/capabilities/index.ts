@@ -39,6 +39,7 @@ export type {
   DecideParams,
   EdoCapability,
   EdoSourceType,
+  EdoToolCapability,
   GetChainParams,
   GetChainResult,
   HypothesizeParams,
@@ -117,7 +118,6 @@ export type {
   WorkItemInfo,
   WorkItemQueryPage,
   WorkItemQueryParams,
-  WorkItemTransitionResult,
 } from "./work-item";
 export { WorkItemPatchConflictError } from "./work-item";
 

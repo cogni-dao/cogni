@@ -12,11 +12,10 @@
  *     when wired — in operator that is the Doltgres read path `GET /api/v1/work/items`
  *     uses (read pool, never writer admission). The runtime image carries no `work/`
  *     tree, so a markdown-bound query always saw an empty backlog.
- *   - WRITES_NOT_WIDENED: `transitionStatus` keeps its lookup + command on
- *     `workItemQuery` / `workItemCommand`; rebinding reads does not route writes anywhere new.
+ *   - NO_TRANSITION_PATH: the capability has no `transitionStatus`; a status moves only through `patch` (the store's gates).
  *   - PATCH_ON_THE_LIVE_BACKLOG (story.5096): when `backlogWriter` is wired, `patch` goes
  *     through the SAME Doltgres `patch` that `PATCH /api/v1/work/items/{id}` uses, attributed
- *     to `backlogWriter.principalId`. The store's own authority applies unchanged (a
+ *     to the run (`backlogWriter.attribution`, built per call from the run scope; fails closed without a principal). The store's own authority applies unchanged (a
  *     non-creator may set only triage fields priority/rank/labels/scores). Without it, `patch`
  *     stays on the markdown ports, which have no compare-and-set for callers.
  *     Priority (including 0/1) carries no extra node-admin gate (task.5306).
@@ -41,22 +40,27 @@ import {
   type WorkItemInfo,
   WorkItemPatchConflictError,
   type WorkItemQueryParams,
-  type WorkItemTransitionResult,
 } from "@cogni/shared-ai-tools";
 import type {
   ActorKind,
+  ArtifactLog,
   EnvelopeDegradedEvent,
+  ItemEnvelopeParts,
   ItemLinksPort,
   MoveReadingPort,
   WorkItem,
+  WorkItemArtifactDeps,
   WorkItemCommandPort,
   WorkItemQueryPort,
   WorkItemStatus,
   WorkItemType,
+  WriteAttribution,
 } from "@cogni/work-items";
 import {
+  artifactsNotConfigured,
   composeItemEnvelope,
   judgeMoveSummaries,
+  recordWorkItemArtifact,
   toWorkItemDto,
   toWorkItemId,
   toWorkItemsPatchInput,
@@ -70,7 +74,7 @@ import {
  * Dependencies for creating the work item capability.
  */
 export interface WorkItemCapabilityDeps {
-  /** Lookup port for the command path (transition/patch), and the `query` fallback. */
+  /** Lookup port for the markdown patch fallback and the `query` fallback. */
   readonly workItemQuery: WorkItemQueryPort;
   readonly workItemCommand: WorkItemCommandPort;
   /**
@@ -87,11 +91,28 @@ export interface WorkItemCapabilityDeps {
   readonly log?: ((event: EnvelopeDegradedEvent) => void) | undefined;
   /**
    * Doltgres write path for `patch` (the store behind `PATCH /api/v1/work/items/{id}`).
-   * When set, `patch` writes there as `principalId` instead of the markdown ports.
+   * When set, `patch` writes there with the run's `attribution` instead of the markdown ports.
    */
   readonly backlogWriter?: {
     readonly store: Pick<WorkItemsDoltgresPort, "patch">;
-    readonly principalId: string;
+    /** Host-built at invocation: the run's acting principal, its requester and the run (task.0133). */
+    readonly attribution: () => WriteAttribution;
+    /** One terminal refusal when the attribution could not be built (a run with no acting principal): nothing was written. */
+    readonly attributionDenied?: (event: {
+      workItemId: string;
+      error: unknown;
+    }) => void;
+  };
+  /**
+   * ARTIFACTS_ARE_THE_ROUTES (task.0122): `recordArtifact` is the `POST /api/v1/work/items/{id}/artifacts` handler, called with the
+   * run's attribution (resolved at invocation, never at construction). `deps` is read at call time because the artifact store is
+   * built after this capability; undefined means this node serves no artifacts (a 503, nothing written).
+   */
+  readonly artifacts?: {
+    readonly deps: () => WorkItemArtifactDeps | undefined;
+    readonly attribution: () => WriteAttribution;
+    /** The one terminal record of the call, the same one the route logs, with the attribution when one was built. */
+    readonly log?: (log: ArtifactLog, attribution?: WriteAttribution) => void;
   };
 }
 
@@ -162,7 +183,10 @@ export function createWorkItemCapability(
      * THE single-item envelope (task.0118), the shape `GET /api/v1/work/items/{id}` serves: the item with each
      * move's readings, verdict and metric, KPI and goal, and with `includeLinks` the first page of citation links.
      */
-    async read(id, options): Promise<WorkItemInfo | null> {
+    async read(
+      id,
+      options
+    ): Promise<(WorkItemInfo & ItemEnvelopeParts) | null> {
       const result = await listPage({ ids: [id], limit: 1 });
       const item = result.items
         .map(toWorkItemInfo)
@@ -190,30 +214,49 @@ export function createWorkItemCapability(
       return withMoveReadings(result.items.map(toWorkItemInfo));
     },
 
-    async transitionStatus(input): Promise<WorkItemTransitionResult> {
-      const current = await workItemQuery.get(toWorkItemId(input.id));
-      if (!current) {
-        throw new Error(`Work item not found: ${input.id}`);
-      }
-
-      const updated = await workItemCommand.transitionStatus({
-        id: toWorkItemId(input.id),
-        expectedRevision: String(current.revision),
-        toStatus: input.toStatus as WorkItemStatus,
-        ...(input.reason && { reason: input.reason }),
-      });
-
-      return {
-        id: updated.id,
-        previousStatus: current.status,
-        newStatus: updated.status,
-        revision: updated.revision as number,
-      };
-    },
+    ...(deps.artifacts && {
+      async recordArtifact(input: { id: string; body: unknown }) {
+        const artifacts = deps.artifacts as NonNullable<typeof deps.artifacts>;
+        const stores = artifacts.deps();
+        let attribution: WriteAttribution;
+        try {
+          attribution = artifacts.attribution();
+        } catch (error) {
+          // Fail closed, and say so in the same terminal event a refusal always uses.
+          artifacts.log?.({
+            event: "work.items.artifact_refused",
+            status: 403,
+            outcome: "refused",
+            workItemId: input.id,
+            errorCode: "attribution_denied",
+            errorName: error instanceof Error ? error.name : "unknown",
+          });
+          throw error;
+        }
+        const result = stores
+          ? await recordWorkItemArtifact(
+              stores,
+              input.id,
+              attribution,
+              input.body
+            )
+          : artifactsNotConfigured(input.id, "write");
+        artifacts.log?.(result.log, attribution);
+        return { status: result.status, body: result.body };
+      },
+    }),
 
     async patch(input): Promise<WorkItemInfo> {
       const writer = deps.backlogWriter;
       if (writer) {
+        let attribution: WriteAttribution;
+        try {
+          attribution = writer.attribution();
+        } catch (error) {
+          // Fail closed, and say so in the same terminal event a refused patch always uses.
+          writer.attributionDenied?.({ workItemId: input.id, error });
+          throw error;
+        }
         try {
           const updated = await writer.store.patch(
             toWorkItemsPatchInput({
@@ -223,7 +266,7 @@ export function createWorkItemCapability(
               cites: input.cites,
               set: input.set,
             }),
-            writer.principalId
+            attribution
           );
           return toWorkItemInfo(updated);
         } catch (e) {

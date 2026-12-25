@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/confidence-policy`
+ * Module: `@cogni/operator-knowledge-store/domain/confidence-policy`
  * Purpose: Central confidence policy for knowledge writes and recomputes.
  * Scope: Pure domain policy. Does not perform I/O or own persistence.
  * Invariants:

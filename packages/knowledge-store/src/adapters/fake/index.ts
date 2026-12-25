@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/adapters/fake`
+ * Module: `@cogni/operator-knowledge-store/adapters/fake`
  * Purpose: In-memory FakeKnowledgeStoreAdapter and FakeEdoResolverAdapter for unit and integration tests.
  * Scope: Test double only. Enforces the same adapter-layer invariants as DoltgresKnowledgeStoreAdapter (HYPOTHESIS_HAS_EVALUATE_AT, CITATION_TARGET_EXISTS_AT_WRITE, EDGE_TYPE_MATCHES_CITED_ENTRY_TYPE, DOMAIN_FK_ENFORCED_AT_WRITE). NOT used in production.
  * Invariants: parity with DoltgresKnowledgeStoreAdapter on all enforcement gates.

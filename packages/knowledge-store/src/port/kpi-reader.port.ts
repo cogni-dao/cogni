@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/port/kpi-reader`
+ * Module: `@cogni/operator-knowledge-store/port/kpi-reader`
  * Purpose: KpiReader port — maps a `metric:<kpi-id>` goal's KPI id to a current 0–100 reading; the goal-loop controller reads the KPI through this port each tick, and `loopHaltReason` consumes the number opaquely.
  * Scope: Port interface + registry types only. Does not contain implementations or I/O.
  * Invariants:

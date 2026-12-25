@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store`
+ * Module: `@cogni/operator-knowledge-store`
  * Purpose: Knowledge data plane capability — port, domain types, contribution service, and Zod schemas.
  * Scope: Root barrel exports port interfaces, domain types, and the framework-agnostic contribution service factory. Does not export adapters — those live behind subpath imports.
  * Invariants: PACKAGES_NO_ENV, PACKAGES_NO_LIFECYCLE, PACKAGES_NO_SRC_IMPORTS.
@@ -13,7 +13,7 @@
 
 // Goals section (task.0226): the shared store Release owns the goals read and
 // its text, so the private copy re-exports them instead of keeping a second
-// renderer. The shared session-bundle composer's `@cogni/knowledge-store` peer
+// renderer. The shared session-bundle composer's `@cogni/operator-knowledge-store` peer
 // resolves to this barrel and calls `renderGoalsLines` from here. Retires with
 // the private-store swap for the Release.
 export {

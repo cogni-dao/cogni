@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/kpi-reader`
+ * Module: `@cogni/operator-knowledge-store/tests/kpi-reader`
  * Purpose: Unit coverage for the KPI reader registry + the two v0 readers.
  *   Proves the registry routes by kpiId, the `external-count` reader is
  *   verifier-INDEPENDENT and normalizes to 0–100, and the `confidence-smoke`

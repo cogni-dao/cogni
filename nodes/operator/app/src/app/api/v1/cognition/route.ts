@@ -31,11 +31,11 @@
  * @public
  */
 
-import { resolveGoals } from "@cogni/knowledge-store";
 import {
   CognitionBundleResponseSchema,
   type CognitionDomainPointer,
 } from "@cogni/node-contracts";
+import { resolveGoals } from "@cogni/operator-knowledge-store";
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/app/_lib/auth/session";
 import { getContainer } from "@/bootstrap/container";

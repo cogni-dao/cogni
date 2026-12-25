@@ -10,7 +10,7 @@
  *   `knowledgeStorePort` + `edoCapability` (the same EDO plane the public
  *   `/api/v1/edo/*` routes use, system-principal direct-to-main).
  * Scope: Operator-node I/O; does not decide halt policy. Pure control lives in
- *   `@cogni/knowledge-store/goal-loop` and the `GoalLoopWorkflow`; this module
+ *   `@cogni/operator-knowledge-store/goal-loop` and the `GoalLoopWorkflow`; this module
  *   never decides whether to halt — it executes the activities the workflow asks for.
  * Invariants:
  *   - KPI_VERIFIER_INDEPENDENT: `readGoalKpi` reads through the
@@ -43,7 +43,9 @@ import {
   type KpiReaderRegistry,
   stepGraphIdFromTags,
   successCriterionFromTags,
-} from "@cogni/knowledge-store";
+} from "@cogni/operator-knowledge-store";
+
+import { GOAL_LOOP_ATTRIBUTION } from "./attribution";
 
 const GOAL_LOOP_SOURCE_REF = (hypothesisId: string) =>
   `goal-loop:${hypothesisId}` as const;
@@ -240,18 +242,21 @@ export async function fileGoalOutcome(
     target: number;
   }
 ): Promise<void> {
-  await deps.edo.recordOutcome({
-    id: `${input.hypothesisId}/outcome`,
-    domain: input.domain,
-    title: `goal ${input.edge === "validates" ? "met" : "closed"} — ${input.reason}`,
-    content:
-      `Goal loop closed: ${input.reason}. KPI ${input.lastKpi}/${input.target} ` +
-      `(${input.edge}). Independent judge scored the goal's evidence chain ` +
-      `against its success criterion.`,
-    hypothesisId: input.hypothesisId,
-    edge: input.edge,
-    sourceType: "derived",
-    sourceRef: GOAL_LOOP_SOURCE_REF(input.hypothesisId),
-    sourceNode: "operator",
-  });
+  await deps.edo.recordOutcome(
+    {
+      id: `${input.hypothesisId}/outcome`,
+      domain: input.domain,
+      title: `goal ${input.edge === "validates" ? "met" : "closed"} — ${input.reason}`,
+      content:
+        `Goal loop closed: ${input.reason}. KPI ${input.lastKpi}/${input.target} ` +
+        `(${input.edge}). Independent judge scored the goal's evidence chain ` +
+        `against its success criterion.`,
+      hypothesisId: input.hypothesisId,
+      edge: input.edge,
+      sourceType: "derived",
+      sourceRef: GOAL_LOOP_SOURCE_REF(input.hypothesisId),
+      sourceNode: "operator",
+    },
+    GOAL_LOOP_ATTRIBUTION
+  );
 }

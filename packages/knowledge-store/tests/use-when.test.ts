@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/use-when`
+ * Module: `@cogni/operator-knowledge-store/tests/use-when`
  * Purpose: Unit coverage for the `useWhen` retrieval-trigger column — proves it round-trips through the fake adapter on insert and update, is accepted by the contribution input schema, is bounded, and is control-char sanitized like the other free-text fields.
  * Scope: Pure tests against the in-memory fake adapter and the Zod input schema. Does not touch Doltgres.
  * Invariants: PRESERVE_MARKDOWN_WHITESPACE (strip control chars, keep newlines/tabs)

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/doltgres-adapter`
+ * Module: `@cogni/operator-knowledge-store/tests/doltgres-adapter`
  * Purpose: Regression coverage for Doltgres adapter SQL generation around confidence policy.
  * Scope: Fake postgres.js client; does not connect to live Doltgres.
  * Invariants: NO_NULL_CONFIDENCE_WRITES, CONFIDENCE_IS_POLICY (explicit baseline written, never NULL).

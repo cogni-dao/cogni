@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/gates/chain`
+ * Module: `@cogni/operator-knowledge-store/tests/gates/chain`
  * Purpose: Unit coverage for the gate-chain runner — tier short-circuiting, intra-tier parallelism + error accumulation, candidate sanitization flow across tiers.
  * Scope: Pure tests against runGateChain with hand-rolled fake gates. Does not exercise the production shape/provenance gates (those have their own coverage). Does not call any port.
  * Invariants: GATES_FAIL_CLOSED, SAME_TIER_PARALLEL

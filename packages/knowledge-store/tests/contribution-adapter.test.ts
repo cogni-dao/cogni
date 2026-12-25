@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/contribution-adapter`
+ * Module: `@cogni/operator-knowledge-store/tests/contribution-adapter`
  * Purpose: Focused unit coverage for Doltgres contribution adapter revision selection and metadata ordering.
  * Scope: Uses fake postgres.js clients; does not connect to Doltgres.
  * Invariants: CONTRIBUTION_DIFF_ANCHORED_TO_BASE, CONTRIBUTION_METADATA_BEFORE_BRANCH_DELETE.

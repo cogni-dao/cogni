@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/port/edo-resolver`
+ * Module: `@cogni/operator-knowledge-store/port/edo-resolver`
  * Purpose: EdoResolverPort interface — causal and evaluative operations over the citation DAG (pending resolutions, hypothesis resolution, confidence recompute).
  * Scope: Port interface + types only. Does not contain implementations, I/O, or framework dependencies.
  * Invariants:

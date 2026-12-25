@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/contribution-schemas`
+ * Module: `@cogni/operator-knowledge-store/domain/contribution-schemas`
  * Purpose: Zod schemas for the external-agent knowledge contribution flow.
  * Scope: Pure validation schemas used by port, adapter, service, and HTTP contracts. Does not contain I/O, business logic, or framework dependencies.
  * Invariants:

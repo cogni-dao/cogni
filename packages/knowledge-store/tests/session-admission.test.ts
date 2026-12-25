@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/session-admission`
+ * Module: `@cogni/operator-knowledge-store/tests/session-admission`
  * Purpose: Pin the admission-control invariants that keep the Doltgres knowledge write plane from wedging (bug.5386, bug.5391).
  * Scope: Harness-level proof against a fake PG wire server. Does not connect to Doltgres and does not assert contribution semantics — `doltgres-contribution-concurrency.int.test.ts` owns those.
  * Invariants:

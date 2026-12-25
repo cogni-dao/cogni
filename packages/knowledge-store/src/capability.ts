@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/capability`
+ * Module: `@cogni/operator-knowledge-store/capability`
  * Purpose: Factory that wraps KnowledgeStorePort as a KnowledgeCapability with auto-commit on writes and the governing index read.
  * Scope: Pure mapping logic. Does not load env vars or manage lifecycle.
  * Invariants:

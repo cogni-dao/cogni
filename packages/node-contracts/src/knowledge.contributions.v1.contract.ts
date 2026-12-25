@@ -22,7 +22,7 @@ import {
   ContributionMergePreviewSchema,
   ContributionRecordSchema,
   KnowledgeContributionEditSchema,
-} from "@cogni/knowledge-store/contribution-schemas";
+} from "@cogni/operator-knowledge-store/contribution-schemas";
 import { ContributionCitationDiffEntrySchema } from "@cogni/shared-knowledge-store/contribution-schemas";
 import { z } from "zod";
 

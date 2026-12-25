@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/edo-loop`
+ * Module: `@cogni/operator-knowledge-store/tests/edo-loop`
  * Purpose: EDO Foundation stack test proving the hypothesis loop closes end-to-end with all four adapter invariants enforced.
  * Scope: Tests only. Does not contain runtime code, ports, or adapters.
  *   This test exercises `EdoCapability` direct-to-store — the path used by

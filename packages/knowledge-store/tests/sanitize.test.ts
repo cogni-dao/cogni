@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/sanitize`
+ * Module: `@cogni/operator-knowledge-store/tests/sanitize`
  * Purpose: Prove the write-boundary control-char sanitiser strips the bytes that break naive consumers of the knowledge recall list (bug.5062) while preserving markdown whitespace.
  * Scope: Pure unit test of stripDangerousControlChars plus a FakeKnowledgeStoreAdapter write→read round-trip. Does not touch a real database, HTTP, or the Doltgres adapter.
  * Invariants: PRESERVE_MARKDOWN_WHITESPACE.

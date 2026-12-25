@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/gates/shape.gate`
+ * Module: `@cogni/operator-knowledge-store/tests/gates/shape.gate`
  * Purpose: Unit coverage for the v0 deterministic shape gate — slug pattern, title length, content non-empty, tag count.
  * Scope: Pure gate tests against the exported shapeGate; covers every rejection branch + the happy-path canonical-trim sanitization. Does not call any port, Doltgres, or HTTP layer.
  * Invariants: SHAPE_IS_THE_FLOOR

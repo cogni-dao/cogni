@@ -26,7 +26,7 @@ const { built, resolverSql, inboxSql, resolver } = vi.hoisted(() => ({
   resolver: { resolve: undefined as unknown as EntryResolver["resolve"] },
 }));
 
-vi.mock("@cogni/knowledge-store/adapters/doltgres", () => ({
+vi.mock("@cogni/operator-knowledge-store/adapters/doltgres", () => ({
   buildDoltgresClient: vi.fn(
     (opts: { applicationName: string; max?: number }) => {
       const refuse = () => {
@@ -121,7 +121,7 @@ describe("operator work-items adapter wiring (task.0086)", () => {
           cites: [{ id: "node-test-contract" }],
           set: { priority: 2 },
         },
-        "actor:test"
+        { actor: "actor:test" }
       )
       .catch((error: unknown) => error);
     // The fake SQL fails the write session, but the cite rules passed first: a missing

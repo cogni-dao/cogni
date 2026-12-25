@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/port`
+ * Module: `@cogni/operator-knowledge-store/port`
  * Purpose: KnowledgeStorePort — typed capability for versioned domain knowledge.
  * Scope: Port interface + domain-registry types + typed errors. Does not contain implementations, I/O, or framework dependencies.
  * Invariants:

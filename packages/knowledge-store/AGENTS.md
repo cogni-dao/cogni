@@ -38,7 +38,7 @@ Shared ports, contribution workflow, and adapters for versioned domain knowledge
 
 ## Public Surface
 
-**Root barrel** (`@cogni/knowledge-store`):
+**Root barrel** (`@cogni/operator-knowledge-store`):
 
 - Domain registry: `getDomain`, `updateDomain`, `deleteDomain`; shared `DomainPatch` and `DomainNotEmptyError`. Private admitted mutations forward a per-call scope-checked SQL function to the published domain operations. Only shared missing-domain errors convert to the existing private constructor.
 
@@ -47,13 +47,13 @@ Shared ports, contribution workflow, and adapters for versioned domain knowledge
 - Governing index: `GOVERNING_ENTRY_TYPES`, `isGoverningEntryType`, `selectGoverningIndex`, `GoverningIndexRow` — the one definition of governing guidance, read through `KnowledgeStorePort.listGoverningIndex` (guidance-routing-design)
 - Schemas: `KnowledgeSchema`, `NewKnowledgeSchema`, `DoltCommitSchema`, `DoltDiffEntrySchema`, `SourceTypeSchema`
 
-**Contribution schemas** (`@cogni/knowledge-store/contribution-schemas`):
+**Contribution schemas** (`@cogni/operator-knowledge-store/contribution-schemas`):
 
 - Six edit ops: `insert`, full `update`, strict `patch`, `delete`, `cite`, `uncite`
 - `patch` may set only `useWhen` and `entryType`; it cannot carry the body or gate-governed fields
 - `ContributionMergePreviewSchema` describes a native check of immutable committed roots; `clean` never promises a future merge
 
-**Subpath** (`@cogni/knowledge-store/adapters/doltgres`):
+**Subpath** (`@cogni/operator-knowledge-store/adapters/doltgres`):
 
 - `DoltgresKnowledgeStoreAdapter`, `DoltgresAdapterConfig`, `buildDoltgresClient`, `DoltgresClientConfig`
 - `DoltgresKnowledgeContributionAdapter`, `DoltgresKnowledgeContributionAdapterConfig` (contribution-branch lifecycle)
@@ -61,7 +61,7 @@ Shared ports, contribution workflow, and adapters for versioned domain knowledge
 - `createDoltgresPusher`, `DoltgresPusher`, `DoltgresPushConfig` (post-merge mirror to a Dolt remote; lazy `dolt_remote add` + `dolt_push`)
 - `wrapPushSafe`, `PushOutcomeListener` (fire-and-forget wrapper with injectable success/failure callbacks — keeps logging out of the adapter)
 
-**Service** (`@cogni/knowledge-store/service/contribution-service`):
+**Service** (`@cogni/operator-knowledge-store/service/contribution-service`):
 
 - `createContributionService`, `ContributionService`, `ContributionServiceDeps`
 - `ContributionServiceDeps.pushMainOnMerge?: () => Promise<void>` — optional post-merge mirror hook; caller owns error handling (service does not await + does not catch)
