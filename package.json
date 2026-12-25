@@ -223,7 +223,7 @@
     "@cogni/temporal-workflows": "workspace:*",
     "@cogni/work-items": "https://github.com/cogni-dao/node-template/releases/download/work-items-v0.15.0/cogni-dao-work-items-0.15.0.tgz",
     "@privy-io/node": "^0.10.1",
-    "cron-parser": "^4.9.0",
+    "cron-parser": "^5.10.1",
     "drizzle-orm": "^0.44.7",
     "pino": "^10.1.0",
     "postgres": "^3.4.5",
