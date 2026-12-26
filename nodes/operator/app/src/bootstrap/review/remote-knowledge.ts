@@ -48,7 +48,7 @@ export type RemoteTransportFactory = (deps: {
 /**
  * The transport factory the registry builds readers from. It is undefined on purpose: linked-node review fails closed
  * (typed 503 before dispatch) until the operator enables the remote transport, even though the pinned shared
- * `@cogni-dao/ai-tools` 0.37.0 exports `createRemoteKnowledgeTransport`.
+ * `@cogni-dao/ai-tools` 0.38.0 exports `createRemoteKnowledgeTransport`.
  *
  * CD10 SEAM (bounded): enabling it is a separate reviewed change, not part of a package adoption.
  *   Owner: operator story.5167.
