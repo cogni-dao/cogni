@@ -96,6 +96,17 @@ const nextConfig: NextConfig = {
   typescript: {
     tsconfigPath: "./tsconfig.app.json",
   },
+  // A detail page lives at its API path without /api/v1 (frontend-development §1.11).
+  // Published links still use the old inbox path: keep this 308 (story.0115).
+  async redirects() {
+    return [
+      {
+        source: "/knowledge/inbox/:contributionId",
+        destination: "/knowledge/contributions/:contributionId",
+        permanent: true,
+      },
+    ];
+  },
   images: {
     remotePatterns: [
       {

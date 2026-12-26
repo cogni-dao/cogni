@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@app/(app)/knowledge/inbox/[contributionId]/page`
+ * Module: `@app/(app)/knowledge/contributions/[contributionId]/page`
  * Purpose: Permalink page for a single inbox contribution — the URL humans click
  *   and AI emits. Auth check + client view render.
  * Scope: Auth check only. Data fetching handled client-side via React Query.

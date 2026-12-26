@@ -106,7 +106,7 @@ export function ContributionDetail({
                   {item.contributionId}
                 </span>
                 <CopyLinkButton
-                  path={`/knowledge/inbox/${item.contributionId}`}
+                  path={`/knowledge/contributions/${item.contributionId}`}
                   label="Copy contribution link"
                 />
               </div>

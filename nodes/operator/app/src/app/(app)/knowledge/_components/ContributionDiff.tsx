@@ -6,7 +6,7 @@
  * Purpose: Fetches and renders the dolt_diff for one contribution: one card per entry
  *   (its added/removed/modified change and the links it makes), plus entries that only
  *   change links. Shared by the slide-over `ContributionDetail` and the routable
- *   `/knowledge/inbox/[contributionId]` page.
+ *   `/knowledge/contributions/[contributionId]` page.
  * Scope: Local lazy fetch of the diff; pure render otherwise. Entries and link edges are
  *   grouped by `@cogni/knowledge-base-ui`; links open entries in the side sheet.
  * Side-effects: IO (GET .../diff).
