@@ -32,11 +32,17 @@ export {
   type ConfidenceCitationBasis,
   type ConfidenceDecision,
   ConfidencePolicyError,
+  type ContributionConfidenceInput,
+  type ContributionConfidenceResult,
   clampConfidence,
   explainConfidence,
   initializeConfidence,
   isConfidenceExempt,
+  MAX_CONTRIBUTION_CONFIDENCE,
+  MAX_CONTRIBUTION_RAISE,
+  MIN_CONTRIBUTION_CONFIDENCE,
   recomputeConfidence,
+  resolveContributionConfidence,
 } from "./domain/confidence-policy.js";
 // Contribution domain
 export {
@@ -65,6 +71,8 @@ export {
   type PrincipalKind,
   PrincipalKindSchema,
   PrincipalSchema,
+  type WrittenRowConfidence,
+  WrittenRowConfidenceSchema,
 } from "./domain/contribution-schemas.js";
 // DAO goal list (ONE_GOAL_LIST · NO_GOAL_CAP) — read via KnowledgeStorePort.listActiveGoals
 export {
@@ -200,10 +208,12 @@ export {
 export { KnowledgeWriteConflictError } from "./domain/write-replay.js";
 export { createEdoCapability } from "./edo-capability.js";
 export {
+  type ContributionAppendResult,
   ContributionConflictError,
   ContributionForbiddenError,
   ContributionNotFoundError,
   ContributionStateError,
+  type ContributionWriteResult,
   type CreateEdoDecisionInput,
   type CreateEdoHypothesisInput,
   type CreateEdoOutcomeInput,

@@ -24,6 +24,7 @@ import type { SessionUser } from "@cogni/node-shared";
 import {
   artifactsNotConfigured,
   recordWorkItemArtifact,
+  routeAttribution,
 } from "@cogni/work-items";
 import {
   isSkillEntry,
@@ -282,7 +283,7 @@ export function nodeMcpPorts(
           ? await recordWorkItemArtifact(
               deps,
               itemId,
-              attribution.actorUserId,
+              routeAttribution(attribution.actorUserId),
               body
             )
           : artifactsNotConfigured(itemId, "write");

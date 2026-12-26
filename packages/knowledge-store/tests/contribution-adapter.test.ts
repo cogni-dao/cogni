@@ -930,6 +930,122 @@ describe("DoltgresKnowledgeContributionAdapter", () => {
     expect(insert).toMatch(/,\s*NULL,/);
   });
 
+  describe("contribution confidence (task.0296, bug.0119)", () => {
+    class ConfidenceConn extends FakeReservedSql {
+      constructor(private readonly stored: number | null) {
+        super();
+      }
+      override async unsafe(
+        query: string
+      ): Promise<Record<string, unknown>[] & { count?: number }> {
+        if (query.startsWith("SELECT confidence_pct FROM knowledge")) {
+          this.queries.push(query);
+          return this.stored == null ? [] : [{ confidence_pct: this.stored }];
+        }
+        if (query.startsWith("UPDATE knowledge SET")) {
+          this.queries.push(query);
+          const rows: Record<string, unknown>[] & { count?: number } = [];
+          rows.count = 1;
+          return rows;
+        }
+        return super.unsafe(query);
+      }
+    }
+    class ConfidenceSql extends FakeSql {
+      constructor(
+        stored: number | null,
+        private readonly onMain: number | null
+      ) {
+        super();
+        (this as { conn: FakeReservedSql }).conn = new ConfidenceConn(stored);
+      }
+      override async unsafe(query: string): Promise<Record<string, unknown>[]> {
+        if (query.startsWith("SELECT confidence_pct FROM knowledge"))
+          return this.onMain == null ? [] : [{ confidence_pct: this.onMain }];
+        return super.unsafe(query);
+      }
+    }
+    const update = (requested?: number) => ({
+      op: "update" as const,
+      targetRowId: "cognition-substrate-bootstrap",
+      entry: {
+        id: "cognition-substrate-bootstrap",
+        domain: "meta",
+        title: "bootstrap",
+        content: "refined content",
+        ...(requested === undefined ? {} : { confidencePct: requested }),
+      },
+    });
+    const append = (fake: FakeSql, edit: ReturnType<typeof update>) =>
+      adapterFor(fake).appendCommit({
+        contributionId: "contrib-agent-1-abc123",
+        principal: { id: "agent-1", kind: "agent" },
+        message: "refine",
+        edits: [edit],
+      });
+
+    it("keeps a stored 90 at 90 when an agent update omits confidencePct (bug.0119)", async () => {
+      const fake = new ConfidenceSql(90, 90);
+      const commit = await append(fake, update());
+      const sql = fake.conn.queries.find((q) =>
+        q.startsWith("UPDATE knowledge SET")
+      );
+      expect(sql).toContain("confidence_pct = 90");
+      expect(commit.writtenRows).toEqual([
+        {
+          rowId: "cognition-substrate-bootstrap",
+          op: "update",
+          confidencePct: 90,
+        },
+      ]);
+    });
+
+    it("stores a raise within 20 of main and clamps an over-raise, reporting both", async () => {
+      const within = new ConfidenceSql(40, 40);
+      expect((await append(within, update(55))).writtenRows).toEqual([
+        {
+          rowId: "cognition-substrate-bootstrap",
+          op: "update",
+          confidencePct: 55,
+        },
+      ]);
+      const over = new ConfidenceSql(40, 40);
+      const commit = await append(over, update(90));
+      expect(
+        over.conn.queries.find((q) => q.startsWith("UPDATE knowledge SET"))
+      ).toContain("confidence_pct = 60");
+      expect(commit.writtenRows?.[0]).toMatchObject({
+        confidencePct: 60,
+        requestedPct: 90,
+      });
+    });
+
+    it("clamps an agent insert to 30 and reports the stored value", async () => {
+      const fake = new ConfidenceSql(null, null);
+      const commit = await append(fake, {
+        op: "insert",
+        entry: {
+          id: "fresh-atom",
+          domain: "meta",
+          title: "fresh",
+          content: "c",
+          confidencePct: 80,
+        },
+      } as unknown as ReturnType<typeof update>);
+      expect(commit.writtenRows).toEqual([
+        {
+          rowId: "fresh-atom",
+          op: "insert",
+          confidencePct: 30,
+          requestedPct: 80,
+        },
+      ]);
+      expect(
+        fake.conn.queries.find((q) => q.startsWith("INSERT INTO knowledge ("))
+      ).toContain(", 30, 'external'");
+    });
+  });
+
   it("applies a cite edit as a citations insert and never rewrites the cited row (CITES_NEVER_MOVE_CONFIDENCE)", async () => {
     const fake = new FakeSql();
 
