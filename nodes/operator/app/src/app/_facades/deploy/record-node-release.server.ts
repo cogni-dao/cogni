@@ -227,11 +227,26 @@ export async function recordNodeRelease(
   const pendingImage = source.imageRepository
     ? `${source.imageRepository}:sha-${sourceSha.toLowerCase()}`
     : undefined;
+  const nodeCatalog = createNodeCatalog();
+  let catalogSlugs: readonly string[];
+  try {
+    catalogSlugs = await nodeCatalog.slugs();
+  } catch (error) {
+    log.warn(
+      {
+        reqId: input.reqId,
+        err: error instanceof Error ? error.message.slice(0, 300) : "unknown",
+      },
+      "node-deploy catalog slugs read failed"
+    );
+    return refused(503, { error: "catalog_unavailable" });
+  }
   let spec: ReturnType<typeof resolveWorkloadDeclaration>;
   try {
     spec = resolveWorkloadDeclaration({
       workloadZone,
       nodeSlug: node.slug,
+      catalogSlugs,
       repoSpecText: read.repoSpecText,
       manifests: read.manifests,
       secretsCatalogText: read.secretsCatalogText,
@@ -255,7 +270,7 @@ export async function recordNodeRelease(
   if (spec.placement) {
     const placementRefusal = releasePlacementRefusal({
       spec,
-      catalogRow: (await createNodeCatalog().entryFor(node.id))?.row,
+      catalogRow: (await nodeCatalog.entryFor(node.id))?.row,
       env,
     });
     if (placementRefusal)

@@ -151,9 +151,11 @@ import { isFleetOwnedRow } from "@/shared/node-registry/fleet-ownership";
 import { selectReleaseBundle } from "./artifact-selection";
 import { consumersOf, forwardedTcpEndpoint, resolveBinding } from "./bindings";
 import {
+  aliasHostRefusal,
   type EdgeRouter,
   HOST_ENVS,
   hostOwnedBy,
+  isInZone,
   sameHostname,
   siblingLabel,
   workerHostRefusal,
@@ -201,9 +203,12 @@ import {
   validationCode,
 } from "./qualification";
 import {
+  aliasHostsOf,
   hasCompanionsOrQualification,
+  httpEndpointsExcluding,
   ingressHostOf,
   publicHostOf,
+  publicHostsOf,
   toPayerSpec,
 } from "./spec";
 import { TERMINAL_ATTEMPT_PHASES } from "./stop-plan";
@@ -490,7 +495,7 @@ interface CutoverWatch {
   streak: number;
   firstAt: string;
   last: string;
-  fallbackLogged: boolean;
+  fallbackLogged: Set<string>;
 }
 
 /**
@@ -1694,13 +1699,21 @@ export class NodeDeploySequencer {
     release: ReleaseRow
   ): Promise<void> {
     const w = release.spec;
-    const host = publicHostOf(w);
+    const hosts = publicHostsOf(w);
+    const host = hosts[0];
     if (!host) return;
+    const aliases = aliasHostsOf(w);
     const edge = this.d.edge;
     if (!edge)
       throw new Error(this.d.httpAdmissionRefusal ?? "edge_not_configured");
     try {
-      edge.assertHost(host);
+      if (
+        hosts.some((h, i) => hosts.slice(i + 1).some((o) => sameHostname(h, o)))
+      )
+        throw new Error("public hosts must be unique");
+      for (const h of hosts) edge.assertHost(h);
+      if (aliases.length > 0 && w.runtimeProfile === "worker")
+        throw new Error("worker workloads may not declare alias hosts");
       if (this.d.runtime) {
         const owner = await this.d.runtime.catalog.entryFor(key.nodeId);
         const worker = owner
@@ -1740,13 +1753,29 @@ export class NodeDeploySequencer {
             if (hostOwnedBy(edge.binding, host, env, other))
               throw new Error(`${host} belongs to node ${other}`);
         }
+        if (aliases.length > 0) {
+          if (worker !== undefined)
+            throw new Error(
+              "only the node's primary app workload may declare alias hosts"
+            );
+          for (const alias of aliases) {
+            const aliasRefusal = aliasHostRefusal({
+              binding: edge.binding,
+              host: alias,
+              env: key.env,
+              slug: owner.slug,
+              catalogSlugs,
+            });
+            if (aliasRefusal) throw new Error(aliasRefusal);
+          }
+        }
       }
     } catch (error) {
       throw new Error(`edge_host_refused: ${errText(error)}`);
     }
     await edge.assertZoneIdentity();
     // Reuse the existing by-name read: protected or ambiguous native records refuse before payment.
-    await edge.current(host);
+    for (const h of hosts) await edge.current(h);
   }
 
   private async doCreate(
@@ -2194,7 +2223,6 @@ export class NodeDeploySequencer {
     blue: AttemptRow | undefined
   ): Promise<AttemptRow> {
     const w = release.spec;
-    const host = publicHostOf(w);
     const leasedAt = (a.leasedAt ?? a.createdAt).getTime();
     let obs: Awaited<ReturnType<PayerPort["observe"]>>;
     try {
@@ -2226,7 +2254,7 @@ export class NodeDeploySequencer {
       }
       const usable =
         w.kind === "app"
-          ? ingressHostOf(r.endpoints, host) !== undefined
+          ? ingressHostOf(r.endpoints, publicHostsOf(w)) !== undefined
           : tryForwarded(r.endpoints);
       if (r.state === "active" && usable) {
         const next = await this.d.store.updateAttempt(a.id, {
@@ -2269,7 +2297,6 @@ export class NodeDeploySequencer {
     attempt: AttemptRow
   ): Promise<AttemptRow> {
     const w = release.spec;
-    const host = publicHostOf(w);
     const deadline =
       (attempt.leasedAt ?? attempt.createdAt).getTime() + this.d.config.proofMs;
     let last = "no probe yet";
@@ -2281,17 +2308,35 @@ export class NodeDeploySequencer {
       this.proofWatch.set(attempt.id, watch);
     }
     if (w.kind === "app") {
-      const ingress = ingressHostOf(attempt.endpoints, host);
+      const hosts = publicHostsOf(w);
+      const ingress = ingressHostOf(attempt.endpoints, hosts);
       const health = w.health;
-      if (ingress && host && health) {
-        const v = await this.d.probe.hostRouted(ingress, host, health.version);
-        watch.notRoutedSince =
-          v.status === 404
-            ? (watch.notRoutedSince ?? this.d.clock.now())
-            : undefined;
-        if (v.status === 200 && buildShaOf(v.body) === release.sourceSha) {
-          const r = await this.d.probe.hostRouted(ingress, host, health.ready);
-          if (r.status === 200) {
+      if (ingress && hosts.length > 0 && health) {
+        const versions = await Promise.all(
+          hosts.map(async (h) => ({
+            host: h,
+            res: await this.d.probe.hostRouted(ingress, h, health.version),
+          }))
+        );
+        const versionFails = versions.filter(
+          (x) =>
+            x.res.status !== 200 || buildShaOf(x.res.body) !== release.sourceSha
+        );
+        const onlyNotRouted =
+          versionFails.length > 0 &&
+          versionFails.every((x) => x.res.status === 404);
+        watch.notRoutedSince = onlyNotRouted
+          ? (watch.notRoutedSince ?? this.d.clock.now())
+          : undefined;
+        if (versionFails.length === 0) {
+          const readies = await Promise.all(
+            hosts.map(async (h) => ({
+              host: h,
+              res: await this.d.probe.hostRouted(ingress, h, health.ready),
+            }))
+          );
+          const readyFail = readies.find((x) => x.res.status !== 200);
+          if (!readyFail) {
             try {
               attempt = await this.qualify(release, attempt, "qualify");
             } catch (error) {
@@ -2315,13 +2360,21 @@ export class NodeDeploySequencer {
             await this.emit(key, release, next, "proven", "ok", {
               ingress,
               version: release.sourceSha,
-              readyz: r.status,
+              readyz: 200,
             });
             return next;
           }
-          last = `readyz ${r.status} ${r.error ?? r.body.slice(0, 80)}`;
+          last =
+            hosts.length === 1
+              ? `readyz ${readyFail.res.status} ${readyFail.res.error ?? readyFail.res.body.slice(0, 80)}`
+              : `readyz ${readyFail.host} ${readyFail.res.status} ${readyFail.res.error ?? readyFail.res.body.slice(0, 80)}`;
         } else {
-          last = `version ${v.status} sha=${buildShaOf(v.body) ?? "none"} ${v.error ?? ""}`;
+          const first = versionFails[0];
+          if (first)
+            last =
+              hosts.length === 1
+                ? `version ${first.res.status} sha=${buildShaOf(first.res.body) ?? "none"} ${first.res.error ?? ""}`
+                : `version ${first.host} ${first.res.status} sha=${buildShaOf(first.res.body) ?? "none"} ${first.res.error ?? ""}`;
         }
       }
     } else {
@@ -2381,10 +2434,11 @@ export class NodeDeploySequencer {
     blue: AttemptRow | undefined
   ): Promise<void> {
     const w = release.spec;
-    const host = publicHostOf(w);
+    const hosts = publicHostsOf(w);
+    const host = hosts[0];
     if (w.kind === "app" && host) {
       const edge = this.d.edge;
-      const ingress = ingressHostOf(attempt.endpoints, host);
+      const ingress = ingressHostOf(attempt.endpoints, hosts);
       const refusal = this.d.httpAdmissionRefusal;
       if (!edge || refusal) {
         await this.emit(key, release, attempt, "dependency", "waiting", {
@@ -2406,7 +2460,7 @@ export class NodeDeploySequencer {
           release,
           attempt,
           blue,
-          host,
+          hosts,
           ingress,
           attempt.error.slice(ROLLBACK_PENDING.length)
         );
@@ -2418,26 +2472,29 @@ export class NodeDeploySequencer {
         if (!watch) {
           await this.qualify(release, attempt, "readback");
           qualified = true;
-          const rec = await edge.point(host, ingress);
+          for (const h of hosts) {
+            const rec = await edge.point(h, ingress);
+            await this.emit(key, release, attempt, "edge_moved", "ok", {
+              host: h,
+              record: rec.id,
+              target: rec.content,
+            });
+          }
           watch = {
             movedAt: this.d.clock.now(),
             streak: 0,
             firstAt: "",
             last: "",
-            fallbackLogged: false,
+            fallbackLogged: new Set<string>(),
           };
           // Every exit below deletes it (a restart loses it: that only delays, see `rollBack`).
           this.cutoverWatch.set(attempt.id, watch);
-          await this.emit(key, release, attempt, "edge_moved", "ok", {
-            record: rec.id,
-            target: rec.content,
-          });
           // A store error here is a cutover failure: the catch rolls back (fail-safe), edge to blue.
           if (await this.selectionHooked(key, release, blue))
             await this.select(key, release, attempt, attempt.id, "edge_moved");
         }
         const firstAt = await this.readPublicOnce(
-          host,
+          hosts,
           release.sourceSha,
           w.health?.version ?? "/version",
           {
@@ -2453,6 +2510,7 @@ export class NodeDeploySequencer {
         this.cutoverWatch.delete(attempt.id);
         await this.emit(key, release, attempt, "public_readback", "ok", {
           host,
+          ...(hosts.length > 1 ? { hosts } : {}),
           consecutive: this.d.config.publicStreak,
           firstAt,
         });
@@ -2472,7 +2530,7 @@ export class NodeDeploySequencer {
           release,
           attempt,
           blue,
-          host,
+          hosts,
           ingress,
           `cutover_failed: ${readback ? readback.message : errText(error)}`
         );
@@ -2518,13 +2576,65 @@ export class NodeDeploySequencer {
     release: ReleaseRow,
     attempt: AttemptRow,
     blue: AttemptRow | undefined,
-    host: string,
+    hosts: readonly string[],
     ingress: string,
     reason: string
   ): Promise<void> {
     const edge = this.d.edge;
-    const blueIngress = blue ? ingressHostOf(blue.endpoints, host) : undefined;
-    const hooked = await this.selectionHooked(key, release, blue);
+    let blueRelease: ReleaseRow | undefined;
+    let blueLookupError: unknown;
+    if (blue) {
+      try {
+        blueRelease = await this.d.store.getRelease(blue.releaseId);
+      } catch (error) {
+        blueLookupError = error;
+      }
+    }
+    let blueIngress: string | undefined;
+    if (blue) {
+      if (blueRelease) {
+        blueIngress = ingressHostOf(blue.endpoints, [
+          ...hosts,
+          ...publicHostsOf(blueRelease.spec),
+        ]);
+      } else {
+        const candidates = httpEndpointsExcluding(blue.endpoints, hosts);
+        if (
+          candidates.length === 1 &&
+          edge &&
+          !isInZone(candidates[0] as string, edge.binding.zoneName)
+        ) {
+          // Unambiguous single non-zone endpoint: safe fallback preserving task.5539 NEVER_THROWS.
+          blueIngress = candidates[0];
+        } else if (candidates.length > 0) {
+          // Ambiguous or in-zone candidate may be a removed blue alias: persist rollback decision and retry.
+          if (!attempt.error?.startsWith(ROLLBACK_PENDING))
+            attempt = await this.d.store.updateAttempt(attempt.id, {
+              error: `${ROLLBACK_PENDING}${reason}`.slice(0, ERROR_TEXT_MAX),
+            });
+          this.cutoverWatch.delete(attempt.id);
+          throw new Error(
+            "blue release lookup failed while resolving ambiguous blue ingress"
+          );
+        }
+      }
+    }
+    let hooked: boolean;
+    if (release.spec.selection) hooked = true;
+    else if (!blue) hooked = false;
+    else if (blueLookupError !== undefined) {
+      await this.record("warn", "node_deploy_selection_lookup_failed", blue, {
+        component: "node-deploy-sequencer",
+        nodeId: key.nodeId,
+        env: key.env,
+        workload: key.workload,
+        releaseId: release.id,
+        step: "selection_lookup",
+        outcome: "failed",
+        error: errText(blueLookupError).slice(0, 300),
+      }).catch(() => undefined);
+      hooked = false;
+    } else hooked = blueRelease?.spec.selection === true;
     if (edge && !blueIngress && hooked) {
       // Nothing to return the edge to: clear the designation. Best effort, for there is no pending-rollback
       // marker on this path, so a throw would send the next tick back through cutover.
@@ -2550,23 +2660,27 @@ export class NodeDeploySequencer {
           error: `${ROLLBACK_PENDING}${reason}`.slice(0, ERROR_TEXT_MAX),
         });
       this.cutoverWatch.delete(attempt.id);
-      const onGreen = await edge.current(host).then(
-        (rec) => rec !== undefined && sameHostname(rec.content, ingress),
-        () => true
-      );
-      if (onGreen) {
-        try {
-          await edge.point(host, blueIngress);
-        } catch (e) {
-          await this.alert(key, release, attempt, "edge_restore_failed", {
-            error: errText(e),
-            reason,
+      for (const h of hosts) {
+        const onGreen = await edge.current(h).then(
+          (rec) => rec !== undefined && sameHostname(rec.content, ingress),
+          () => true
+        );
+        if (onGreen) {
+          try {
+            await edge.point(h, blueIngress);
+          } catch (e) {
+            await this.alert(key, release, attempt, "edge_restore_failed", {
+              host: h,
+              error: errText(e),
+              reason,
+            });
+            return;
+          }
+          await this.emit(key, release, attempt, "edge_restored", "ok", {
+            host: h,
+            target: blueIngress,
           });
-          return;
         }
-        await this.emit(key, release, attempt, "edge_restored", "ok", {
-          target: blueIngress,
-        });
       }
       // The edge is on blue (restored, or it never moved). Runs even when `edge_restored` was skipped, before
       // `failAttempt` (an attempt is never driven again after it). It throws: the pending-rollback marker is
@@ -2693,7 +2807,7 @@ export class NodeDeploySequencer {
     const deadline = startedAt + capability.timeoutMs;
     const ingress = ingressHostOf(
       attempt.endpoints,
-      publicHostOf(release.spec)
+      publicHostsOf(release.spec)
     );
     const host = publicHostOf(release.spec);
     const post = this.d.probe.qualification?.bind(this.d.probe);
@@ -2848,7 +2962,7 @@ export class NodeDeploySequencer {
     const f = asQualificationFailure(error);
     const ingress = ingressHostOf(
       attempt.endpoints,
-      publicHostOf(release.spec)
+      publicHostsOf(release.spec)
     );
     try {
       await this.emit(
@@ -2880,38 +2994,48 @@ export class NodeDeploySequencer {
    * Throws once no streak is running and `publicMs` has passed since this runner moved the edge.
    */
   private async readPublicOnce(
-    host: string,
+    hosts: readonly string[],
     sha: string,
     versionPath: string,
     fields: Record<string, unknown>,
     watch: CutoverWatch
   ): Promise<string | undefined> {
     const { clock, probe, config } = this.d;
-    const v = await probe.publicRead(host, `${versionPath}?cb=${clock.now()}`);
-    // Once per host per release: the authoritative path failed and this read used DoH.
-    if (v.fallback && !watch.fallbackLogged) {
-      watch.fallbackLogged = true;
-      this.d.log.warn(
-        {
-          component: "node-deploy-sequencer",
-          ...fields,
-          host,
-          reason: v.fallback,
-        },
-        "node_deploy_public_read_fallback"
-      );
+    const reads = await Promise.all(
+      hosts.map(async (host) => ({
+        host,
+        res: await probe.publicRead(host, `${versionPath}?cb=${clock.now()}`),
+      }))
+    );
+    for (const { host, res: v } of reads) {
+      // Once per host per release: the authoritative path failed and this read used DoH.
+      if (v.fallback && !watch.fallbackLogged.has(host)) {
+        watch.fallbackLogged.add(host);
+        this.d.log.warn(
+          {
+            component: "node-deploy-sequencer",
+            ...fields,
+            host,
+            reason: v.fallback,
+          },
+          "node_deploy_public_read_fallback"
+        );
+      }
     }
-    if (v.status === 200 && buildShaOf(v.body) === sha) {
+    const failing = reads.find(
+      ({ res: v }) => v.status !== 200 || buildShaOf(v.body) !== sha
+    );
+    if (!failing) {
       if (watch.streak === 0)
         watch.firstAt = new Date(clock.now()).toISOString();
       watch.streak++;
       return watch.streak >= config.publicStreak ? watch.firstAt : undefined;
     }
     watch.streak = 0;
-    watch.last = `${v.status} ${v.error ?? v.body.slice(0, 80)}`;
+    watch.last = `${failing.res.status} ${failing.res.error ?? failing.res.body.slice(0, 80)}`;
     if (clock.now() - watch.movedAt >= config.publicMs)
       throw new Error(
-        `public host ${host} never served ${sha} for ${config.publicStreak} consecutive reads (last ${watch.last})`
+        `public host ${failing.host} never served ${sha} for ${config.publicStreak} consecutive reads (last ${watch.last})`
       );
     return undefined;
   }
@@ -4460,14 +4584,25 @@ export class NodeDeploySequencer {
     a: AttemptRow
   ): Promise<"healthy" | "dependency_down" | "lease_bad"> {
     const w = release.spec;
-    const host = publicHostOf(w);
-    const ingress = ingressHostOf(a.endpoints, host);
-    if (!host || !ingress || !w.health) return "healthy";
-    const v = await this.d.probe.hostRouted(ingress, host, w.health.version);
-    if (v.status !== 200 || buildShaOf(v.body) !== release.sourceSha)
+    const hosts = publicHostsOf(w);
+    const ingress = ingressHostOf(a.endpoints, hosts);
+    const health = w.health;
+    if (hosts.length === 0 || !ingress || !health) return "healthy";
+    const versions = await Promise.all(
+      hosts.map((h) => this.d.probe.hostRouted(ingress, h, health.version))
+    );
+    if (
+      versions.some(
+        (v) => v.status !== 200 || buildShaOf(v.body) !== release.sourceSha
+      )
+    )
       return "lease_bad";
-    const r = await this.d.probe.hostRouted(ingress, host, w.health.ready);
-    return r.status === 200 ? "healthy" : "dependency_down";
+    const readies = await Promise.all(
+      hosts.map((h) => this.d.probe.hostRouted(ingress, h, health.ready))
+    );
+    return readies.every((r) => r.status === 200)
+      ? "healthy"
+      : "dependency_down";
   }
 
   // -------------------------------------------------------------------------------------------

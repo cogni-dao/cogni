@@ -27,7 +27,12 @@
  * @internal
  */
 
-import type { DnsRecord, DnsRecordInput, DnsRecordsPort } from "@/ports";
+import {
+  type DnsRecord,
+  type DnsRecordInput,
+  type DnsRecordsPort,
+  isTestEnvKey,
+} from "@/ports";
 import type { WorkloadZoneBinding } from "@/shared/node-registry/fleet-ownership";
 
 /** Every deployment environment a host can be derived for. */
@@ -164,6 +169,85 @@ export function workerHostRefusal(input: {
   return undefined;
 }
 
+/**
+ * Extract the single-label alias suffix (`^[a-z]{1,32}$`) from `<slug>-<label>[-env].<zone>`, or
+ * undefined when `host` does not match that exact shape for `slug` in `env`.
+ */
+export function aliasLabelOf(
+  binding: WorkloadZoneBinding,
+  host: string,
+  env: string,
+  slug: string
+): string | undefined {
+  if (slug === OPERATOR_SLUG || !(env in ENV_HOST_SUFFIX)) return undefined;
+  const h = host.toLowerCase();
+  const zone = binding.zoneName.toLowerCase();
+  const s = slug.toLowerCase();
+  if (!h.endsWith(`.${zone}`)) return undefined;
+  const firstLabel = h.slice(0, -(zone.length + 1));
+  if (!firstLabel || firstLabel.includes(".")) return undefined;
+  const suffix = ENV_HOST_SUFFIX[env];
+  const base = suffix
+    ? firstLabel.endsWith(`-${suffix}`)
+      ? firstLabel.slice(0, -(suffix.length + 1))
+      : undefined
+    : firstLabel;
+  if (!base || !base.startsWith(`${s}-`)) return undefined;
+  const label = base.slice(s.length + 1);
+  if (!/^[a-z]{1,32}$/.test(label)) return undefined;
+  try {
+    if (h !== hostForEnv(`${s}-${label}.${zone}`, env)) return undefined;
+  } catch {
+    return undefined;
+  }
+  return label;
+}
+
+/**
+ * Why a secondary alias host `<slug>-<label>[-env].<zone>` may NOT be claimed, or undefined when it may.
+ * Strict NO_SOURCE_ECHO: never quotes the candidate host string in any refusal message.
+ */
+export function aliasHostRefusal(input: {
+  readonly binding: WorkloadZoneBinding;
+  readonly host: string;
+  readonly env: string;
+  readonly slug: string;
+  readonly catalogSlugs: readonly string[];
+}): string | undefined {
+  if (input.slug === OPERATOR_SLUG)
+    return "operator workloads may not declare alias hosts";
+  const label = aliasLabelOf(input.binding, input.host, input.env, input.slug);
+  if (!label)
+    return "alias host must be a single-label <slug>-<label>.<zone> host with a lowercase letter alias label (1-32 letters)";
+  if (["test", "preview", "dev"].includes(label))
+    return "alias label must not be an environment word (test, preview, dev)";
+  if (isTestEnvKey(label))
+    return "alias label must not use the reserved test-env key shape (te<6 letters>)";
+  const baseHost = `${input.slug.toLowerCase()}-${label}.${input.binding.zoneName.toLowerCase()}`;
+  for (const e of HOST_ENVS) {
+    const derived = hostForEnv(baseHost, e);
+    const first = derived.slice(0, derived.indexOf("."));
+    if (first.length > 63)
+      return `alias host exceeds the 63-character DNS label limit in ${e}`;
+  }
+  for (const other of input.catalogSlugs) {
+    if (other === input.slug) continue;
+    for (const eAlias of HOST_ENVS) {
+      const candidate = hostForEnv(baseHost, eAlias);
+      for (const eOther of HOST_ENVS)
+        if (hostOwnedBy(input.binding, candidate, eOther, other))
+          return `alias host collides with node ${other} in ${eOther}`;
+    }
+  }
+  for (const eAlias of HOST_ENVS) {
+    const candidate = hostForEnv(baseHost, eAlias);
+    for (const eOwn of HOST_ENVS)
+      if (hostOwnedBy(input.binding, candidate, eOwn, input.slug))
+        return `alias host collides with this node's own host in ${eOwn}`;
+  }
+  return undefined;
+}
+
 export class EdgeGuardError extends Error {
   constructor(message: string) {
     super(message);
@@ -176,6 +260,13 @@ const norm = (s: string): string => s.trim().toLowerCase().replace(/\.$/, "");
 /** Two DNS hostnames name the same host (case and a trailing dot ignored), as the edge writes them. */
 export const sameHostname = (a: string, b: string): boolean =>
   norm(a) === norm(b);
+
+/** True when `host` equals `zoneName` or sits beneath it (case and trailing dot ignored). */
+export function isInZone(host: string, zoneName: string): boolean {
+  const h = norm(host);
+  const z = norm(zoneName);
+  return h === z || h.endsWith(`.${z}`);
+}
 
 export class EdgeRouter {
   private readonly hostRegex: RegExp;

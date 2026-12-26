@@ -46,6 +46,7 @@ vi.mock("@/bootstrap/capabilities/node-deploy-store", () => ({
 vi.mock("@/bootstrap/capabilities/node-catalog", () => ({
   createNodeCatalog: () => ({
     entryFor: async () => ({ slug: "red", row: {} }),
+    slugs: async () => ["red"],
   }),
 }));
 vi.mock("@/bootstrap/capabilities/node-source-resolver", () => ({

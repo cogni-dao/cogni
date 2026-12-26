@@ -1190,3 +1190,102 @@ describe("the directory listing is checked before any read", () => {
     }
   });
 });
+
+describe("route aliasHosts (task.5555)", () => {
+  it("lowers 1 and 8 unique aliasHosts and omits aliasHosts when absent (golden unchanged)", () => {
+    const d = canaryDoc();
+    const [, withoutAliases] = lowerWorkloadManifest(
+      parseWorkloadManifest(stringify(d))
+    );
+    expect(
+      "aliasHosts" in
+        (withoutAliases as { expose: { http: object } }).expose.http
+    ).toBe(false);
+
+    d.resources.web.params.aliasHosts = ["poly-us.cognidao.org"];
+    const [, withOne] = lowerWorkloadManifest(
+      parseWorkloadManifest(stringify(d))
+    );
+    expect(withOne?.expose).toEqual({
+      http: {
+        host: d.resources.web.params.host,
+        aliasHosts: ["poly-us.cognidao.org"],
+      },
+    });
+
+    const eight = ["a", "b", "c", "d", "e", "f", "g", "h"].map(
+      (c) => `poly-${c}.cognidao.org`
+    );
+    d.resources.web.params.aliasHosts = eight;
+    const [, withEight] = lowerWorkloadManifest(
+      parseWorkloadManifest(stringify(d))
+    );
+    expect(withEight?.expose).toEqual({
+      http: {
+        host: d.resources.web.params.host,
+        aliasHosts: eight,
+      },
+    });
+  });
+
+  it("refuses invalid aliasHosts in Pass 2 without echoing raw input", () => {
+    const badCases: readonly [string, unknown][] = [
+      ["non-array", "poly-us.cognidao.org"],
+      ["empty", []],
+      [
+        "nine entries",
+        ["a", "b", "c", "d", "e", "f", "g", "h", "i"].map(
+          (c) => `poly-${c}.cognidao.org`
+        ),
+      ],
+      ["non-string entry", [123]],
+      ["over 253 chars", [`${"a".repeat(245)}.cognidao.org`]],
+      ["malformed host", ["BAD_HOST.cognidao.org"]],
+      [
+        "case-insensitive duplicate",
+        ["poly-us.cognidao.org", "poly-us.cognidao.org"],
+      ],
+    ];
+    for (const [, value] of badCases) {
+      expect(
+        refusals((d) => {
+          d.resources.web.params.aliasHosts = value;
+        })
+      ).toContain("route_invalid");
+    }
+    expect(
+      refusals((d) => {
+        d.resources.web.params.aliasHosts = [d.resources.web.params.host];
+      })
+    ).toContain("route_invalid");
+
+    // NO_SOURCE_ECHO: untrusted string is not echoed in the refusal message.
+    const sentinel = "SECRET_ALIAS_SENTINEL_XYZ";
+    const d = canaryDoc();
+    d.resources.web.params.aliasHosts = [sentinel];
+    try {
+      parseWorkloadManifest(stringify(d));
+      expect.unreachable("must refuse");
+    } catch (error) {
+      const e = error as WorkloadManifestError;
+      expect(e.message).not.toContain(sentinel);
+      expect(JSON.stringify(e.issues)).not.toContain(sentinel);
+    }
+  });
+
+  it("rejects worker aliasHosts in nodeWorkloadSpecSchema", () => {
+    const [, app] = lowerWorkloadManifest(parseWorkloadManifest(CANARY));
+    expect(
+      nodeWorkloadSpecSchema.safeParse({
+        ...app,
+        runtimeProfile: "worker",
+        expose: {
+          http: {
+            host: "poly-sandbox.cognidao.org",
+            aliasHosts: ["poly-us.cognidao.org"],
+          },
+        },
+      }).success
+    ).toBe(false);
+  });
+});

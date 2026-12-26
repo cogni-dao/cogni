@@ -84,9 +84,19 @@ import {
   isNodeOwnedSecretKey,
   isOffClusterWorkloadSecretKey,
 } from "@/shared/secrets/node-secrets-reserved.data";
-import { hostForEnv, hostOwnedBy, sameHostname, siblingLabel } from "./edge";
+import {
+  aliasHostRefusal,
+  hostForEnv,
+  hostOwnedBy,
+  sameHostname,
+  siblingLabel,
+} from "./edge";
 import { isWorkerSecretKey, runtimeOwnedEnvKeys } from "./node-app-env";
-import { hasCompanionsOrQualification } from "./spec";
+import {
+  aliasHostsOf,
+  hasCompanionsOrQualification,
+  publicHostsOf,
+} from "./spec";
 
 export { HOST_ENVS, hostForEnv } from "./edge";
 
@@ -125,9 +135,13 @@ export const REFUSAL = {
   bindingToWorker: "an app binding may not target a separate worker",
 } as const;
 
+export const ALIAS_ON_NON_PRIMARY =
+  "only the node's primary app workload may declare aliasHosts";
+
 export function resolveWorkloadDeclaration(input: {
   readonly workloadZone: WorkloadZoneBinding;
   readonly nodeSlug: string;
+  readonly catalogSlugs: readonly string[];
   readonly repoSpecText: string;
   readonly manifests: readonly WorkloadManifestFile[];
   /** The node's `.cogni/secrets-catalog.yaml` at the same sha; `null` or absent = no catalog. */
@@ -223,36 +237,55 @@ export function resolveWorkloadDeclaration(input: {
   const qualifying = workloads.filter(hasCompanionsOrQualification);
   if (qualifying.length > 1 && qualifying.some((w) => w.companions?.length))
     throw new DeclarationError("workload_manifest_refused", REFUSAL.twoApps);
-  // ONE_HOST_PER_WORKLOAD (bug.5692): the edge keeps one record per host, so two lanes on one host would
-  // be two writers and a plain lane could skip the qualified lane's gate. The message quotes no host.
-  const hosts = workloads.flatMap((w) =>
-    "http" in w.expose ? [w.expose.http.host] : []
-  );
+  // ONE_HOST_PER_WORKLOAD (bug.5692, task.5555): the edge keeps one record per host, so two lanes or
+  // aliases on one host would be two writers. The message quotes no host.
+  const hosts = workloads.flatMap(publicHostsOf);
   if (hosts.some((h, i) => hosts.slice(i + 1).some((o) => sameHostname(h, o))))
     throw new DeclarationError("workload_manifest_refused", REFUSAL.sharedHost);
   // Validate the complete Score/declaration bridge BEFORE the environment cascade.
   for (const workload of workloads) {
-    if (
-      "http" in workload.expose &&
-      !hostOwnedBy(
-        input.workloadZone,
-        workload.expose.http.host,
-        "production",
-        input.nodeSlug,
-        siblingLabel({
-          binding: input.workloadZone,
-          host: workload.expose.http.host,
-          env: "production",
-          slug: input.nodeSlug,
-          workload: workload.name,
-          worker: isWorkerService(spec, workload.name),
-        })
+    if ("http" in workload.expose) {
+      const sibling = siblingLabel({
+        binding: input.workloadZone,
+        host: workload.expose.http.host,
+        env: "production",
+        slug: input.nodeSlug,
+        workload: workload.name,
+        worker: isWorkerService(spec, workload.name),
+      });
+      if (
+        !hostOwnedBy(
+          input.workloadZone,
+          workload.expose.http.host,
+          "production",
+          input.nodeSlug,
+          sibling
+        )
       )
-    )
-      throw new DeclarationError(
-        "workload_manifest_refused",
-        "declaration must name this node's permitted production-form workload host"
-      );
+        throw new DeclarationError(
+          "workload_manifest_refused",
+          "declaration must name this node's permitted production-form workload host"
+        );
+      const aliases = aliasHostsOf(workload);
+      if (aliases.length > 0) {
+        if (sibling !== undefined)
+          throw new DeclarationError(
+            "workload_manifest_refused",
+            ALIAS_ON_NON_PRIMARY
+          );
+        for (const alias of aliases) {
+          const refusal = aliasHostRefusal({
+            binding: input.workloadZone,
+            host: alias,
+            env: "production",
+            slug: input.nodeSlug,
+            catalogSlugs: input.catalogSlugs,
+          });
+          if (refusal)
+            throw new DeclarationError("workload_manifest_refused", refusal);
+        }
+      }
+    }
     if (!hasCompanionsOrQualification(workload)) continue;
     const services = extractNodeServices(spec);
     const main = services.find((s) => s.visibility === "public");
@@ -447,10 +480,16 @@ export function resolveWorkloadDeclaration(input: {
     };
   }
   if (!("http" in withKeys.expose)) return withKeys;
+  const aliasHosts = aliasHostsOf(withKeys).map((h) =>
+    hostForEnv(h, input.env)
+  );
   return {
     ...withKeys,
     expose: {
-      http: { host: hostForEnv(withKeys.expose.http.host, input.env) },
+      http: {
+        host: hostForEnv(withKeys.expose.http.host, input.env),
+        ...(aliasHosts.length > 0 ? { aliasHosts } : {}),
+      },
     },
   };
 }

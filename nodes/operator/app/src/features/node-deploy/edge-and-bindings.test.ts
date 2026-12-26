@@ -13,13 +13,21 @@ import { resolveWorkloadZoneBinding } from "@/shared/node-registry/fleet-ownersh
 import { forwardedTcpEndpoint, resolveBinding } from "./bindings";
 import { hostForEnv } from "./declarations";
 import {
+  aliasHostRefusal,
+  aliasLabelOf,
   EdgeGuardError,
   EdgeRouter,
   edgeHostRegexFor,
   hostOwnedBy,
   workerHostRefusal,
 } from "./edge";
-import { ingressHostOf } from "./spec";
+import {
+  aliasHostsOf,
+  ingressHostOf,
+  publicHostsOf,
+  toPayerSpec,
+} from "./spec";
+import { testEnvSpec } from "./test-env";
 import { FakeDns, WORKLOAD_ZONE } from "./testing";
 
 const DEFAULT_EDGE_HOST_REGEX = edgeHostRegexFor([], WORKLOAD_ZONE);
@@ -450,19 +458,151 @@ describe("EdgeRouter guards", () => {
 });
 
 describe("ingressHostOf", () => {
-  it("picks the provider ingress, not the public host or a forwarded port", () => {
+  it("picks the provider ingress, not primary/alias hosts or a forwarded port, ignoring case and trailing dot", () => {
     expect(
       ingressHostOf(
         [
           "tcp://p.example:3000",
+          "poly-us.example.org.",
+          "POLY.EXAMPLE.ORG",
           "https://abc.ingress.p.example/",
-          "pub.example.org",
         ],
-        "pub.example.org"
+        ["poly.example.org", "poly-us.example.org"]
       )
     ).toBe("abc.ingress.p.example");
     expect(
-      ingressHostOf(["pub.example.org"], "pub.example.org")
+      ingressHostOf(
+        ["poly.example.org", "poly-us.example.org"],
+        ["poly.example.org", "poly-us.example.org"]
+      )
     ).toBeUndefined();
+  });
+});
+
+describe("aliasHosts guards and helpers (task.5555)", () => {
+  const testZone = resolveWorkloadZoneBinding({
+    fleetOwner: "cogni-test-org",
+    zoneName: "cogni-testing.org",
+  });
+  const regex = edgeHostRegexFor(
+    ["poly", "poly-us", "spawny-boi"],
+    WORKLOAD_ZONE
+  );
+
+  it("extracts single-label alias labels and matches the unwidened regex", () => {
+    expect(
+      aliasLabelOf(WORKLOAD_ZONE, "poly-us.cognidao.org", "production", "poly")
+    ).toBe("us");
+    expect(
+      aliasLabelOf(
+        WORKLOAD_ZONE,
+        "poly-us-test.cognidao.org",
+        "candidate-a",
+        "poly"
+      )
+    ).toBe("us");
+    expect(
+      aliasLabelOf(
+        WORKLOAD_ZONE,
+        "poly-us-preview.cognidao.org",
+        "preview",
+        "poly"
+      )
+    ).toBe("us");
+    expect(
+      aliasLabelOf(WORKLOAD_ZONE, "poly-us-dev.cognidao.org", "dev", "poly")
+    ).toBe("us");
+    expect(
+      aliasLabelOf(
+        testZone,
+        "spawny-boi-us.cogni-testing.org",
+        "production",
+        "spawny-boi"
+      )
+    ).toBe("us");
+    expect(regex.test("poly-us.cognidao.org")).toBe(true);
+    expect(regex.test("poly-us-test.cognidao.org")).toBe(true);
+    expect(regex.test("poly.us.cognidao.org")).toBe(false);
+    expect(regex.test("poly-us1.cognidao.org")).toBe(false);
+    expect(regex.test("poly-a-b-test.cognidao.org")).toBe(false);
+  });
+
+  it("enforces the aliasHostRefusal matrix without echoing the host", () => {
+    const check = (
+      host: string,
+      opts: Partial<Parameters<typeof aliasHostRefusal>[0]> = {}
+    ) =>
+      aliasHostRefusal({
+        binding: WORKLOAD_ZONE,
+        host,
+        env: "production",
+        slug: "poly",
+        catalogSlugs: ["poly", "poly-us", "other"],
+        ...opts,
+      });
+    expect(check("poly-eu.cognidao.org")).toBeUndefined();
+    expect(check("poly-eu.cognidao.org", { slug: "operator" })).toMatch(
+      /operator/
+    );
+    expect(check("poly.eu.cognidao.org")).toMatch(/single-label/);
+    expect(check("poly-eu-west.cognidao.org")).toMatch(/single-label/);
+    expect(check("poly-us1.cognidao.org")).toMatch(/single-label/);
+    expect(check("poly-test.cognidao.org")).toMatch(/environment word/);
+    expect(check("poly-preview.cognidao.org")).toMatch(/environment word/);
+    expect(check("poly-dev.cognidao.org")).toMatch(/environment word/);
+    expect(check("poly-teabcdef.cognidao.org")).toMatch(/test-env key/);
+    expect(check("poly-us.cognidao.org")).toMatch(/collides with node poly-us/);
+    expect(check("poly-us.cogni-testing.org")).toMatch(/single-label/);
+    expect(
+      check(`${"x".repeat(52)}-abcdefghijklmnopqrstuvwxyzabcdef.cognidao.org`, {
+        slug: "x".repeat(52),
+        catalogSlugs: ["x".repeat(52)],
+      })
+    ).toMatch(/63-character/);
+    const raw = "poly-BAD_SENTINEL.cognidao.org";
+    expect(check(raw)).not.toContain(raw);
+  });
+
+  it("sends primary + aliases in toPayerSpec and drops aliasHosts in testEnvSpec", () => {
+    const app = {
+      name: "app",
+      kind: "app" as const,
+      image: `ghcr.io/cogni-dao/poly@sha256:${"a".repeat(64)}`,
+      port: 3000,
+      expose: {
+        http: {
+          host: "poly-test.cognidao.org",
+          aliasHosts: ["poly-us-test.cognidao.org"],
+        },
+      },
+      cpu: 0.5,
+      memoryMi: 512,
+      storageMi: 512,
+      env: {},
+      bindings: [],
+      exclusive: false,
+      health: { version: "/version", ready: "/readyz" },
+    };
+    expect(aliasHostsOf(app)).toEqual(["poly-us-test.cognidao.org"]);
+    expect(publicHostsOf(app)).toEqual([
+      "poly-test.cognidao.org",
+      "poly-us-test.cognidao.org",
+    ]);
+    expect(toPayerSpec(app, {}).services[0]?.expose).toEqual([
+      {
+        port: 3000,
+        as: 80,
+        global: true,
+        hosts: ["poly-test.cognidao.org", "poly-us-test.cognidao.org"],
+      },
+    ]);
+    const te = testEnvSpec(app, {
+      key: "teabcdef",
+      slug: "poly",
+      binding: WORKLOAD_ZONE,
+    });
+    expect(te.expose).toEqual({
+      http: { host: "poly-teabcdef-test.cognidao.org" },
+    });
   });
 });

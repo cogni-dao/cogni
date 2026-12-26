@@ -507,7 +507,7 @@ interface FakeLease {
    * HTTP status the provider ingress answers for our Host on the n-th host-routed probe (1-based)
    * INSTEAD of serving the app (404 = the provider does not route the custom domain). Undefined serves.
    */
-  routeStatus?: (probe: number) => number | undefined;
+  routeStatus?: (probe: number, host: string) => number | undefined;
   routeProbes?: number;
 }
 
@@ -559,15 +559,16 @@ export class FakePayer implements PayerPort {
     if (!svc) throw new Error("spec has no service");
     const provider = this.providerFor(n);
     const dseq = String(1000 + n);
-    const host = svc.expose?.[0]?.hosts?.[0];
+    const hosts = svc.expose?.[0]?.hosts ?? [];
     const lease: FakeLease = {
       dseq,
       cogniKey: req.cogniKey,
       provider,
       state: "active",
-      endpoints: host
-        ? [`ingress-${dseq}.${provider}.example`, host]
-        : [`tcp://${provider}.example:${31000 + n}`],
+      endpoints:
+        hosts.length > 0
+          ? [`ingress-${dseq}.${provider}.example`, ...hosts]
+          : [`tcp://${provider}.example:${31000 + n}`],
       env: { ...(svc.env ?? {}) },
     };
     this.leases.push(lease);
@@ -692,8 +693,8 @@ export class FakeProbe implements ProbePort {
   qualification?: NonNullable<ProbePort["qualification"]>;
   /** public reads served by the CURRENT edge target; the first N after a move still hit the old one. */
   publicStaleReads = 0;
-  private staleLeft = 0;
-  private lastTarget: string | undefined;
+  private readonly staleLeftByHost = new Map<string, number>();
+  private readonly lastTargetByHost = new Map<string, string>();
   readonly publicReads: string[] = [];
   constructor(
     private readonly payer: FakePayer,
@@ -716,13 +717,13 @@ export class FakeProbe implements ProbePort {
   }
   async hostRouted(
     ingressHost: string,
-    _host: string,
+    host: string,
     path: string
   ): Promise<HttpResult> {
     const l = this.leaseByIngress(ingressHost);
     if (l?.routeStatus && l.state !== "closed") {
       l.routeProbes = (l.routeProbes ?? 0) + 1;
-      const status = l.routeStatus(l.routeProbes);
+      const status = l.routeStatus(l.routeProbes, host);
       if (status !== undefined) return { status, body: "", ms: 1 };
     }
     return this.serve(l, path);
@@ -736,13 +737,14 @@ export class FakeProbe implements ProbePort {
         ms: 1,
         error: "authoritative: no A record yet",
       };
-    if (rec.content !== this.lastTarget) {
-      this.lastTarget = rec.content;
-      this.staleLeft = this.publicStaleReads;
+    if (rec.content !== this.lastTargetByHost.get(host)) {
+      this.lastTargetByHost.set(host, rec.content);
+      this.staleLeftByHost.set(host, this.publicStaleReads);
     }
     let target = rec.content;
-    if (this.staleLeft > 0) {
-      this.staleLeft--;
+    const staleLeft = this.staleLeftByHost.get(host) ?? 0;
+    if (staleLeft > 0) {
+      this.staleLeftByHost.set(host, staleLeft - 1);
       target = this.stale ?? rec.content;
     }
     const r = this.serve(this.leaseByIngress(target), path);
