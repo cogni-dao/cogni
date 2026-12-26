@@ -11,9 +11,12 @@
  */
 
 import { EVENT_NAMES as NODE_SHARED_EVENT_NAMES } from "@cogni/node-shared";
+import { NODE_MCP_EVENTS } from "@cogni-dao/node-mcp";
 
 export const EVENT_NAMES = {
   ...NODE_SHARED_EVENT_NAMES,
+  // MCP endpoint (task.5551): mcp.request per HTTP request, mcp.tool_call per tool call.
+  ...NODE_MCP_EVENTS,
   // task.5474 / story.5156: revocable hashed v2 agent keys. Ids + reasons only, never a key or hash.
   AGENT_CREDENTIAL_UPGRADED: "agent.credential.upgraded",
   AGENT_CREDENTIAL_ROTATED: "agent.credential.rotated",

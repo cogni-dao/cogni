@@ -128,6 +128,7 @@ module.exports = {
           layers.styles,
           layers.bootstrap,
           layers.auth,
+          layers.mcp,
         ],
       },
     },
