@@ -124,7 +124,7 @@ export function ContributionView({ id }: { readonly id: string }) {
                 {query.data.contributionId}
               </span>
               <CopyLinkButton
-                path={`/knowledge/inbox/${query.data.contributionId}`}
+                path={`/knowledge/contributions/${query.data.contributionId}`}
                 label="Copy contribution link"
               />
             </div>

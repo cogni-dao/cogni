@@ -80,7 +80,7 @@ export function buildContributionColumns(deps: ContributionColumnsDeps) {
         return (
           <div className="flex items-center gap-2 py-0.5">
             <CopyLinkButton
-              path={`/knowledge/inbox/${contributionId}`}
+              path={`/knowledge/contributions/${contributionId}`}
               label="Copy contribution link"
             />
             <div className="flex min-w-0 flex-col gap-0.5">
