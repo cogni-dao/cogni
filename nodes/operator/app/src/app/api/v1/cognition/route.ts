@@ -38,6 +38,7 @@ import {
 import { resolveGoals } from "@cogni/operator-knowledge-store";
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/app/_lib/auth/session";
+import { publicOrigin } from "@/app/_lib/public-origin";
 import { getContainer } from "@/bootstrap/container";
 import { wrapRouteHandlerWithLogging } from "@/bootstrap/http";
 import { getNodeMission, getNodeName } from "@/shared/config";
@@ -56,18 +57,6 @@ const PER_DOMAIN_LIMIT = 50;
 // N+1 Doltgres reads; cache privately so repeated session starts collapse to one
 // DB pass per window instead of hammering the hub.
 const CACHE_CONTROL = "private, max-age=60, stale-while-revalidate=300";
-
-/** External origin this request reached us through (forwarded headers first). */
-function publicOrigin(request: Request): string {
-  const url = new URL(request.url);
-  const host =
-    request.headers.get("x-forwarded-host") ??
-    request.headers.get("host") ??
-    url.host;
-  const proto =
-    request.headers.get("x-forwarded-proto") ?? url.protocol.replace(":", "");
-  return `${proto}://${host}`;
-}
 
 export const GET = wrapRouteHandlerWithLogging(
   {
