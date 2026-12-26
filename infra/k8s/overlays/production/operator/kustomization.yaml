@@ -81,7 +81,7 @@ replacements:
 images:
   - name: ghcr.io/cogni-dao/cogni-template
     newName: ghcr.io/cogni-dao/cogni-template
-    digest: "sha256:a5a424e46c065514763d4ce9136bf1ba74aadbf853a4382dbc120649d52326e2"
+    digest: "sha256:3dc84f318289309a50e5ceb4ae7a039f717641de9ef16345889c02d6dde0c8e0"
 patches:
   - target:
       kind: ExternalSecret
