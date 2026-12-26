@@ -17,7 +17,8 @@ orientation layer; the scorecard is the execution and proof layer.
 
 Before changing node-wizard launch behavior, recall the operator knowledge block:
 
-- `node-launch-handoff` — `https://cognidao.org/knowledge/node-launch-handoff`
+- `cicd-e2e-required-sequence` — `https://cognidao.org/knowledge/cicd-e2e-required-sequence`
+- `use-node-mcp-bootstrap` — `https://node-template.cognidao.org/knowledge/use-node-mcp-bootstrap`
 - `akash-cicd-pareto-scope` — `https://cognidao.org/knowledge/akash-cicd-pareto-scope`
 
 That block is the evolving handoff contract for personal AI assistants launching a newly birthed node. Treat it as the operator-owned playbook; refine it when the launch process changes instead of duplicating long runbooks in the wizard UI.

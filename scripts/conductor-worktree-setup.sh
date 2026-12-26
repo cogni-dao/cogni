@@ -264,6 +264,7 @@ refresh_auth_root_main
 if [[ "${CONDUCTOR_IS_LOCAL:-1}" == "1" ]]; then
   bash scripts/agent/install-codex-cognition-hook.sh
   bash scripts/agent/install-agy-cognition-hook.sh
+  bash scripts/agent/install-node-mcp.sh || warn "skipped user-level MCP bridge install"
 fi
 
 pnpm install --offline --frozen-lockfile || pnpm install --frozen-lockfile
