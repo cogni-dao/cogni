@@ -247,7 +247,7 @@ describe("buildNodeLaunchPack", () => {
       knowledgeRepoUrl: null,
       publishPrUrl: null,
     });
-    const references = [
+    const operatorRefs = [
       ...new Set(
         [
           ...pack.prompt.matchAll(
@@ -256,13 +256,25 @@ describe("buildNodeLaunchPack", () => {
         ].map((match) => match[1])
       ),
     ].sort();
-    expect(references).toEqual([
+    expect(operatorRefs).toEqual([
       "agent-check-own-access",
       "agent-evaluation-loop",
       "cicd-e2e-required-sequence",
-      "cogni-domain-taxonomy",
       "langfuse-eval-expert",
       "node-ai-traces-read",
+    ]);
+    const templateRefs = [
+      ...new Set(
+        [
+          ...pack.prompt.matchAll(
+            /https:\/\/node-template\.cognidao\.org\/knowledge\/([a-z0-9-]+)/g
+          ),
+        ].map((match) => match[1])
+      ),
+    ].sort();
+    expect(templateRefs).toEqual([
+      "cogni-domain-taxonomy",
+      "use-node-mcp-bootstrap",
     ]);
     expect(pack.knowledgeBlock).toEqual({
       id: "cicd-e2e-required-sequence",
