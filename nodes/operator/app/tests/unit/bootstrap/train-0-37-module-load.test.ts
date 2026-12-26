@@ -28,7 +28,7 @@ import {
 const bundle = [...OPERATOR_CORE_TOOL_BUNDLE, ...VCS_TOOL_BUNDLE];
 const bundleIds = new Set(bundle.map((tool) => tool.contract.name));
 
-describe("operator tool bundle and graphs load on train 0.37.0", () => {
+describe("operator tool bundle and graphs load on train 0.38.0", () => {
   it("loads the baseline, the bundle and the operator graph catalog, with the work-prioritizer entry", () => {
     expect(OPERATOR_CORE_TOOL_BUNDLE.length).toBeGreaterThan(0);
     expect(LANGGRAPH_CATALOG["work-prioritizer"]).toBeDefined();
