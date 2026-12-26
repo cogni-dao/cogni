@@ -145,7 +145,7 @@
     "viem": "2.39.3",
     "wagmi": "2.19.5",
     "yaml": "^2.8.3",
-    "zod": "^4.1.12",
+    "zod": "^4.6.6",
     "zustand": "^5.0.9",
     "@cogni/shared-ai-tools": "https://github.com/cogni-dao/node-template/releases/download/ai-tools-v0.12.0/cogni-dao-ai-tools-0.12.0.tgz",
     "@cogni-dao/work-items": "https://github.com/cogni-dao/node-template/releases/download/work-items-v0.15.0/cogni-dao-work-items-0.15.0.tgz",

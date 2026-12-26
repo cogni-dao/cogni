@@ -37,7 +37,7 @@
     "@cogni/node-contracts": "workspace:*",
     "@cogni/repo-spec": "workspace:*",
     "@temporalio/workflow": "^1.11.7",
-    "zod": "^4.1.12"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "tsup": "^8.5.1",

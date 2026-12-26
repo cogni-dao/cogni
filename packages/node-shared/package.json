@@ -24,7 +24,7 @@
     "@cogni/repo-spec": "workspace:*",
     "fast-safe-stringify": "^2.1.1",
     "uuid": "^11.1.0",
-    "zod": "^4.1.12"
+    "zod": "^4.6.6"
   },
   "peerDependencies": {
     "pino": "^9"
