@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/goal-codec`
+ * Module: `@cogni/operator-knowledge-store/domain/goal-codec`
  * Purpose: Pure `tags ⇄ Goal` codec. A goal's threshold + loop budget ride the
  *   hypothesis row's `tags` (`string[]`) as `goal-<key>=<value>` strings; this
  *   module is the only place those wire strings are read/written, so the typed

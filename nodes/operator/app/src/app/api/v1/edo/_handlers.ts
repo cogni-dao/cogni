@@ -32,6 +32,7 @@ import {
   EdoHypothesizeInputSchema,
   EdoRecordOutcomeInputSchema,
 } from "@cogni/ai-tools";
+import type { SessionUser } from "@cogni/node-shared";
 import {
   CitationTargetNotFoundError,
   CitationTypeMismatchError,
@@ -49,8 +50,8 @@ import {
   KnowledgeWriteScopeRequiredError,
   type PrincipalAuthSource,
   sessionUserToPrincipal,
-} from "@cogni/knowledge-store";
-import type { SessionUser } from "@cogni/node-shared";
+} from "@cogni/operator-knowledge-store";
+import { routeAttribution } from "@cogni/work-items";
 import { NextResponse } from "next/server";
 
 import { getContainer } from "@/bootstrap/container";
@@ -278,25 +279,28 @@ export async function handleHypothesize(
   );
   const edo = getContainer().edoCapability;
   try {
-    const entry = await edo.hypothesize({
-      id: parsed.data.id,
-      domain: parsed.data.domain,
-      title: parsed.data.title,
-      content: parsed.data.content,
-      evaluateAt: new Date(parsed.data.evaluateAt),
-      resolutionStrategy:
-        parsed.data.resolutionStrategy === "manual" ||
-        parsed.data.resolutionStrategy === undefined
-          ? null
-          : parsed.data.resolutionStrategy,
-      sourceType,
-      sourceRef,
-      sourceNode,
-      ...(parsed.data.evidenceForIds !== undefined
-        ? { evidenceForIds: parsed.data.evidenceForIds }
-        : {}),
-      ...(parsed.data.tags !== undefined ? { tags: parsed.data.tags } : {}),
-    });
+    const entry = await edo.hypothesize(
+      {
+        id: parsed.data.id,
+        domain: parsed.data.domain,
+        title: parsed.data.title,
+        content: parsed.data.content,
+        evaluateAt: new Date(parsed.data.evaluateAt),
+        resolutionStrategy:
+          parsed.data.resolutionStrategy === "manual" ||
+          parsed.data.resolutionStrategy === undefined
+            ? null
+            : parsed.data.resolutionStrategy,
+        sourceType,
+        sourceRef,
+        sourceNode,
+        ...(parsed.data.evidenceForIds !== undefined
+          ? { evidenceForIds: parsed.data.evidenceForIds }
+          : {}),
+        ...(parsed.data.tags !== undefined ? { tags: parsed.data.tags } : {}),
+      },
+      routeAttribution(sessionUser.id)
+    );
     log.info(
       {
         route: "edo.hypothesize",
@@ -380,17 +384,20 @@ export async function handleDecide(
   );
   const edo = getContainer().edoCapability;
   try {
-    const entry = await edo.decide({
-      id: parsed.data.id,
-      domain: parsed.data.domain,
-      title: parsed.data.title,
-      content: parsed.data.content,
-      derivesFromHypothesisId: parsed.data.derivesFromHypothesisId,
-      sourceType,
-      sourceRef,
-      sourceNode,
-      ...(parsed.data.tags !== undefined ? { tags: parsed.data.tags } : {}),
-    });
+    const entry = await edo.decide(
+      {
+        id: parsed.data.id,
+        domain: parsed.data.domain,
+        title: parsed.data.title,
+        content: parsed.data.content,
+        derivesFromHypothesisId: parsed.data.derivesFromHypothesisId,
+        sourceType,
+        sourceRef,
+        sourceNode,
+        ...(parsed.data.tags !== undefined ? { tags: parsed.data.tags } : {}),
+      },
+      routeAttribution(sessionUser.id)
+    );
     log.info(
       {
         route: "edo.decide",
@@ -541,18 +548,21 @@ export async function handleRecordOutcome(
   );
   const edo = getContainer().edoCapability;
   try {
-    const result = await edo.recordOutcome({
-      id: parsed.data.id,
-      domain: parsed.data.domain,
-      title: parsed.data.title,
-      content: parsed.data.content,
-      hypothesisId: parsed.data.hypothesisId,
-      edge: parsed.data.edge,
-      sourceType,
-      sourceRef,
-      sourceNode,
-      ...(parsed.data.tags !== undefined ? { tags: parsed.data.tags } : {}),
-    });
+    const result = await edo.recordOutcome(
+      {
+        id: parsed.data.id,
+        domain: parsed.data.domain,
+        title: parsed.data.title,
+        content: parsed.data.content,
+        hypothesisId: parsed.data.hypothesisId,
+        edge: parsed.data.edge,
+        sourceType,
+        sourceRef,
+        sourceNode,
+        ...(parsed.data.tags !== undefined ? { tags: parsed.data.tags } : {}),
+      },
+      routeAttribution(sessionUser.id)
+    );
     log.info(
       {
         route: "edo.record_outcome",

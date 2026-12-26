@@ -14,13 +14,13 @@
  * @public
  */
 
-import type { NewKnowledge } from "@cogni/knowledge-store";
-import { createKnowledgeCapability } from "@cogni/knowledge-store";
+import type { NewKnowledge } from "@cogni/operator-knowledge-store";
+import { createKnowledgeCapability } from "@cogni/operator-knowledge-store";
 import {
   buildDoltgresClient,
   DoltBranchSessionRunner,
   DoltgresKnowledgeStoreAdapter,
-} from "@cogni/knowledge-store/adapters/doltgres";
+} from "@cogni/operator-knowledge-store/adapters/doltgres";
 
 const DOLTGRES_URL = process.env.DOLTGRES_URL;
 

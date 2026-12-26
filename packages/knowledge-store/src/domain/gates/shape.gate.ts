@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/gates/shape`
+ * Module: `@cogni/operator-knowledge-store/domain/gates/shape`
  * Purpose: Structural shape gate — enforces id slug pattern, title length, content non-empty, tag count. The knowledge equivalent of commitlint, applied uniformly at every write boundary.
  * Scope: Pure per-field validation + canonical trimming on success. Does not perform I/O, hit external systems, or cross-validate fields against each other (cross-field checks live in sibling gates).
  * Invariants:

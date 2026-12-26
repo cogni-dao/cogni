@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/write-replay`
+ * Module: `@cogni/operator-knowledge-store/domain/write-replay`
  * Purpose: Compare successful request replays using durable row and edge identity.
  * Scope: Pure domain validation. Does not compare generated timestamps or policy confidence.
  * Invariants: Same identity with different content fails explicitly; no callback replay guarantee is implied.

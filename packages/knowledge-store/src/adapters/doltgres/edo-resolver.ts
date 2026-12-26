@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/adapters/doltgres/edo-resolver`
+ * Module: `@cogni/operator-knowledge-store/adapters/doltgres/edo-resolver`
  * Purpose: DoltgresEdoResolverAdapter — Doltgres-backed implementation of EdoResolverPort with pure-from-citations 1-hop confidence walks.
  * Scope: Adapter only. Does not contain port interfaces, env loading, or runtime lifecycle. SQL via sql.unsafe() + escapeValue() (Doltgres has no extended query protocol).
  * Invariants:

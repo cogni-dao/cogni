@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/contribution-merge-preview`
+ * Module: `@cogni/operator-knowledge-store/tests/contribution-merge-preview`
  * Purpose: Check native-preview result policy through the public adapter method.
  * Scope: Unit doubles only. Does not prove native execution or session lifetime.
  * Invariants: Displayed diffs never establish mergeability; errors never become clean.

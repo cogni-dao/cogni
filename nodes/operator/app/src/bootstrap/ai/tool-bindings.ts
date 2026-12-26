@@ -16,7 +16,7 @@
  */
 
 import type {
-  EdoCapability,
+  EdoToolCapability,
   KnowledgeCapability,
   KnowledgeContributionReadCapability,
   MetricsCapability,
@@ -75,16 +75,18 @@ import {
   WEB_SEARCH_NAME,
   WORK_ITEM_QUERY_NAME,
   WORK_ITEM_READ_NAME,
-  WORK_ITEM_TRANSITION_NAME,
 } from "@cogni/ai-tools";
 
 import {
   createEdoDecideImplementation,
   createGoalListImplementation,
   createKnowledgeSearchImplementation,
+  createWorkItemArtifactRecordImplementation,
   createWorkItemQueryImplementation,
-  createWorkItemTransitionImplementation,
+  createWorkItemUpdateImplementation,
   getCurrentTimeImplementation,
+  WORK_ITEM_ARTIFACT_RECORD_NAME,
+  WORK_ITEM_UPDATE_NAME,
   type WorkItemCapability,
 } from "@cogni/shared-ai-tools";
 
@@ -107,7 +109,7 @@ export interface ToolBindingDeps {
    * run's subject is another node, undefined otherwise (the operator's `nodePublicOrigin` applies).
    */
   readonly readerNodePublicOrigin?: () => string | undefined;
-  readonly edoCapability: EdoCapability;
+  readonly edoCapability: EdoToolCapability;
   readonly metricsCapability: MetricsCapability;
   readonly webSearchCapability: WebSearchCapability;
   readonly repoCapability: RepoCapability;
@@ -196,8 +198,8 @@ export function createToolBindings(deps: ToolBindingDeps): ToolBindings {
     }) as AnyToolImplementation,
 
     // EDO hypothesis-loop tools (https://node-template.cognidao.org/knowledge/knowledge-recall-path § The Hypothesis Loop)
-    // Wired to runtime EdoCapability from the container (createEdoCapability
-    // over DoltgresKnowledgeStoreAdapter + DoltgresEdoResolverAdapter).
+    // Wired to the container's EdoToolCapability: createEdoCapability (over DoltgresKnowledgeStoreAdapter +
+    // DoltgresEdoResolverAdapter) bound to the run attribution by bindEdoToolCapability.
     [EDO_HYPOTHESIZE_NAME]: createEdoHypothesizeImplementation({
       edoCapability: deps.edoCapability,
     }) as AnyToolImplementation,
@@ -261,8 +263,13 @@ export function createToolBindings(deps: ToolBindingDeps): ToolBindings {
       workItemCapability: deps.workItemCapability,
     }) as AnyToolImplementation,
 
-    [WORK_ITEM_TRANSITION_NAME]: createWorkItemTransitionImplementation({
+    [WORK_ITEM_UPDATE_NAME]: createWorkItemUpdateImplementation({
       workItemCapability: deps.workItemCapability,
     }) as AnyToolImplementation,
+
+    [WORK_ITEM_ARTIFACT_RECORD_NAME]:
+      createWorkItemArtifactRecordImplementation({
+        workItemCapability: deps.workItemCapability,
+      }) as AnyToolImplementation,
   };
 }

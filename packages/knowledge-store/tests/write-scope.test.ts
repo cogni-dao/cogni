@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/write-scope`
+ * Module: `@cogni/operator-knowledge-store/tests/write-scope`
  * Purpose: Prove logical unit isolation, closed handles, and successful-request replay identity.
  * Scope: Contract tests against the fake. Does not prove native Dolt behavior, which has a separate component gate.
  * Invariants: Failed units publish nothing; replay cannot change rows, edges, or counters.

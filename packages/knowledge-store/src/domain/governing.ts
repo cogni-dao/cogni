@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/governing`
+ * Module: `@cogni/operator-knowledge-store/domain/governing`
  * Purpose: The one definition of "governing guidance" — the hub rows an agent designs, builds and reviews against — and the pure selector that turns hub rows into the governing index.
  * Scope: Pure predicate + selection + row shape. Does not perform I/O; the SQL reads live in each adapter's `listGoverningIndex`.
  * Invariants:

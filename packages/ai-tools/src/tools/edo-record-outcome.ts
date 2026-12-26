@@ -19,7 +19,7 @@
 import { KnowledgeRowSchema } from "@cogni/shared-knowledge-store/contracts";
 import { z } from "zod";
 
-import type { EdoCapability } from "../capabilities/edo";
+import type { EdoToolCapability } from "../capabilities/edo";
 import type { BoundTool, ToolContract, ToolImplementation } from "../types";
 
 // ─── Schemas ─────────────────────────────────────────────────────────────────
@@ -102,7 +102,7 @@ export const edoRecordOutcomeContract: ToolContract<
 // ─── Implementation ──────────────────────────────────────────────────────────
 
 export interface EdoRecordOutcomeDeps {
-  edoCapability: EdoCapability;
+  edoCapability: EdoToolCapability;
 }
 
 export function createEdoRecordOutcomeImplementation(

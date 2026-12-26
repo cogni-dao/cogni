@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/confidence-policy`
+ * Module: `@cogni/operator-knowledge-store/tests/confidence-policy`
  * Purpose: Unit coverage for the central confidence policy — initialize, recompute, and guards.
  * Scope: Pure domain policy assertions; does not connect to the database, adapters, or any I/O.
  * Invariants: CONFIDENCE_IS_POLICY, DERIVED_CONFIDENCE_REQUIRES_BASIS, NO_NULL_CONFIDENCE_WRITES.
@@ -20,6 +20,7 @@ import {
   explainConfidence,
   initializeConfidence,
   recomputeConfidence,
+  resolveContributionConfidence,
 } from "../src/domain/confidence-policy.js";
 import { KnowledgeEntryInputSchema } from "../src/domain/contribution-schemas.js";
 
@@ -158,26 +159,157 @@ describe("recomputeConfidence — citation-driven adjustment", () => {
 });
 
 describe("CONFIDENCE_NOT_AUTHOR_SET — confidence is not a caller input", () => {
-  it("drops confidencePct from a knowledge entry input (no write surface accepts it)", () => {
-    const parsed = KnowledgeEntryInputSchema.parse({
+  it("accepts an integer confidencePct from 1 to 95 on a knowledge entry input", () => {
+    const base = {
       id: "confidence-input",
       domain: "meta",
       title: "an entry",
       content: "body",
-      confidencePct: 95,
-    } as Record<string, unknown>);
-    expect("confidencePct" in parsed).toBe(false);
+    };
+    expect(
+      KnowledgeEntryInputSchema.parse({ ...base, confidencePct: 95 })
+        .confidencePct
+    ).toBe(95);
+    expect(
+      KnowledgeEntryInputSchema.parse({ ...base, confidencePct: 1 })
+        .confidencePct
+    ).toBe(1);
+    expect(KnowledgeEntryInputSchema.parse(base).confidencePct).toBeUndefined();
+    for (const bad of [0, 96, 100, -5, 50.5, "50"]) {
+      expect(
+        KnowledgeEntryInputSchema.safeParse({ ...base, confidencePct: bad })
+          .success
+      ).toBe(false);
+    }
+  });
+});
+
+describe("resolveContributionConfidence — contribution write guards (task.0296)", () => {
+  const agent = { principalKind: "agent" as const, entryType: "finding" };
+  const human = { principalKind: "user" as const, entryType: "finding" };
+
+  it("keeps a stored 90 at 90 when an agent update omits confidencePct (bug.0119)", () => {
+    expect(
+      resolveContributionConfidence({
+        ...agent,
+        op: "update",
+        requested: undefined,
+        stored: 90,
+        onMain: 90,
+      })
+    ).toEqual({ confidencePct: 90 });
   });
 
-  it("accepts the same input without confidencePct (the field is simply gone)", () => {
-    const parsed = KnowledgeEntryInputSchema.parse({
-      id: "confidence-input",
-      domain: "meta",
-      title: "an entry",
-      content: "body",
+  it("starts an agent insert at 30 and clamps a higher request to 30", () => {
+    expect(
+      resolveContributionConfidence({
+        ...agent,
+        op: "insert",
+        requested: undefined,
+      }).confidencePct
+    ).toBe(30);
+    expect(
+      resolveContributionConfidence({ ...agent, op: "insert", requested: 80 })
+    ).toEqual({ confidencePct: 30, requestedPct: 80 });
+    expect(
+      resolveContributionConfidence({ ...agent, op: "insert", requested: 20 })
+    ).toEqual({ confidencePct: 20 });
+  });
+
+  it("starts a human insert at 50 and stores a stated value", () => {
+    expect(
+      resolveContributionConfidence({
+        ...human,
+        op: "insert",
+        requested: undefined,
+      }).confidencePct
+    ).toBe(50);
+    expect(
+      resolveContributionConfidence({ ...human, op: "insert", requested: 80 })
+        .confidencePct
+    ).toBe(80);
+  });
+
+  it("raises an update at most 20 above the value on main and lowers freely", () => {
+    const base = { ...agent, op: "update" as const, stored: 40, onMain: 40 };
+    expect(resolveContributionConfidence({ ...base, requested: 55 })).toEqual({
+      confidencePct: 55,
     });
-    expect(parsed.title).toBe("an entry");
-    expect("confidencePct" in parsed).toBe(false);
+    expect(resolveContributionConfidence({ ...base, requested: 90 })).toEqual({
+      confidencePct: 60,
+      requestedPct: 90,
+    });
+    expect(resolveContributionConfidence({ ...base, requested: 5 })).toEqual({
+      confidencePct: 5,
+    });
+  });
+
+  it("measures the raise bound against main, so repeated updates in one inbox cannot compound", () => {
+    // commit 1 raised main 40 -> 60 on the branch; commit 2 asks for 80 again
+    const second = resolveContributionConfidence({
+      ...agent,
+      op: "update",
+      requested: 80,
+      stored: 60,
+      onMain: 40,
+    });
+    expect(second.confidencePct).toBe(60);
+  });
+
+  it("holds the new-row rule for a row that is not on main yet", () => {
+    const grow = (stored: number, requested?: number) =>
+      resolveContributionConfidence({
+        ...agent,
+        op: "update",
+        requested,
+        stored,
+        onMain: null,
+      });
+    expect(grow(30, 70)).toEqual({ confidencePct: 30, requestedPct: 70 });
+    expect(grow(30)).toEqual({ confidencePct: 30 });
+  });
+
+  it("caps a raise at 95", () => {
+    expect(
+      resolveContributionConfidence({
+        ...human,
+        op: "update",
+        requested: 95,
+        stored: 90,
+        onMain: 90,
+      }).confidencePct
+    ).toBe(95);
+  });
+
+  it("ignores the field on hypothesis and goal rows", () => {
+    for (const entryType of ["hypothesis", "goal"]) {
+      expect(
+        resolveContributionConfidence({
+          principalKind: "user",
+          entryType,
+          op: "update",
+          requested: 80,
+          stored: 55,
+          onMain: 55,
+        })
+      ).toEqual({ confidencePct: 55, requestedPct: 80 });
+      expect(
+        resolveContributionConfidence({
+          principalKind: "agent",
+          entryType,
+          op: "insert",
+          requested: 80,
+        })
+      ).toEqual({ confidencePct: 30, requestedPct: 80 });
+    }
+  });
+
+  it("rejects a value outside 1 to 95", () => {
+    for (const requested of [0, 96, 100, 12.5]) {
+      expect(() =>
+        resolveContributionConfidence({ ...agent, op: "insert", requested })
+      ).toThrow(ConfidencePolicyError);
+    }
   });
 });
 

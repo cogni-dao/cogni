@@ -28,7 +28,7 @@ AI tool bindings and tool source factory. Wires tool implementations with inject
 
 ## Public Surface
 
-- **Exports:** `createToolBindings()`, `createBoundToolSource()`, `ToolBindings`, `ToolBindingDeps`, `OPERATOR_CORE_TOOL_BUNDLE` (shared baseline contracts with existing operator requires metadata)
+- **Exports:** `createToolBindings()`, `createBoundToolSource()`, `ToolBindings`, `ToolBindingDeps`, `OPERATOR_CORE_TOOL_BUNDLE` (shared baseline contracts with existing operator requires metadata, plus the shared `core__work_item_update` and `core__work_item_artifact_record` at `node.collaborate`)
 - **Files considered API:** `tool-bindings.ts`, `tool-source.factory.ts`, `evaluation-baseline.ts`
 
 ## Responsibilities

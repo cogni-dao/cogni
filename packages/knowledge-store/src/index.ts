@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store`
+ * Module: `@cogni/operator-knowledge-store`
  * Purpose: Knowledge data plane capability — port, domain types, contribution service, and Zod schemas.
  * Scope: Root barrel exports port interfaces, domain types, and the framework-agnostic contribution service factory. Does not export adapters — those live behind subpath imports.
  * Invariants: PACKAGES_NO_ENV, PACKAGES_NO_LIFECYCLE, PACKAGES_NO_SRC_IMPORTS.
@@ -13,7 +13,7 @@
 
 // Goals section (task.0226): the shared store Release owns the goals read and
 // its text, so the private copy re-exports them instead of keeping a second
-// renderer. The shared session-bundle composer's `@cogni/knowledge-store` peer
+// renderer. The shared session-bundle composer's `@cogni/operator-knowledge-store` peer
 // resolves to this barrel and calls `renderGoalsLines` from here. Retires with
 // the private-store swap for the Release.
 export {
@@ -32,11 +32,17 @@ export {
   type ConfidenceCitationBasis,
   type ConfidenceDecision,
   ConfidencePolicyError,
+  type ContributionConfidenceInput,
+  type ContributionConfidenceResult,
   clampConfidence,
   explainConfidence,
   initializeConfidence,
   isConfidenceExempt,
+  MAX_CONTRIBUTION_CONFIDENCE,
+  MAX_CONTRIBUTION_RAISE,
+  MIN_CONTRIBUTION_CONFIDENCE,
   recomputeConfidence,
+  resolveContributionConfidence,
 } from "./domain/confidence-policy.js";
 // Contribution domain
 export {
@@ -65,6 +71,8 @@ export {
   type PrincipalKind,
   PrincipalKindSchema,
   PrincipalSchema,
+  type WrittenRowConfidence,
+  WrittenRowConfidenceSchema,
 } from "./domain/contribution-schemas.js";
 // DAO goal list (ONE_GOAL_LIST · NO_GOAL_CAP) — read via KnowledgeStorePort.listActiveGoals
 export {
@@ -200,10 +208,12 @@ export {
 export { KnowledgeWriteConflictError } from "./domain/write-replay.js";
 export { createEdoCapability } from "./edo-capability.js";
 export {
+  type ContributionAppendResult,
   ContributionConflictError,
   ContributionForbiddenError,
   ContributionNotFoundError,
   ContributionStateError,
+  type ContributionWriteResult,
   type CreateEdoDecisionInput,
   type CreateEdoHypothesisInput,
   type CreateEdoOutcomeInput,

@@ -11,7 +11,7 @@
  * @public
  */
 
-import type { NewKnowledge } from "@cogni/knowledge-store";
+import type { NewKnowledge } from "@cogni/operator-knowledge-store";
 
 /**
  * Base knowledge seeds — generic domain knowledge that every node inherits.

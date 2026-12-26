@@ -14,17 +14,14 @@
  *     the target node id, scope as asked. No key or token for a target is stored.
  *   - NO_TOKEN_IN_LOGS: `review.remote_read` carries alias, route class, status, kid, duration only; never
  *     a URL, a knowledge id, a header or a body.
- *   - SEAM_FOR_THE_SHARED_PACKAGE: `resolveTransportFactory` reads `createRemoteKnowledgeTransport` from the
- *     installed `@cogni/shared-ai-tools`. A release without it (before PR1 adopts ai-tools >= 0.15), or one
- *     whose reader has no `index` (0.15 through 0.17), is not `available`, and the review route answers a typed
- *     503 before dispatch. See the CD10 seam note on `resolveTransportFactory`.
+ *   - SEAM_FAILS_CLOSED: `resolveTransportFactory` returns no factory, so no target is `available` and the review route
+ *     answers a typed 503 before dispatch. See the CD10 seam note on `resolveTransportFactory`.
  * Side-effects: IO (HTTPS GET to a linked node, through the transport)
  * Links: src/ports/remote-knowledge.port.ts, https://cognidao.org/knowledge/operator-identity-model
  * @internal
  */
 
 import type { KnowledgeCapability } from "@cogni/ai-tools";
-import * as sharedAiTools from "@cogni/shared-ai-tools";
 import type { Logger } from "pino";
 import { createRemoteKnowledgeCapability } from "@/adapters/server";
 import type { RemoteKnowledgeReadPort, RemoteKnowledgeTarget } from "@/ports";
@@ -49,21 +46,19 @@ export type RemoteTransportFactory = (deps: {
 }) => RemoteKnowledgeReadPort;
 
 /**
- * The shared package's transport factory, or undefined when the installed release has none.
+ * The transport factory the registry builds readers from. It is undefined on purpose: linked-node review fails closed
+ * (typed 503 before dispatch) until the operator enables the remote transport, even though the pinned shared
+ * `@cogni-dao/ai-tools` 0.38.0 exports `createRemoteKnowledgeTransport`.
  *
- * CD10 SEAM (bounded, task.5448): this runtime lookup bypasses the type checker, so it is a dated yellow.
- *   Owner: flock-leader (story.5167 dev-manager).
- *   Expiry: 2026-12-16.
- *   Closing proof: PR1 pins shared ai-tools with index, and the lookup is replaced by a static import.
- * `tests/unit/bootstrap/review/remote-transport-seam.test.ts` FAILS once the installed package exports the
- * transport with `index`, so the bump cannot leave this seam behind unnoticed.
+ * CD10 SEAM (bounded): enabling it is a separate reviewed change, not part of a package adoption.
+ *   Owner: operator story.5167.
+ *   Expiry: 2027-01-31.
+ *   Closing proof: the lookup is replaced by a static import of the shared transport, and a linked-node review
+ *   returns grounded results on candidate.
+ * `tests/unit/bootstrap/review/remote-transport-seam.test.ts` asserts the undefined factory and the 503.
  */
 export function resolveTransportFactory(): RemoteTransportFactory | undefined {
-  const candidate = (sharedAiTools as unknown as Record<string, unknown>)
-    .createRemoteKnowledgeTransport;
-  return typeof candidate === "function"
-    ? (candidate as RemoteTransportFactory)
-    : undefined;
+  return undefined;
 }
 
 /** The request class of a transport URL, for the log. Never the URL itself. */

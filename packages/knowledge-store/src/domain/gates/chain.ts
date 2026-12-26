@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/gates/chain`
+ * Module: `@cogni/operator-knowledge-store/domain/gates/chain`
  * Purpose: Runs a sequence of gates against a candidate. Collects all errors from the first failing gate's tier; gates within a tier run in parallel for richer error reporting; gates short-circuit between tiers.
  * Scope: Pure orchestration logic over the KnowledgeGate interface. Does not perform I/O, instantiate gates, or know about specific gate implementations.
  * Invariants:

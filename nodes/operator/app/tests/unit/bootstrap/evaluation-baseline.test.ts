@@ -27,7 +27,7 @@ if (!query) throw new Error("Missing shared query binding");
 
 describe("operator shared evaluation binding", () => {
   it("preserves every existing operator tool authorization requirement", () => {
-    expect(OPERATOR_CORE_TOOL_BUNDLE).toHaveLength(CORE_TOOL_BUNDLE.length);
+    expect(OPERATOR_CORE_TOOL_BUNDLE).toHaveLength(CORE_TOOL_BUNDLE.length + 2);
     for (const original of CORE_TOOL_BUNDLE) {
       const bound = OPERATOR_CORE_TOOL_BUNDLE.find(
         (tool) => tool.contract.name === original.contract.name
@@ -54,24 +54,23 @@ describe("operator shared evaluation binding", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it("accepts the released six-axis patch contract without adding a priority", () => {
-    const transition = OPERATOR_CORE_TOOL_BUNDLE.find(
-      (tool) => tool.contract.name === "core__work_item_transition"
+  it("accepts the released six-axis update contract without adding a priority", () => {
+    const update = OPERATOR_CORE_TOOL_BUNDLE.find(
+      (tool) => tool.contract.name === "core__work_item_update"
     );
-    if (!transition) throw new Error("Missing shared score patch binding");
+    if (!update) throw new Error("Missing shared score update binding");
     const scores = Object.fromEntries(
       ["goal", "time", "unblocks", "ease", "confidence", "agent"].map(
         (axis) => [axis, { v: 2 }]
       )
     );
-    const parsed = transition.contract.inputSchema.parse({
-      action: "patch",
+    const parsed = update.contract.inputSchema.parse({
       id: "task.5111",
       expectedRevision: 4,
       reason: "score the six axes",
-      scores,
+      set: { scores },
     });
-    expect(parsed).toMatchObject({ expectedRevision: 4, scores });
-    expect(parsed).not.toHaveProperty("priority");
+    expect(parsed).toMatchObject({ expectedRevision: 4, set: { scores } });
+    expect(parsed.set).not.toHaveProperty("priority");
   });
 });

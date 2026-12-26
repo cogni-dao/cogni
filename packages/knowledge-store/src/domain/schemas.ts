@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/schemas`
+ * Module: `@cogni/operator-knowledge-store/domain/schemas`
  * Purpose: Zod schemas and TypeScript types for the knowledge data plane.
  * Scope: Pure validation schemas. Does not contain I/O or side effects.
  * Invariants: SCHEMA_GENERIC_CONTENT_SPECIFIC — domain specificity in `domain` field + `tags`, not schema structure.

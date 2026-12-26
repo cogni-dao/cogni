@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/adapters/doltgres/merge-preview`
+ * Module: `@cogni/operator-knowledge-store/adapters/doltgres/merge-preview`
  * Purpose: Inspect native conflicts for a pinned committed pair rather than infer from displayed fields.
  * Scope: SQL protocol on an already-admitted connection. Does not own capacity or mutations.
  * Invariants: Fail closed; no merge, DML, commit, reset or branch creation; metadata follows main.

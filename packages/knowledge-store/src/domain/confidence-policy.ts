@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/confidence-policy`
+ * Module: `@cogni/operator-knowledge-store/domain/confidence-policy`
  * Purpose: Central confidence policy for knowledge writes and recomputes.
  * Scope: Pure domain policy. Does not perform I/O or own persistence.
  * Invariants:
@@ -207,4 +207,98 @@ function isSupporting(citationType: string): boolean {
 
 function isContradicting(citationType: string): boolean {
   return citationType === "contradicts" || citationType === "invalidates";
+}
+
+/** The most an `update` may raise a row above the value it has on `main`. */
+export const MAX_CONTRIBUTION_RAISE = 20;
+/** Contribution edits may state a value from 1 to this ceiling; 100 is never set. */
+export const MIN_CONTRIBUTION_CONFIDENCE = 1;
+export const MAX_CONTRIBUTION_CONFIDENCE = 95;
+
+export interface ContributionConfidenceInput {
+  readonly op: "insert" | "update";
+  /** The caller's optional `confidencePct`. */
+  readonly requested: number | undefined;
+  /** The entry type the written row ends with. */
+  readonly entryType: string;
+  readonly principalKind: "agent" | "user";
+  /** Update only: the value the row holds on the branch now. */
+  readonly stored?: number | null;
+  /** Update only: the row's value on `main`, or null when it is not on `main`. */
+  readonly onMain?: number | null;
+}
+
+export interface ContributionConfidenceResult {
+  readonly confidencePct: number;
+  /** Set only when the caller's value was not stored as sent. */
+  readonly requestedPct?: number;
+}
+
+/**
+ * Deterministic guards for a contribution `insert` or `update` (task.0296).
+ * No heuristic: whether the value fits the guide is the writer's call.
+ *
+ * - A value outside 1 to 95 throws `ConfidencePolicyError`.
+ * - `hypothesis` and `goal` rows ignore the field: their value comes from EDO
+ *   outcomes or stays a human commitment.
+ * - A row that is new to `main` (an insert, or an update of a row still only on
+ *   the branch) follows the initialize rule, so the agent cap holds and repeated
+ *   updates inside one inbox cannot lift it.
+ * - An `update` of a row on `main` that omits the field keeps the stored value
+ *   (bug.0119); one that sends it stores at most `MAX_CONTRIBUTION_RAISE` above
+ *   the value on `main` and may lower it freely.
+ */
+export function resolveContributionConfidence(
+  input: ContributionConfidenceInput
+): ContributionConfidenceResult {
+  const { requested } = input;
+  if (requested !== undefined) {
+    if (
+      !Number.isInteger(requested) ||
+      requested < MIN_CONTRIBUTION_CONFIDENCE ||
+      requested > MAX_CONTRIBUTION_CONFIDENCE
+    ) {
+      throw new ConfidencePolicyError(
+        `confidencePct must be an integer from ${MIN_CONTRIBUTION_CONFIDENCE} to ${MAX_CONTRIBUTION_CONFIDENCE}`
+      );
+    }
+  }
+  const context = { principalKind: input.principalKind };
+  const fresh = (explicit: number | undefined) =>
+    initializeConfidence(
+      { sourceType: "external", confidencePct: explicit },
+      context
+    ).confidencePct;
+  const reported = (stored: number, wanted: number | undefined) =>
+    wanted !== undefined && wanted !== stored
+      ? { confidencePct: stored, requestedPct: wanted }
+      : { confidencePct: stored };
+
+  if (isConfidenceExempt(input.entryType) || input.entryType === "hypothesis") {
+    const stored =
+      input.op === "update" && input.stored != null
+        ? input.stored
+        : fresh(undefined);
+    return reported(stored, requested);
+  }
+  if (input.op === "insert") {
+    return reported(fresh(requested), requested);
+  }
+  if (input.onMain == null) {
+    // New to main: the new-row rule holds. An omitted value keeps what the
+    // branch row already has.
+    const stored =
+      requested === undefined && input.stored != null
+        ? input.stored
+        : fresh(requested);
+    return reported(stored, requested);
+  }
+  if (requested === undefined) {
+    return { confidencePct: input.stored ?? input.onMain };
+  }
+  const ceiling = Math.min(
+    MAX_CONTRIBUTION_CONFIDENCE,
+    input.onMain + MAX_CONTRIBUTION_RAISE
+  );
+  return reported(Math.min(requested, ceiling), requested);
 }

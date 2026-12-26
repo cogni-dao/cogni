@@ -3,7 +3,7 @@
 
 /**
  * Module: `@tests/unit/adapters/server/db/doltgres-work-item-ladder-migrations`
- * Purpose: Pins the operator Doltgres migrations the artifact ladder and train 0.37.0 need (task.0149): `work_item_artifacts` (0011), its sequence and revision columns (0012), and `work_items.status_revision` plus the `needs_merge` to `needs_closeout` rewrite (0013), and the run columns work-items 0.37.0 writes on `work_item_artifacts` (0014).
+ * Purpose: Pins the operator Doltgres migrations the artifact ladder and train 0.38.0 need (task.0149): `work_item_artifacts` (0011), its sequence and revision columns (0012), and `work_items.status_revision` plus the `needs_merge` to `needs_closeout` rewrite (0013), and the run columns work-items 0.37.0 writes on `work_item_artifacts` (0014).
  * Scope: Reads the checked-in migrations, journal, snapshots and the operator's drizzle tables. No database.
  * Invariants:
  *   - JOURNAL_CONTINUES: idx 11 to 14 follow 0010 with strictly increasing `when` (a lower `when` silently no-ops on a deployed database).

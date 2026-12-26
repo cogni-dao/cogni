@@ -8,7 +8,7 @@
  *   worker holds no DB creds (SHARED_COMPUTE_HOLDS_NO_DB_CREDS), exactly like
  *   the graph-run + review activity paths.
  * Scope: I/O delegation only. The pure loop control + halt predicate live in the
- *   `GoalLoopWorkflow` + `@cogni/knowledge-store/goal-loop`; the EDO writes +
+ *   `GoalLoopWorkflow` + `@cogni/operator-knowledge-store/goal-loop`; the EDO writes +
  *   KPI read live behind the operator route.
  * Invariants:
  *   - Per EXECUTION_VIA_SERVICE_API: never imports knowledge-store DB code; every
