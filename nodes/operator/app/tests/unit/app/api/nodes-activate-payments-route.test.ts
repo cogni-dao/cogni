@@ -42,6 +42,9 @@ vi.mock("@/bootstrap/capabilities/node-repo-write", () => ({
   }),
 }));
 vi.mock("@/bootstrap/container", () => ({
+  getContainer: () => ({
+    vcsCapability: { mergePr: async () => ({ merged: false, enqueued: true }) },
+  }),
   resolveServiceDb: () => ({
     select: () => ({
       from: () => ({
