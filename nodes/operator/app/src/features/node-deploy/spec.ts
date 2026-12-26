@@ -32,6 +32,7 @@ import { EXCLUSIVE_OWNED_KEYS } from "@cogni/repo-spec";
 import type { NodeWorkloadSpec, PayerSpec } from "@/ports";
 import { databaseConsumerCommand } from "@/shared/secrets/database-ca-command";
 
+import { sameHostname } from "./edge";
 import {
   MESH_COMPANION_NAMES,
   type MeshCompanionService,
@@ -49,6 +50,17 @@ export function hasCompanionsOrQualification(w: NodeWorkloadSpec): boolean {
 
 export function publicHostOf(w: NodeWorkloadSpec): string | undefined {
   return "http" in w.expose ? w.expose.http.host : undefined;
+}
+
+export function aliasHostsOf(w: NodeWorkloadSpec): readonly string[] {
+  return "http" in w.expose ? (w.expose.http.aliasHosts ?? []) : [];
+}
+
+/** Primary host first, followed by any declared alias hosts. Empty for a tcp state workload. */
+export function publicHostsOf(w: NodeWorkloadSpec): readonly string[] {
+  return "http" in w.expose
+    ? [w.expose.http.host, ...(w.expose.http.aliasHosts ?? [])]
+    : [];
 }
 
 export interface ToPayerSpecOptions {
@@ -77,7 +89,7 @@ export function toPayerSpec(
   injectedEnv: Readonly<Record<string, string>>,
   options: ToPayerSpecOptions = {}
 ): PayerSpec {
-  const host = publicHostOf(w);
+  const hosts = publicHostsOf(w);
   const env = { ...withoutExclusiveOwned(w.env), ...injectedEnv };
   const start = options.nodeApp
     ? databaseConsumerCommand({
@@ -130,8 +142,8 @@ export function toPayerSpec(
             }
           : {}),
         expose: [
-          host
-            ? { port: w.port, as: 80, global: true, hosts: [host] }
+          hosts.length > 0
+            ? { port: w.port, as: 80, global: true, hosts: [...hosts] }
             : { port: w.port, as: w.port, global: true },
         ],
       },
@@ -154,18 +166,30 @@ export function toPayerSpec(
 }
 
 /**
- * The provider ingress hostname for an http app: the endpoint that is not the public host, not a
- * forwarded tcp/udp port, with any scheme stripped.
+ * Non-tcp/udp lease endpoints excluding every declared public host (primary + aliases), with scheme
+ * and path stripped. Compares case-insensitively with trailing dots ignored via `sameHostname`.
  */
-export function ingressHostOf(
+export function httpEndpointsExcluding(
   endpoints: readonly string[],
-  publicHost: string | undefined
-): string | undefined {
+  publicHosts: readonly string[]
+): string[] {
+  const out: string[] = [];
   for (const raw of endpoints) {
     if (/^(tcp|udp):\/\//i.test(raw)) continue;
     const host = raw.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
-    if (!host || host === publicHost) continue;
-    return host;
+    if (!host || publicHosts.some((p) => sameHostname(host, p))) continue;
+    out.push(host);
   }
-  return undefined;
+  return out;
+}
+
+/**
+ * The provider ingress hostname for an http app: the first endpoint that is not a declared public
+ * host (primary or alias), not a forwarded tcp/udp port, with any scheme and path stripped.
+ */
+export function ingressHostOf(
+  endpoints: readonly string[],
+  publicHosts: readonly string[]
+): string | undefined {
+  return httpEndpointsExcluding(endpoints, publicHosts)[0];
 }

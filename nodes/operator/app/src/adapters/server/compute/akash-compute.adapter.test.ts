@@ -793,6 +793,36 @@ describe("buildAkashSdl", () => {
     ]);
   });
 
+  it("renders primary and declared alias hosts in expose.accept (task.5555)", () => {
+    const service = SPEC.services[0];
+    if (!service) throw new Error("missing fixture service");
+    const rendered = parseYaml(
+      buildAkashSdl(
+        {
+          ...SPEC,
+          services: [
+            {
+              ...service,
+              expose: [
+                {
+                  port: 3000,
+                  as: 80,
+                  global: true,
+                  hosts: ["poly.cognidao.org", "poly-us.cognidao.org"],
+                },
+              ],
+            },
+          ],
+        },
+        { pricingDenom: "uact", pricingAmount: 100 }
+      )
+    );
+    expect(rendered.services.app.expose[0].accept).toEqual([
+      "poly.cognidao.org",
+      "poly-us.cognidao.org",
+    ]);
+  });
+
   it("renders services, profiles, placement pricing, and deployment sections", () => {
     const sdl = buildAkashSdl(SPEC, {
       pricingDenom: "uakt",

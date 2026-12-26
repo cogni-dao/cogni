@@ -25,6 +25,7 @@ import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import { OFF_CLUSTER_WORKLOAD_DENIED_KEYS } from "@/shared/secrets/node-secrets-reserved.data";
 import {
+  ALIAS_ON_NON_PRIMARY,
   DeclarationError,
   declaresDatabaseReset,
   hostForEnv,
@@ -52,6 +53,7 @@ const resolve = (
   resolveWorkloadDeclaration({
     workloadZone: WORKLOAD_ZONE,
     nodeSlug: "operator",
+    catalogSlugs: ["operator"],
     repoSpecText: ROOT_SPEC,
     manifests: [CANARY],
     nodeId: NODE_ID,
@@ -402,6 +404,7 @@ ${containers}${route(host, port)}`,
     return resolveWorkloadDeclaration({
       workloadZone: WORKLOAD_ZONE,
       nodeSlug: "poly",
+      catalogSlugs: ["poly"],
       repoSpecText: specText(services ?? [APP, TRADER, SANDBOX]),
       manifests: [POLY, SANDBOX_MANIFEST],
       nodeId: POLY_ID,
@@ -933,6 +936,7 @@ describe("poly#338 as declared (bug.5666 fixture: the real poly.yaml, sandbox.ya
     resolveWorkloadDeclaration({
       workloadZone: WORKLOAD_ZONE,
       nodeSlug: "poly",
+      catalogSlugs: ["poly"],
       repoSpecText: read("repo-spec.yaml"),
       manifests,
       nodeId: POLY_ID,
@@ -1054,6 +1058,7 @@ describe("node-template#542 as declared (bug.5692 fixture: the real app.yaml, ca
     resolveWorkloadDeclaration({
       workloadZone: WORKLOAD_ZONE,
       nodeSlug: "node-template",
+      catalogSlugs: ["node-template"],
       repoSpecText: read("repo-spec.yaml"),
       manifests,
       nodeId: NODE_ID,
@@ -1169,5 +1174,205 @@ describe("the stored release spec's reset request flag (story.5036 slice 2)", ()
     expect(() =>
       nodeWorkloadSpecSchema.parse({ ...canaryApp(), resetRequested: false })
     ).toThrow();
+  });
+});
+
+describe("multi-host alias declarations (task.5555)", () => {
+  const POLY_ID = "4b06359a-0000-4000-8000-000000000001";
+  const IMAGE = `ghcr.io/cogni-dao/poly@sha256:${"a".repeat(64)}`;
+  const specText = (withWorker = false) =>
+    stringify({
+      ...(parse(ROOT_SPEC) as Record<string, unknown>),
+      node_id: POLY_ID,
+      deployment: {
+        services: [
+          {
+            name: "app",
+            artifact: { name: "app" },
+            port: 3000,
+            visibility: "public",
+            bindings: {},
+            bind_host: "0.0.0.0",
+            runtime_profile: "cogni-node-app-v1",
+            resources: { cpu_units: 0.5, memory_mi: 512, storage_mi: 512 },
+          },
+          ...(withWorker
+            ? [
+                {
+                  name: "sandbox",
+                  artifact: { name: "sandbox" },
+                  port: 8080,
+                  visibility: "private",
+                  bindings: {},
+                  bind_host: "0.0.0.0",
+                  resources: {
+                    cpu_units: 0.5,
+                    memory_mi: 512,
+                    storage_mi: 512,
+                  },
+                },
+              ]
+            : []),
+        ],
+      },
+    });
+  const manifest = (name: string, host: string, aliasHosts?: string[]) => ({
+    path: `.cogni/workloads/${name}.yaml`,
+    text: stringify({
+      apiVersion: "score.dev/v1b1",
+      metadata: { name, annotations: { "cogni.dev/exclusive": "false" } },
+      service: {
+        ports: {
+          web: { port: 80, targetPort: name === "sandbox" ? 8080 : 3000 },
+        },
+      },
+      containers: {
+        app: {
+          image: IMAGE,
+          resources: { limits: { cpu: "500m", memory: "512Mi" } },
+          readinessProbe: {
+            httpGet: {
+              path: "/readyz",
+              port: name === "sandbox" ? 8080 : 3000,
+            },
+          },
+        },
+      },
+      resources: {
+        web: {
+          type: "route",
+          params: {
+            host,
+            ...(aliasHosts ? { aliasHosts } : {}),
+            path: "/",
+            port: 80,
+          },
+        },
+      },
+    }),
+  });
+
+  it("derives aliasHosts via hostForEnv across envs and omits key when absent", () => {
+    for (const [env, expected] of [
+      ["production", ["poly-us.cognidao.org"]],
+      ["candidate-a", ["poly-us-test.cognidao.org"]],
+      ["preview", ["poly-us-preview.cognidao.org"]],
+    ] as const) {
+      const w = resolveWorkloadDeclaration({
+        workloadZone: WORKLOAD_ZONE,
+        nodeSlug: "poly",
+        catalogSlugs: ["poly"],
+        repoSpecText: specText(),
+        manifests: [
+          manifest("poly", "poly.cognidao.org", ["poly-us.cognidao.org"]),
+        ],
+        nodeId: POLY_ID,
+        env,
+        workload: "poly",
+      });
+      expect(w.expose).toEqual({
+        http: {
+          host: hostForEnv("poly.cognidao.org", env),
+          aliasHosts: expected,
+        },
+      });
+    }
+    const plain = resolveWorkloadDeclaration({
+      workloadZone: WORKLOAD_ZONE,
+      nodeSlug: "poly",
+      catalogSlugs: ["poly"],
+      repoSpecText: specText(),
+      manifests: [manifest("poly", "poly.cognidao.org")],
+      nodeId: POLY_ID,
+      env: "production",
+      workload: "poly",
+    });
+    expect("aliasHosts" in (plain.expose as { http: object }).http).toBe(false);
+  });
+
+  it("refuses worker/sibling/operator aliases, cross-manifest shared host, and catalog collisions (NO_SOURCE_ECHO)", () => {
+    expect(() =>
+      resolveWorkloadDeclaration({
+        workloadZone: WORKLOAD_ZONE,
+        nodeSlug: "poly",
+        catalogSlugs: ["poly"],
+        repoSpecText: specText(true),
+        manifests: [
+          manifest("poly", "poly.cognidao.org"),
+          manifest("sandbox", "poly-sandbox.cognidao.org", [
+            "poly-us.cognidao.org",
+          ]),
+        ],
+        nodeId: POLY_ID,
+        env: "production",
+        workload: "sandbox",
+      })
+    ).toThrow(ALIAS_ON_NON_PRIMARY);
+
+    expect(() =>
+      resolveWorkloadDeclaration({
+        workloadZone: WORKLOAD_ZONE,
+        nodeSlug: "poly",
+        catalogSlugs: ["poly"],
+        repoSpecText: specText(true),
+        manifests: [
+          manifest("poly", "poly.cognidao.org", ["poly-sandbox.cognidao.org"]),
+          manifest("sandbox", "poly-sandbox.cognidao.org"),
+        ],
+        nodeId: POLY_ID,
+        env: "production",
+        workload: "poly",
+      })
+    ).toThrow(REFUSAL.sharedHost);
+
+    expect(() =>
+      resolveWorkloadDeclaration({
+        workloadZone: WORKLOAD_ZONE,
+        nodeSlug: "poly",
+        catalogSlugs: ["poly", "poly-us"],
+        repoSpecText: specText(),
+        manifests: [
+          manifest("poly", "poly.cognidao.org", ["poly-us.cognidao.org"]),
+        ],
+        nodeId: POLY_ID,
+        env: "production",
+        workload: "poly",
+      })
+    ).toThrow(/collides with node poly-us/);
+
+    expect(() =>
+      resolveWorkloadDeclaration({
+        workloadZone: WORKLOAD_ZONE,
+        nodeSlug: "operator",
+        catalogSlugs: ["operator"],
+        repoSpecText: ROOT_SPEC,
+        manifests: [
+          manifest("canary", "node-deploy-canary.cognidao.org", [
+            "operator-us.cognidao.org",
+          ]),
+        ],
+        nodeId: NODE_ID,
+        env: "production",
+        workload: "canary",
+      })
+    ).toThrow(/aliasHosts|operator/);
+
+    const badHost = "poly-bad1sentinel.cognidao.org";
+    try {
+      resolveWorkloadDeclaration({
+        workloadZone: WORKLOAD_ZONE,
+        nodeSlug: "poly",
+        catalogSlugs: ["poly"],
+        repoSpecText: specText(),
+        manifests: [manifest("poly", "poly.cognidao.org", [badHost])],
+        nodeId: POLY_ID,
+        env: "production",
+        workload: "poly",
+      });
+      expect.unreachable("must refuse");
+    } catch (error) {
+      expect(error).toBeInstanceOf(DeclarationError);
+      expect((error as Error).message).not.toContain(badHost);
+    }
   });
 });

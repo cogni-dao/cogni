@@ -47,7 +47,11 @@
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
 import { parse as parseYaml, YAMLError } from "yaml";
 
-import { type NodeWorkloadSpec, nodeWorkloadSpecSchema } from "./schema.js";
+import {
+  MAX_WORKLOAD_ALIAS_HOSTS,
+  type NodeWorkloadSpec,
+  nodeWorkloadSpecSchema,
+} from "./schema.js";
 import { SCORE_V1B1_SCHEMA_TEXT } from "./vendor/score-v1b1.schema.js";
 
 /** Directory (relative to the node repo root) that holds one manifest per workload. */
@@ -190,6 +194,8 @@ const DIGEST_IMAGE_RE =
   /^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$/;
 const HOST_RE =
   /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+const isValidWorkloadHost = (v: unknown): v is string =>
+  typeof v === "string" && v.length <= 253 && HOST_RE.test(v);
 const HEALTH_PATH_RE = /^\/[A-Za-z0-9._~/-]*$/;
 /** `${resources.<key>.<output>}` as a WHOLE value. */
 const WHOLE_RESOURCE_PLACEHOLDER_RE = /^\$\{resources\.([^.}]+)\.([^}]+)\}$/;
@@ -647,7 +653,7 @@ function checkPolicy(m: ScoreWorkload): WorkloadManifestIssue[] {
         });
       if (r.id !== undefined) add(unmapped(`${path}.id`, "a route id"));
       for (const p of Object.keys(r.params ?? {}))
-        if (p !== "host" && p !== "path" && p !== "port")
+        if (p !== "host" && p !== "path" && p !== "port" && p !== "aliasHosts")
           add(unmapped(`${path}.params.${p}`));
     }
   }
@@ -803,13 +809,65 @@ function checkPolicy(m: ScoreWorkload): WorkloadManifestIssue[] {
   if (route && servicePort) {
     const params = route.params ?? {};
     const rpath = `resources.${routeKey}.params`;
-    if (typeof params.host !== "string" || !HOST_RE.test(params.host))
+    if (!isValidWorkloadHost(params.host))
       add({
         code: "route_invalid",
         path: `${rpath}.host`,
         message:
           "route params.host must be a lowercase DNS name (the production host)",
       });
+    if (params.aliasHosts !== undefined) {
+      if (!Array.isArray(params.aliasHosts)) {
+        add({
+          code: "route_invalid",
+          path: `${rpath}.aliasHosts`,
+          message:
+            "route params.aliasHosts must be a non-empty list of 1 to 8 lowercase DNS names",
+        });
+      } else if (
+        params.aliasHosts.length === 0 ||
+        params.aliasHosts.length > MAX_WORKLOAD_ALIAS_HOSTS
+      ) {
+        add({
+          code: "route_invalid",
+          path: `${rpath}.aliasHosts`,
+          message: `route params.aliasHosts must list 1 to ${MAX_WORKLOAD_ALIAS_HOSTS} hostnames`,
+        });
+      } else {
+        const seen = new Set<string>();
+        const primary =
+          typeof params.host === "string"
+            ? params.host.toLowerCase()
+            : undefined;
+        for (const [i, entry] of params.aliasHosts.entries()) {
+          if (!isValidWorkloadHost(entry)) {
+            add({
+              code: "route_invalid",
+              path: `${rpath}.aliasHosts.${i}`,
+              message:
+                "each alias host must be a lowercase DNS name of at most 253 characters",
+            });
+          } else {
+            const lower = entry.toLowerCase();
+            if (primary !== undefined && lower === primary) {
+              add({
+                code: "route_invalid",
+                path: `${rpath}.aliasHosts.${i}`,
+                message: "alias host must not repeat route params.host",
+              });
+            } else if (seen.has(lower)) {
+              add({
+                code: "route_invalid",
+                path: `${rpath}.aliasHosts.${i}`,
+                message: "alias host must not be listed twice",
+              });
+            } else {
+              seen.add(lower);
+            }
+          }
+        }
+      }
+    }
     if (params.path !== "/")
       add({
         code: "route_invalid",
@@ -1057,7 +1115,15 @@ function lowerValidated(
     ...(imagePending ? { imagePending: true as const } : {}),
     ...(command.length > 0 ? { command } : {}),
     port: servicePort?.targetPort ?? servicePort?.port,
-    expose: { http: { host: route?.params?.host } },
+    expose: {
+      http: {
+        host: route?.params?.host,
+        ...(Array.isArray(route?.params?.aliasHosts) &&
+        route.params.aliasHosts.length > 0
+          ? { aliasHosts: [...(route.params.aliasHosts as string[])] }
+          : {}),
+      },
+    },
     cpu: quantityToCpu((limits.cpu ?? requests.cpu) as string),
     memoryMi: quantityToMi((limits.memory ?? requests.memory) as string),
     storageMi:

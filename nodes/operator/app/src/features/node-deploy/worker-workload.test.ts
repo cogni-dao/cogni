@@ -137,6 +137,7 @@ const resolve = (
   resolveWorkloadDeclaration({
     workloadZone: WORKLOAD_ZONE,
     nodeSlug: "red",
+    catalogSlugs: ["red"],
     repoSpecText: redSpec(),
     secretsCatalogText: RED_CATALOG,
     manifests: [APP, SANDBOX],

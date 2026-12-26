@@ -60,6 +60,7 @@ import { toPayerSpec } from "./spec";
 import {
   canaryApp,
   canaryDb,
+  DIGEST,
   ENV,
   FakeChain,
   FakeClock,
@@ -383,6 +384,7 @@ describe("isolated zone admission through the sequencer", () => {
       resolveWorkloadDeclaration({
         workloadZone: TEST_WORKLOAD_ZONE,
         nodeSlug: "spawny-boi",
+        catalogSlugs: ["spawny-boi"],
         repoSpecText: stringify(d.spec),
         manifests: [
           {
@@ -2221,6 +2223,7 @@ function declarationInput() {
       resolveWorkloadDeclaration({
         workloadZone: WORKLOAD_ZONE,
         nodeSlug: "poly",
+        catalogSlugs: ["poly"],
         repoSpecText: stringify(spec),
         secretsCatalogText: catalogText(catalog),
         manifests: [
@@ -3418,6 +3421,7 @@ describe("green migrates itself before it serves (task.5408)", () => {
     const spec = resolveWorkloadDeclaration({
       workloadZone: WORKLOAD_ZONE,
       nodeSlug: "poly",
+      catalogSlugs: ["poly"],
       repoSpecText: stringify(d.spec),
       secretsCatalogText: catalogText(d.catalog),
       manifests: [
@@ -3761,5 +3765,326 @@ describe("workload identity env on create (task.5539)", () => {
     const desired = await h.store.getDesired(h.key(POLY_ID, "canary"));
     const row = desired && (await h.store.getRelease(desired.releaseId));
     expect(row?.dependencyWait?.reason).toContain("selection_root_missing");
+  });
+});
+
+describe("multi-host aliases in sequencer (task.5555)", () => {
+  const PRIMARY = "poly.cognidao.org";
+  const ALIAS = "poly-us.cognidao.org";
+  const polySpec = (
+    aliasHosts?: string[],
+    extra: Partial<NodeWorkloadSpec> = {}
+  ): NodeWorkloadSpec => ({
+    name: "poly",
+    kind: "app",
+    image: `ghcr.io/cogni-dao/poly@${DIGEST}`,
+    port: 3000,
+    expose: {
+      http: {
+        host: PRIMARY,
+        ...(aliasHosts ? { aliasHosts } : {}),
+      },
+    },
+    cpu: 0.5,
+    memoryMi: 512,
+    storageMi: 512,
+    env: {},
+    bindings: [],
+    exclusive: false,
+    health: { version: "/version", ready: "/readyz" },
+    secretKeys: DECLARED,
+    ...extra,
+  });
+
+  function polyHarness(
+    cfg: Partial<SequencerConfig> = {},
+    slugs = ["poly", "toks5"]
+  ) {
+    const h = harness(
+      { publicStreak: 1, hostNotRoutedMs: 60_000, ...cfg },
+      WORKLOAD_ZONE,
+      slugs
+    );
+    h.catalog.rows.set(POLY_ID, {
+      slug: "poly",
+      row: {
+        name: "poly",
+        source_repo: "https://github.com/cogni-dao/poly",
+        required_placement_countries: { production: ["FI", "NL", "PT", "UA"] },
+      },
+    });
+    return h;
+  }
+
+  async function runSteps(
+    h: ReturnType<typeof polyHarness>,
+    k: WorkloadKey,
+    max = 30
+  ) {
+    for (let i = 0; i < max; i++) {
+      await h.seq.step(k);
+      const a = (await h.store.attemptsFor(k))[0];
+      if (a && ["active", "failed"].includes(a.phase)) return a;
+      h.clock.advance(5_000);
+    }
+    return (await h.store.attemptsFor(k))[0];
+  }
+
+  it("proves, moves, and reads back both primary and alias hosts on one lease", async () => {
+    const h = polyHarness();
+    const k = h.key(POLY_ID, "poly");
+    const checked: string[] = [];
+    const origFind = h.dns.findByName.bind(h.dns);
+    h.dns.findByName = async (name) => {
+      checked.push(name);
+      return origFind(name);
+    };
+    const probed: string[] = [];
+    const origHostRouted = h.probe.hostRouted.bind(h.probe);
+    h.probe.hostRouted = async (ingress, host, p) => {
+      probed.push(`${host}:${p}`);
+      return origHostRouted(ingress, host, p);
+    };
+    await h.store.recordRelease({
+      ...k,
+      sourceSha: SHA_1,
+      spec: polySpec([ALIAS]),
+      createdBy: "user:test",
+    });
+    const active = await runSteps(h, k);
+    expect(active?.phase).toBe("active");
+    expect(h.payer.createRequests[0]?.spec.services[0]?.expose).toEqual([
+      { port: 3000, as: 80, global: true, hosts: [PRIMARY, ALIAS] },
+    ]);
+    expect(checked).toEqual(expect.arrayContaining([PRIMARY, ALIAS]));
+    expect(probed).toEqual(
+      expect.arrayContaining([
+        `${PRIMARY}:/version`,
+        `${ALIAS}:/version`,
+        `${PRIMARY}:/readyz`,
+        `${ALIAS}:/readyz`,
+      ])
+    );
+    const moved = h.log.lines.filter(
+      (l) => l.msg === "node_deploy_step" && l.fields.step === "edge_moved"
+    );
+    expect(moved.map((m) => m.fields.host)).toEqual([PRIMARY, ALIAS]);
+    expect(moved.every((m) => m.fields.record && m.fields.target)).toBe(true);
+    const readback = h.log.lines.find(
+      (l) => l.msg === "node_deploy_step" && l.fields.step === "public_readback"
+    );
+    expect(readback?.fields.host).toBe(PRIMARY);
+    expect(readback?.fields.hosts).toEqual([PRIMARY, ALIAS]);
+  });
+
+  it("triggers host_not_routed on alias 404 /version, resets on non-404, and ignores /readyz failures", async () => {
+    const h = polyHarness();
+    const k = h.key(POLY_ID, "poly");
+    const aliasStatus: number | undefined = 404;
+    let primaryStatus: number | undefined;
+    h.payer.onLease = (lease) => {
+      lease.routeStatus = (_n, host) => {
+        if (host === ALIAS) return aliasStatus;
+        if (host === PRIMARY) return primaryStatus;
+        return undefined;
+      };
+    };
+    await h.store.recordRelease({
+      ...k,
+      sourceSha: SHA_1,
+      spec: polySpec([ALIAS]),
+      createdBy: "user:test",
+    });
+    // Start 404 clock on alias while primary serves 200.
+    await h.seq.step(k); // create + lease_active
+    await h.seq.step(k); // proving tick 0: alias 404 starts notRoutedSince
+    h.clock.advance(45_000);
+    // Non-404 /version failure on primary resets notRoutedSince.
+    primaryStatus = 502;
+    await h.seq.step(k);
+    primaryStatus = undefined;
+    h.clock.advance(30_000);
+    await h.seq.step(k); // only 30s? no, reset -> restarts at 0s
+    expect((await h.store.attemptsFor(k))[0]?.phase).toBe("proving");
+    h.clock.advance(60_000);
+    const failed = await runSteps(h, k, 3);
+    expect(failed?.phase).toBe("failed");
+    expect(failed?.error).toContain("host_not_routed:");
+    expect(failed?.error).toContain(ALIAS);
+
+    // /readyz failure never triggers host_not_routed.
+    const h2 = polyHarness();
+    const k2 = h2.key(POLY_ID, "poly");
+    h2.payer.onLease = (lease) => {
+      lease.notReady = true;
+    };
+    await h2.store.recordRelease({
+      ...k2,
+      sourceSha: SHA_1,
+      spec: polySpec([ALIAS]),
+      createdBy: "user:test",
+    });
+    await h2.seq.step(k2);
+    await h2.seq.step(k2);
+    h2.clock.advance(90_000);
+    await h2.seq.step(k2);
+    expect((await h2.store.attemptsFor(k2))[0]?.phase).toBe("proving");
+  });
+
+  it("rolls back only the moved primary when alias edge.point fails mid-cutover", async () => {
+    const h = polyHarness();
+    const k = h.key(POLY_ID, "poly");
+    await h.store.recordRelease({
+      ...k,
+      sourceSha: SHA_1,
+      spec: polySpec([ALIAS]),
+      createdBy: "user:test",
+    });
+    const blue = await runSteps(h, k);
+    expect(blue?.phase).toBe("active");
+    const blueTarget = `ingress-${blue?.externalName}.${blue?.provider}.example`;
+
+    const origUpdate = h.dns.update.bind(h.dns);
+    let failAliasOnce = true;
+    h.dns.update = async (id, input) => {
+      if (failAliasOnce && input.name === ALIAS) {
+        failAliasOnce = false;
+        throw new Error("cloudflare alias write failed");
+      }
+      return origUpdate(id, input);
+    };
+
+    await h.store.recordRelease({
+      ...k,
+      sourceSha: SHA_2,
+      spec: polySpec([ALIAS]),
+      createdBy: "user:test",
+    });
+    const green = await runSteps(h, k);
+    expect(green?.phase).toBe("failed");
+    const restored = h.log.lines.filter(
+      (l) => l.msg === "node_deploy_step" && l.fields.step === "edge_restored"
+    );
+    expect(restored.map((r) => [r.fields.host, r.fields.target])).toEqual([
+      [PRIMARY, blueTarget],
+    ]);
+    const records = [...h.dns.records.values()];
+    expect(records.find((r) => r.name === PRIMARY)?.content).toBe(blueTarget);
+    expect(records.find((r) => r.name === ALIAS)?.content).toBe(blueTarget);
+  });
+
+  it("excludes blue aliases during rollback and fails closed with ROLLBACK_PENDING when getRelease throws", async () => {
+    const h = polyHarness({ publicStreak: 1, publicMs: 1_000 });
+    const k = h.key(POLY_ID, "poly");
+    await h.store.recordRelease({
+      ...k,
+      sourceSha: SHA_1,
+      spec: polySpec([ALIAS]),
+      createdBy: "user:test",
+    });
+    const blue = await runSteps(h, k);
+    expect(blue?.phase).toBe("active");
+    const blueTarget = `ingress-${blue?.externalName}.${blue?.provider}.example`;
+    // Put removed alias FIRST in blue.endpoints so naive ingressHostOf would pick it.
+    if (blue) {
+      await h.store.updateAttempt(blue.id, {
+        endpoints: [ALIAS, blueTarget, PRIMARY],
+      });
+    }
+
+    await h.store.recordRelease({
+      ...k,
+      sourceSha: SHA_2,
+      spec: polySpec(), // alias removed in green
+      createdBy: "user:test",
+    });
+    const origPublicRead = h.probe.publicRead.bind(h.probe);
+    h.probe.publicRead = async (host, p) => {
+      if (host === PRIMARY && p.startsWith("/version")) {
+        return { status: 500, body: "boom", ms: 1 };
+      }
+      return origPublicRead(host, p);
+    };
+    const origGetRelease = h.store.getRelease.bind(h.store);
+    let failBlueLookup = true;
+    h.store.getRelease = async (id) => {
+      if (failBlueLookup && id === blue?.releaseId) {
+        throw new Error("release store down");
+      }
+      return origGetRelease(id);
+    };
+    // Advance until cutover hits rollback and throws on ambiguous blue endpoints.
+    let threwAmbiguous = false;
+    for (let i = 0; i < 20; i++) {
+      try {
+        await h.seq.step(k);
+      } catch (error) {
+        if (String(error).includes("ambiguous blue ingress")) {
+          threwAmbiguous = true;
+          break;
+        }
+        throw error;
+      }
+      h.clock.advance(5_000);
+    }
+    expect(threwAmbiguous).toBe(true);
+    const pendingGreen = (await h.store.attemptsFor(k))[0];
+    expect(pendingGreen?.phase).toBe("proven");
+    expect(pendingGreen?.error).toMatch(/^rollback_pending: /);
+    // Recover blue release lookup: next tick resolves real blueIngress (not ALIAS) and restores PRIMARY.
+    failBlueLookup = false;
+    await h.seq.step(k);
+    expect((await h.store.attemptsFor(k))[0]?.phase).toBe("failed");
+    expect(
+      [...h.dns.records.values()].find((r) => r.name === PRIMARY)?.content
+    ).toBe(blueTarget);
+  });
+
+  it("classifies alias /version failure as lease_bad even when primary /readyz returns 503", async () => {
+    const h = polyHarness();
+    const k = h.key(POLY_ID, "poly");
+    await h.store.recordRelease({
+      ...k,
+      sourceSha: SHA_1,
+      spec: polySpec([ALIAS]),
+      createdBy: "user:test",
+    });
+    const blue = await runSteps(h, k);
+    expect(blue?.phase).toBe("active");
+    const origHostRouted = h.probe.hostRouted.bind(h.probe);
+    h.probe.hostRouted = async (ingress, host, p) => {
+      if (host === ALIAS && p === "/version")
+        return { status: 500, body: "err", ms: 1 };
+      if (host === PRIMARY && p === "/readyz")
+        return { status: 503, body: "down", ms: 1 };
+      return origHostRouted(ingress, host, p);
+    };
+    const outcome = await h.seq.reconcile(k);
+    expect(outcome).toBe("unhealthy_waiting");
+    const updated = (await h.store.attemptsFor(k))[0];
+    expect(updated?.unhealthySince).toBeDefined();
+    expect(h.log.alerts()).not.toContain("dependency_down");
+  });
+
+  it("refuses colliding or sibling aliasHosts before any paid create", async () => {
+    const h = polyHarness({}, ["poly", "poly-us"]);
+    h.catalog.rows.set("00000000-0000-4000-8000-000000000099", {
+      slug: "poly-us",
+      row: {
+        name: "poly-us",
+        source_repo: "https://github.com/cogni-dao/poly-us",
+      },
+    });
+    const k = h.key(POLY_ID, "poly");
+    await h.store.recordRelease({
+      ...k,
+      sourceSha: SHA_1,
+      spec: polySpec([ALIAS]),
+      createdBy: "user:test",
+    });
+    await h.seq.step(k);
+    expect(h.payer.createRequests).toHaveLength(0);
+    const attempt = (await h.store.attemptsFor(k))[0];
+    expect(attempt?.error).toContain("edge_host_refused:");
   });
 });

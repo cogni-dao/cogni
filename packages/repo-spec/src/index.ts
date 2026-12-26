@@ -142,6 +142,7 @@ export {
   type KnowledgeSpec,
   knowledgeRemoteSpecSchema,
   knowledgeSpecSchema,
+  MAX_WORKLOAD_ALIAS_HOSTS,
   type MergeGateSpec,
   mergeGateSpecSchema,
   type NodeDeploymentSpec,

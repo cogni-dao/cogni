@@ -474,12 +474,42 @@ const workloadHostSchema = z
     "workload host must be a lowercase DNS name"
   );
 
+/** Upper bound on secondary alias hosts a primary app workload may declare on one lease (task.5555). */
+export const MAX_WORKLOAD_ALIAS_HOSTS = 8;
+
+const workloadHttpExposeSchema = z
+  .object({
+    host: workloadHostSchema,
+    /** Optional secondary hosts `<slug>-<label>[-env].<zone>` routed to the same active lease (task.5555). */
+    aliasHosts: z
+      .array(workloadHostSchema)
+      .min(1)
+      .max(MAX_WORKLOAD_ALIAS_HOSTS)
+      .refine(
+        (aliases) =>
+          new Set(aliases.map((h) => h.toLowerCase())).size === aliases.length,
+        { message: "aliasHosts must not contain duplicate hosts" }
+      )
+      .optional(),
+  })
+  .strict()
+  .refine(
+    (http) =>
+      !http.aliasHosts?.some(
+        (alias) => alias.toLowerCase() === http.host.toLowerCase()
+      ),
+    {
+      path: ["aliasHosts"],
+      message: "aliasHosts must not repeat the primary host",
+    }
+  );
+
 /**
- * How a workload is reached. `http` is a public hostname the edge routes to the active lease
- * (a proxied CNAME); `tcp` is a provider-forwarded global TCP port (state services).
+ * How a workload is reached. `http` is a public hostname (plus optional `aliasHosts`) the edge routes
+ * to the active lease (proxied CNAMEs); `tcp` is a provider-forwarded global TCP port (state services).
  */
 export const nodeWorkloadExposeSchema = z.union([
-  z.object({ http: z.object({ host: workloadHostSchema }).strict() }).strict(),
+  z.object({ http: workloadHttpExposeSchema }).strict(),
   z.object({ tcp: z.object({ global: z.literal(true) }).strict() }).strict(),
 ]);
 
@@ -753,6 +783,16 @@ export const nodeWorkloadSpecSchema = z
         code: "custom",
         path: ["exclusive"],
         message: "a state workload cannot set exclusive: true",
+      });
+    if (
+      w.runtimeProfile === "worker" &&
+      "http" in w.expose &&
+      w.expose.http.aliasHosts?.length
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["expose", "http", "aliasHosts"],
+        message: "a worker workload cannot declare aliasHosts",
       });
   });
 
