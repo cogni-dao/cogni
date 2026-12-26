@@ -29,6 +29,7 @@ export {
   RUN_STREAM_BLOCK_MS,
   RUN_STREAM_DEFAULT_TTL_SECONDS,
   RUN_STREAM_KEY_PREFIX,
+  RUN_STREAM_MAX_EVENT_BYTES,
   RUN_STREAM_MAXLEN,
 } from "@cogni/graph-execution-core";
 // Scheduling ports moved to @/ports/server — @cogni/scheduler-core uses node:util
