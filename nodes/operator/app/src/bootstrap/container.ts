@@ -1448,7 +1448,9 @@ function createContainer(): Container {
   // Undefined when CONNECTIONS_ENCRYPTION_KEY not set
   const connectionBroker: ConnectionBrokerPort | undefined = (() => {
     if (!env.CONNECTIONS_ENCRYPTION_KEY) return undefined;
-    const keyBuf = decodeConnectionsEncryptionKey(env.CONNECTIONS_ENCRYPTION_KEY);
+    const keyBuf = decodeConnectionsEncryptionKey(
+      env.CONNECTIONS_ENCRYPTION_KEY
+    );
     if (!keyBuf) {
       log.warn(
         "CONNECTIONS_ENCRYPTION_KEY must be 64 hex chars or canonical 32-byte base64/base64url. BYO-AI disabled."
