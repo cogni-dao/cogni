@@ -28,6 +28,7 @@ import { z } from "zod";
 import { getContainer, resolveAppDb } from "@/bootstrap/container";
 import { getOrCreateBillingAccountForUser } from "@/lib/auth/mapping";
 import { getServerSessionUser } from "@/lib/auth/server";
+import { decodeConnectionsEncryptionKey } from "@/shared/crypto/connections-encryption-key";
 import { serverEnv } from "@/shared/env/server";
 import { makeLogger } from "@/shared/observability";
 
@@ -107,14 +108,13 @@ export async function POST(request: Request) {
 
   // Encryption setup
   const env = serverEnv();
-  const encryptionKey = env.CONNECTIONS_ENCRYPTION_KEY;
-  if (!encryptionKey) {
+  const keyBuf = decodeConnectionsEncryptionKey(env.CONNECTIONS_ENCRYPTION_KEY);
+  if (!keyBuf) {
     return NextResponse.json(
       { error: "BYO-AI not configured on this instance" },
       { status: 503 }
     );
   }
-  const keyBuf = Buffer.from(encryptionKey, "hex");
 
   const connectionId = randomUUID();
   const provider = "openai-compatible";

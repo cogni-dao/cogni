@@ -66,6 +66,12 @@ export const COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS = [
   "LITELLM_VIRTUAL_KEY",
   "SCHEDULER_API_TOKEN",
   "BILLING_INGEST_TOKEN",
+  // Per-node AEAD key for BYO-AI connection credentials at rest (infra/secrets-catalog.yaml:
+  // tier A1, appliesTo: web, source: agent, generate: base64 32 bytes). Reserved against
+  // self-serve writes (SUBSTRATE_RESERVED_KEYS) and generated into every node's OpenBao bucket,
+  // but omitted here previously — leaving Akash nodes without CONNECTIONS_ENCRYPTION_KEY (same
+  // projection gap class as DOLTGRES_URL bug.5265). Per-node blast radius → off-cluster-allowed.
+  "CONNECTIONS_ENCRYPTION_KEY",
 ] as const;
 
 /**
