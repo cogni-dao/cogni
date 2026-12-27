@@ -73,7 +73,7 @@ describe("confidence guide hint on contribution writes", () => {
     expect(res.status).toBe(201);
     expect(json.confidenceGuide).toEqual({
       id: "knowledge-confidence-guide",
-      url: "https://hub.example/knowledge/knowledge-confidence-guide",
+      url: "https://node-template.cognidao.org/knowledge/knowledge-confidence-guide",
       rows,
     });
     expect("writtenRows" in json).toBe(false);

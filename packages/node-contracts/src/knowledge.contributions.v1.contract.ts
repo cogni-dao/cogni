@@ -13,7 +13,7 @@
  *   - confidencePct is optional (1-95) on insert/update edits; an agent's new row is capped at 30;
  *     an update that omits it keeps the stored value (see knowledge-confidence-policy)
  * Side-effects: none
- * Links: https://node-template.cognidao.org/knowledge/knowledge-branch-design, https://node-template.cognidao.org/knowledge/knowledge-data-plane
+ * Links: https://node-template.cognidao.org/knowledge/knowledge-confidence-guide, https://node-template.cognidao.org/knowledge/expertise-hosted-once, https://node-template.cognidao.org/knowledge/knowledge-branch-design, https://node-template.cognidao.org/knowledge/knowledge-data-plane
  * @internal
  */
 
@@ -49,6 +49,12 @@ export type ContributionAppendCommitRequest = z.infer<
 export const CONFIDENCE_GUIDE_ID = "knowledge-confidence-guide";
 
 /**
+ * The one hosted copy of the guide. Nodes link to it and never serve their own
+ * (expertise-hosted-once), so the hint is the same URL on every node.
+ */
+export const CONFIDENCE_GUIDE_URL = `https://node-template.cognidao.org/knowledge/${CONFIDENCE_GUIDE_ID}`;
+
+/**
  * Carried by the 2xx response of a contribution create or commit: the guide to
  * follow and the confidence each written row actually stored, so the writer can
  * check the value against the guide.
@@ -61,12 +67,11 @@ export const ConfidenceGuideHintSchema = z.object({
 export type ConfidenceGuideHint = z.infer<typeof ConfidenceGuideHintSchema>;
 
 export function confidenceGuideHint(
-  origin: string,
   rows: ConfidenceGuideHint["rows"] | undefined
 ): ConfidenceGuideHint {
   return {
     id: CONFIDENCE_GUIDE_ID,
-    url: `${origin}/knowledge/${CONFIDENCE_GUIDE_ID}`,
+    url: CONFIDENCE_GUIDE_URL,
     rows: rows ?? [],
   };
 }
