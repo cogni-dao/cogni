@@ -20,7 +20,7 @@ export {
   type GoalsSection,
   renderGoalsLines,
   resolveGoals,
-} from "@cogni/shared-knowledge-store";
+} from "@cogni-dao/knowledge-store";
 // Capability factories (shared across all nodes)
 export { createKnowledgeCapability } from "./capability.js";
 // Domain types & schemas

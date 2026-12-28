@@ -21,7 +21,7 @@ import type {
   ContributionCitationDiffEntry,
   ContributionDiffEntry,
 } from "@cogni/node-contracts";
-import { describeCitation } from "@cogni/shared-knowledge-store";
+import { describeCitation } from "@cogni-dao/knowledge-store";
 
 /** Edges from `citation_*` rows, ordered by citing entry, type, then cited entry. */
 export function citationEdgesFromDiff(

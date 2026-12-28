@@ -4,7 +4,7 @@
 /**
  * Module: `@app/api/v1/cognition/_bundle`
  * Purpose: Thin adapter over the shared session-bundle composer
- *   (`@cogni/shared-knowledge-base/cognition-bundle`). Passes no rule inputs;
+ *   (`@cogni-dao/knowledge-base/cognition-bundle`). Passes no rule inputs;
  *   owns only the orientation lookup and skill-count projection.
  * Scope: Pure functions + orientation lookup. No I/O, no env, no container.
  * Invariants:
@@ -25,7 +25,7 @@ import {
   type OrientationEntry,
   renderBundleMarkdown as renderSharedBundleMarkdown,
   type RenderBundleInput as SharedRenderBundleInput,
-} from "@cogni/shared-knowledge-base/cognition-bundle";
+} from "@cogni-dao/knowledge-base/cognition-bundle";
 
 export type { OrientationEntry };
 

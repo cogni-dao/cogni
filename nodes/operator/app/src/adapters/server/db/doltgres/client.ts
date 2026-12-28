@@ -25,7 +25,7 @@ import { buildDoltgresClient } from "@cogni/operator-knowledge-store/adapters/do
 import {
   createDoltgresEntryResolver,
   createDoltgresInboxStates,
-} from "@cogni/shared-knowledge-store/adapters/doltgres";
+} from "@cogni-dao/knowledge-store/adapters/doltgres";
 import type { MetricBaselinePort, PrFactsPort } from "@cogni/work-items";
 import {
   createDoltgresWorkItemStore,

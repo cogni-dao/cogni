@@ -19,13 +19,13 @@
 import {
   type KnowledgeHistoryEntry,
   DomainNotRegisteredError as SharedDomainNotRegisteredError,
-} from "@cogni/shared-knowledge-store";
+} from "@cogni-dao/knowledge-store";
 import {
   deleteDoltgresDomain,
   getDoltgresDomain,
   queryKnowledgeHistory,
   updateDoltgresDomain,
-} from "@cogni/shared-knowledge-store/adapters/doltgres";
+} from "@cogni-dao/knowledge-store/adapters/doltgres";
 
 import {
   DoltBranchMutationUncertainError,

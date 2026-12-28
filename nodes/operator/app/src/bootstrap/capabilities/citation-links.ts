@@ -20,7 +20,7 @@
 
 import type { KnowledgeStorePort } from "@cogni/operator-knowledge-store";
 import { isWorkItemEndpointId } from "@cogni/operator-knowledge-store";
-import { describeCitation } from "@cogni/shared-knowledge-store";
+import { describeCitation } from "@cogni-dao/knowledge-store";
 import { CitationLinksPageSchema, type ItemLinksPort } from "@cogni/work-items";
 
 /** Canonical human URL for a node-local work item. */

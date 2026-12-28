@@ -25,4 +25,4 @@ export type {
   HypothesizeParams,
   RecordOutcomeParams,
   RecordOutcomeResult,
-} from "@cogni/shared-knowledge-store/contracts";
+} from "@cogni-dao/knowledge-store/contracts";

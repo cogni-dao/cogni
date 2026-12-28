@@ -46,7 +46,7 @@ vi.mock("@cogni/operator-knowledge-store/adapters/doltgres", () => ({
   ),
 }));
 
-vi.mock("@cogni/shared-knowledge-store/adapters/doltgres", () => ({
+vi.mock("@cogni-dao/knowledge-store/adapters/doltgres", () => ({
   createDoltgresEntryResolver: vi.fn((sql: unknown) => {
     resolverSql.current = sql;
     return resolver;

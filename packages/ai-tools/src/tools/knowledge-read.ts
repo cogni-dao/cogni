@@ -14,7 +14,7 @@
  * @public
  */
 
-import { KnowledgeRowSchema } from "@cogni/shared-knowledge-store/contracts";
+import { KnowledgeRowSchema } from "@cogni-dao/knowledge-store/contracts";
 import { z } from "zod";
 
 import type { KnowledgeCapability } from "../capabilities/knowledge";

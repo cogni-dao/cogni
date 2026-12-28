@@ -361,6 +361,9 @@ importers:
       '@cogni-dao/attribution':
         specifier: https://github.com/cogni-dao/node-template/releases/download/attribution-v0.1.1/cogni-dao-attribution-0.1.1.tgz
         version: https://github.com/cogni-dao/node-template/releases/download/attribution-v0.1.1/cogni-dao-attribution-0.1.1.tgz
+      '@cogni-dao/knowledge-base':
+        specifier: https://github.com/cogni-dao/node-template/releases/download/knowledge-base-v0.7.0/cogni-dao-knowledge-base-0.7.0.tgz
+        version: https://github.com/cogni-dao/node-template/releases/download/knowledge-base-v0.7.0/cogni-dao-knowledge-base-0.7.0.tgz(@cogni-dao/knowledge-store@https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz)(@opentelemetry/api@1.9.1)(@types/pg@8.16.0)(pg@8.17.1)(postgres@3.4.7)
       '@cogni-dao/knowledge-store':
         specifier: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz
         version: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz
@@ -460,12 +463,6 @@ importers:
       '@cogni/shared-ai-tools':
         specifier: https://github.com/cogni-dao/node-template/releases/download/ai-tools-v0.40.0/cogni-dao-ai-tools-0.40.0.tgz
         version: '@cogni-dao/ai-tools@https://github.com/cogni-dao/node-template/releases/download/ai-tools-v0.40.0/cogni-dao-ai-tools-0.40.0.tgz(@cogni-dao/knowledge-store@https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz)(@cogni-dao/metrics@https://github.com/cogni-dao/node-template/releases/download/metrics-v0.40.0/cogni-dao-metrics-0.40.0.tgz(drizzle-orm@0.44.7(@opentelemetry/api@1.9.1)(@types/pg@8.16.0)(pg@8.17.1)(postgres@3.4.7))(postgres@3.4.7))(@cogni-dao/work-items@https://github.com/cogni-dao/node-template/releases/download/work-items-v0.40.0/cogni-dao-work-items-0.40.0.tgz)'
-      '@cogni/shared-knowledge-base':
-        specifier: https://github.com/cogni-dao/node-template/releases/download/knowledge-base-v0.7.0/cogni-dao-knowledge-base-0.7.0.tgz
-        version: '@cogni-dao/knowledge-base@https://github.com/cogni-dao/node-template/releases/download/knowledge-base-v0.7.0/cogni-dao-knowledge-base-0.7.0.tgz(@cogni-dao/knowledge-store@https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz)(@opentelemetry/api@1.9.1)(@types/pg@8.16.0)(pg@8.17.1)(postgres@3.4.7)'
-      '@cogni/shared-knowledge-store':
-        specifier: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz
-        version: '@cogni-dao/knowledge-store@https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz'
       '@cogni/substrate-health':
         specifier: https://github.com/cogni-dao/node-template/releases/download/substrate-health-v0.3.0/cogni-dao-substrate-health-0.3.0.tgz
         version: '@cogni-dao/substrate-health@https://github.com/cogni-dao/node-template/releases/download/substrate-health-v0.3.0/cogni-dao-substrate-health-0.3.0.tgz'
@@ -812,12 +809,12 @@ importers:
 
   packages/ai-tools:
     dependencies:
+      '@cogni-dao/knowledge-store':
+        specifier: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz
+        version: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz
       '@cogni/ai-core':
         specifier: workspace:*
         version: link:../ai-core
-      '@cogni/shared-knowledge-store':
-        specifier: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz
-        version: '@cogni-dao/knowledge-store@https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz'
       '@cogni/work-items':
         specifier: https://github.com/cogni-dao/node-template/releases/download/work-items-v0.40.0/cogni-dao-work-items-0.40.0.tgz
         version: '@cogni-dao/work-items@https://github.com/cogni-dao/node-template/releases/download/work-items-v0.40.0/cogni-dao-work-items-0.40.0.tgz'
@@ -1101,12 +1098,12 @@ importers:
       '@cogni-dao/doltgres-admission':
         specifier: https://github.com/cogni-dao/node-template/releases/download/doltgres-admission-v0.1.1/cogni-dao-doltgres-admission-0.1.1.tgz
         version: https://github.com/cogni-dao/node-template/releases/download/doltgres-admission-v0.1.1/cogni-dao-doltgres-admission-0.1.1.tgz
+      '@cogni-dao/knowledge-store':
+        specifier: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz
+        version: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz
       '@cogni/ai-tools':
         specifier: workspace:*
         version: link:../ai-tools
-      '@cogni/shared-knowledge-store':
-        specifier: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz
-        version: '@cogni-dao/knowledge-store@https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz'
       zod:
         specifier: ^4.1.12
         version: 4.3.6
@@ -1175,6 +1172,9 @@ importers:
       '@cogni-dao/agent-grants':
         specifier: https://github.com/cogni-dao/node-template/releases/download/agent-grants-v0.8.0/cogni-dao-agent-grants-0.8.0.tgz
         version: https://github.com/cogni-dao/node-template/releases/download/agent-grants-v0.8.0/cogni-dao-agent-grants-0.8.0.tgz
+      '@cogni-dao/knowledge-store':
+        specifier: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz
+        version: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz
       '@cogni/ai-core':
         specifier: workspace:*
         version: link:../ai-core
@@ -1187,9 +1187,6 @@ importers:
       '@cogni/operator-knowledge-store':
         specifier: workspace:*
         version: link:../knowledge-store
-      '@cogni/shared-knowledge-store':
-        specifier: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz
-        version: '@cogni-dao/knowledge-store@https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz'
       '@cogni/work-items':
         specifier: https://github.com/cogni-dao/node-template/releases/download/work-items-v0.40.0/cogni-dao-work-items-0.40.0.tgz
         version: '@cogni-dao/work-items@https://github.com/cogni-dao/node-template/releases/download/work-items-v0.40.0/cogni-dao-work-items-0.40.0.tgz'

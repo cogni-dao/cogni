@@ -6,7 +6,7 @@
  * Purpose: GET /api/v1/cognition — the node's session-start cognition substrate
  *   bundle. Composes the live governing index + domain pointers from the
  *   knowledge hub, plus a markdown bundle rendered by the shared composer
- *   (`@cogni/shared-knowledge-base/cognition-bundle`, via `_bundle.ts`) that a
+ *   (`@cogni-dao/knowledge-base/cognition-bundle`, via `_bundle.ts`) that a
  *   SessionStart hook echoes into agent context. The markdown lists no governing
  *   rows; the index stays in the JSON response.
  * Scope: Single authed GET (any principal: cookie-session human OR bearer

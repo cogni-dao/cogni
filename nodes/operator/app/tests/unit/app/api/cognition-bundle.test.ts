@@ -12,7 +12,7 @@
  */
 
 import { resolveGoals } from "@cogni/operator-knowledge-store";
-import { GOALS_BOOTSTRAP_INSTRUCTION } from "@cogni/shared-knowledge-store";
+import { GOALS_BOOTSTRAP_INSTRUCTION } from "@cogni-dao/knowledge-store";
 import { describe, expect, it } from "vitest";
 import {
   renderBundleMarkdown,

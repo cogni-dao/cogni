@@ -14,7 +14,7 @@
  */
 
 import { KnowledgeRowSchema } from "@cogni/node-contracts";
-import { toKnowledgeRow } from "@cogni/shared-knowledge-store";
+import { toKnowledgeRow } from "@cogni-dao/knowledge-store";
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/app/_lib/auth/session";
 import { getContainer } from "@/bootstrap/container";

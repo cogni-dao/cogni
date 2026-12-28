@@ -19,13 +19,13 @@ import type {
   KnowledgeListParams as SharedKnowledgeListParams,
   KnowledgeSearchParams as SharedKnowledgeSearchParams,
   KnowledgeWriteParams as SharedKnowledgeWriteParams,
-} from "@cogni/shared-knowledge-store/contracts";
+} from "@cogni-dao/knowledge-store/contracts";
 
 export {
   type ActiveGoalInfo,
   CONFIDENCE,
   type KnowledgeRow as KnowledgeEntry,
-} from "@cogni/shared-knowledge-store/contracts";
+} from "@cogni-dao/knowledge-store/contracts";
 
 export interface KnowledgeSearchParams extends SharedKnowledgeSearchParams {
   /** Operator browse callers may opt in to EDO machinery. */

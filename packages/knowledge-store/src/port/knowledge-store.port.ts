@@ -20,12 +20,12 @@
 import type {
   DomainPatch,
   KnowledgeHistoryEntry,
-} from "@cogni/shared-knowledge-store";
+} from "@cogni-dao/knowledge-store";
 
 export {
   DomainNotEmptyError,
   type DomainPatch,
-} from "@cogni/shared-knowledge-store";
+} from "@cogni-dao/knowledge-store";
 
 import type { ActiveGoal } from "../domain/dao-goals.js";
 import type { GoverningIndexRow } from "../domain/governing.js";
