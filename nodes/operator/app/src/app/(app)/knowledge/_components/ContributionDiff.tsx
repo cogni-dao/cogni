@@ -23,7 +23,7 @@ import type {
   ContributionCitationDiffEntry,
   ContributionDiffEntry,
 } from "@cogni/node-contracts";
-import { isWorkItemEndpointId } from "@cogni/operator-knowledge-store";
+import { isWorkItemEndpointId } from "@cogni-dao/knowledge-store";
 import { type ReactElement, useEffect, useRef, useState } from "react";
 
 import { Markdown } from "@/components";
@@ -39,17 +39,6 @@ export function diffHasHtmlEntry(
     (d) =>
       ((d.after ?? d.before) as { entryType?: string } | null)?.entryType ===
       "html"
-  );
-}
-
-/** A diff row about an entry; `citation_*` rows are links and render as edges. */
-type EntryDiffRow = ContributionDiffEntry & {
-  readonly changeType: "added" | "modified" | "removed";
-};
-
-function isEntryRow(d: ContributionDiffEntry): d is EntryDiffRow {
-  return (
-    d.changeType !== "citation_added" && d.changeType !== "citation_removed"
   );
 }
 
@@ -69,7 +58,7 @@ function percent(value: unknown): string {
 }
 
 /** Before and after confidence of a modified row, when both sides carry it and it moved. */
-function confidenceMove(d: EntryDiffRow | null) {
+function confidenceMove(d: ContributionDiffEntry | null) {
   if (d?.changeType !== "modified") return null;
   const from = d.before?.confidencePct;
   const to = d.after?.confidencePct;
@@ -79,7 +68,7 @@ function confidenceMove(d: EntryDiffRow | null) {
 }
 
 /** Fields whose value differs between the two sides of a modified row. */
-function changedFields(d: EntryDiffRow): string[] {
+function changedFields(d: ContributionDiffEntry): string[] {
   const before = d.before ?? {};
   const after = d.after ?? {};
   return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(
@@ -146,9 +135,8 @@ export function ContributionDiff({
     );
 
   // One card per entry: its authored change and the links it makes. Each edge
-  // appears once, under its citing entry. The diff's `citation_*` rows are the
-  // same edges as `citations`, so they are not cards of their own.
-  const changes = groupContributionChanges(diff.filter(isEntryRow), citations);
+  // appears once, under its citing entry (`citations` is the separate edge diff).
+  const changes = groupContributionChanges(diff, citations);
 
   return (
     <div className="flex flex-col gap-2">

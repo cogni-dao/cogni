@@ -35,7 +35,7 @@ import {
   CognitionBundleResponseSchema,
   type CognitionDomainPointer,
 } from "@cogni/node-contracts";
-import { resolveGoals } from "@cogni/operator-knowledge-store";
+import { resolveGoals } from "@cogni-dao/knowledge-store";
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/app/_lib/auth/session";
 import { publicOrigin } from "@/app/_lib/public-origin";

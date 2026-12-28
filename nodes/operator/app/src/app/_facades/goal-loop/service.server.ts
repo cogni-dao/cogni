@@ -10,7 +10,7 @@
  *   `knowledgeStorePort` + `edoCapability` (the same EDO plane the public
  *   `/api/v1/edo/*` routes use, system-principal direct-to-main).
  * Scope: Operator-node I/O; does not decide halt policy. Pure control lives in
- *   `@cogni/operator-knowledge-store/goal-loop` and the `GoalLoopWorkflow`; this module
+ *   `@cogni-dao/knowledge-store/goal-loop` and the `GoalLoopWorkflow`; this module
  *   never decides whether to halt — it executes the activities the workflow asks for.
  * Invariants:
  *   - KPI_VERIFIER_INDEPENDENT: `readGoalKpi` reads through the
@@ -26,7 +26,7 @@
  *   - SYSTEM_PRINCIPAL: writes are stamped `source_type='derived'`,
  *     `source_ref='goal-loop:<hypothesisId>'`.
  * Side-effects: IO (Doltgres read/write via container ports)
- * Links: https://node-template.cognidao.org/knowledge/knowledge-goal-loop-design § Pareto MVP, packages/knowledge-store
+ * Links: https://node-template.cognidao.org/knowledge/knowledge-goal-loop-design § Pareto MVP, @cogni-dao/knowledge-store
  * @public
  */
 
@@ -43,7 +43,7 @@ import {
   type KpiReaderRegistry,
   stepGraphIdFromTags,
   successCriterionFromTags,
-} from "@cogni/operator-knowledge-store";
+} from "@cogni-dao/knowledge-store";
 
 import { GOAL_LOOP_ATTRIBUTION } from "./attribution";
 

@@ -14,7 +14,7 @@ import {
   buildDoltgresClient,
   DoltBranchSessionRunner,
   DoltgresKnowledgeContributionAdapter,
-} from "@cogni/operator-knowledge-store/adapters/doltgres";
+} from "@cogni-dao/knowledge-store/adapters/doltgres";
 import postgres, { type Sql } from "postgres";
 import {
   GenericContainer,

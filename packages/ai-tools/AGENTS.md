@@ -68,7 +68,7 @@ Pure tool definitions for AI agent execution. Defines `ToolContract`, `ToolImple
   - `knowledgeWriteBoundTool`, `KNOWLEDGE_WRITE_NAME`, `createKnowledgeWriteImplementation` - Knowledge write tool (state_change: upsert + auto dolt_commit)
   - `goalListBoundTool`, `GOAL_LIST_NAME`, `createGoalListImplementation` - DAO goal list tool (read_only, requires `node.collaborate`: the node's approved `goal-*` atoms via `KnowledgeCapability.listActiveGoals`; never counted or truncated)
   - `knowledgeIndexBoundTool`, `KNOWLEDGE_INDEX_NAME`, `createKnowledgeIndexImplementation` - Governing guidance index tool (read_only, requires `node.collaborate`: every governing row of the node's own hub via `KnowledgeCapability.listGoverningIndex`; id, domain, entryType, useWhen only)
-  - `KnowledgeCapability`, `KnowledgeEntry`, `KnowledgeWriteParams`, `GoverningIndexEntry`, `CONFIDENCE` - Knowledge capability types (see `@cogni/operator-knowledge-store` for port + adapter)
+  - `KnowledgeCapability`, `KnowledgeEntry`, `KnowledgeWriteParams`, `GoverningIndexEntry`, `CONFIDENCE` - Knowledge capability types (see `@cogni-dao/knowledge-store` for port + adapter)
   - `TOOL_CATALOG` - Package-wide lookup view for ai-tools entries (Record<string, CatalogBoundTool>); runtime exposure still comes from each node's composed bundle.
   - `CORE_TOOL_BUNDLE` - Cross-node core tool array safe for every node runtime; pass to createBoundToolSource. Poly node additionally imports POLY_TOOL_BUNDLE from `@cogni/poly-ai-tools`.
   - `VCS_TOOL_BUNDLE` - GitHub/VCS control-plane tools composed by operator runtimes only.

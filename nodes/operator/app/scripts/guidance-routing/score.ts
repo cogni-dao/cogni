@@ -2,16 +2,16 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/operator-knowledge-store/evals/guidance-routing/score`
+ * Module: `@cogni/operator/scripts/guidance-routing/score`
  * Purpose: Pure scorer for the guidance-routing eval: micro recall@k overall and for rules, the mean of selector runs, pick parsing, and the design's decision table.
  * Scope: Pure functions over the gold set, ranked selections and thresholds; does not perform IO.
  * Invariants:
- *   - SCORER_IS_PURE: same input, same score; pinned by tests/evals/guidance-routing.score.test.ts.
+ *   - SCORER_IS_PURE: same input, same score; pinned by nodes/operator/app/tests/unit/scripts/guidance-routing-score.test.ts.
  *   - MICRO_RECALL: recall@k = labels found in the top k picks ÷ all labels, summed over tasks.
  *   - MEAN_OF_RUNS: every threshold compares the mean of at least `minRuns` runs.
  *   - DECISION_TABLE_IS_EXHAUSTIVE: every measured outcome maps to exactly one row; plain T is row 1 and no row depends on the bundle size.
  * Side-effects: none
- * Links: evals/guidance-routing/README.md, run.ts, https://cognidao.org/knowledge/guidance-routing-design
+ * Links: nodes/operator/app/scripts/guidance-routing/README.md, run.ts, https://cognidao.org/knowledge/guidance-routing-design
  * @public
  */
 

@@ -25,7 +25,7 @@ import type { BoundTool, ToolContract, ToolImplementation } from "../types";
 
 // Canonical `resolution_strategy` shape — a namespaced identifier
 // (`agent` | `kind:<value>`, e.g. `market:0x123`, `metric:<kpi-id>`). This is
-// the SAME regex as `ResolutionStrategySchema` in @cogni/operator-knowledge-store; it is
+// the SAME regex as `ResolutionStrategySchema` in @cogni-dao/knowledge-store; it is
 // duplicated here (not imported) because ai-tools is the lower package and
 // knowledge-store depends on it, so importing the domain schema would invert the
 // dependency. Widening the tool boundary to admit `metric:<kpi-id>` is the

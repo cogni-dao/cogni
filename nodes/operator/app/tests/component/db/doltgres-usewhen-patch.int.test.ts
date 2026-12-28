@@ -20,7 +20,7 @@
  *   - SCHEMA_REFINED_BY_READ_FILTER: default search/list omit
  *     event/hypothesis/decision/outcome rows; `includeEdo: true` returns them.
  * Side-effects: IO, process.env
- * Links: packages/knowledge-store/src/domain/contribution-schemas.ts, packages/knowledge-store/src/adapters/doltgres/contribution-adapter.ts
+ * Links: @cogni-dao/knowledge-store/contribution-schemas, @cogni-dao/knowledge-store/adapters/doltgres
  * @internal
  */
 
@@ -30,13 +30,13 @@ import { fileURLToPath } from "node:url";
 import {
   EmptyKnowledgePatchError,
   KnowledgeContributionEditSchema,
-} from "@cogni/operator-knowledge-store";
+} from "@cogni-dao/knowledge-store";
 import {
   buildDoltgresClient,
   DoltBranchSessionRunner,
   DoltgresKnowledgeContributionAdapter,
   DoltgresKnowledgeStoreAdapter,
-} from "@cogni/operator-knowledge-store/adapters/doltgres";
+} from "@cogni-dao/knowledge-store/adapters/doltgres";
 import postgres, { type Sql } from "postgres";
 import {
   GenericContainer,
