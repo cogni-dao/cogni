@@ -142,21 +142,9 @@ describe("inbox atom retrieval triggers", () => {
     expect(screen.queryByText("Use when:")).toBeNull();
   });
 
-  it("keeps citation rows as links without atom subtitles", async () => {
+  it("renders edges as links without atom subtitles", async () => {
     mount(
-      [
-        {
-          rowId: "edge",
-          changeType: "citation_added",
-          before: null,
-          after: {
-            citingId: "source",
-            citedId: "target",
-            citationType: "supports",
-            useWhen: "not an atom",
-          },
-        },
-      ],
+      [],
       [
         {
           changeType: "added",

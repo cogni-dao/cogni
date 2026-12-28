@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/operator-knowledge-store/evals/guidance-routing/run`
+ * Module: `@cogni/operator/scripts/guidance-routing/run`
  * Purpose: Thin orchestration for the guidance-routing eval: fetch the live governing rows → blind model selection per gold task → score → decision-table verdict.
  * Scope: External lane (live node + API key + real model calls); not PR CI. Read-only against the hub and work items; grading lives in score.ts.
  * Invariants:
@@ -14,7 +14,7 @@
  *   - TOOL_PATH_IS_REAL: `--rows tool` captures a real `core__knowledge_index` result from an `/api/v1/ai/chat` stream of a graph that binds the tool.
  *   - RESULTS_NOT_COMMITTED: `--out <file>` writes the JSON scorecard wherever the caller chooses.
  * Side-effects: IO (HTTP reads to the node, model calls to its chat completions route or another OpenAI-compatible endpoint, optional --out file)
- * Links: evals/guidance-routing/README.md, score.ts
+ * Links: nodes/operator/app/scripts/guidance-routing/README.md, score.ts
  * @public
  */
 
@@ -22,7 +22,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { isGoverningEntryType } from "../../src/domain/governing";
+import { isGoverningEntryType } from "@cogni-dao/knowledge-store";
 import {
   bm25Rank,
   ceiling,

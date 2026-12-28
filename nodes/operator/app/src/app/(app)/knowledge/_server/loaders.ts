@@ -33,8 +33,8 @@ import {
   buildKnowledgeGraph,
   type KnowledgeGraphModel,
   type KnowledgeStorePort,
-} from "@cogni/operator-knowledge-store";
-import { toKnowledgeRow } from "@cogni-dao/knowledge-store";
+  toKnowledgeRow,
+} from "@cogni-dao/knowledge-store";
 import { unstable_cache } from "next/cache";
 
 export interface KnowledgeListOpts {

@@ -36,7 +36,7 @@ import {
   KnowledgeWriteConflictError,
   KnowledgeWriteOutcomeUnknownError,
   KnowledgeWriteScopeRequiredError,
-} from "@cogni/operator-knowledge-store";
+} from "@cogni-dao/knowledge-store";
 import { NextResponse } from "next/server";
 
 import { loadDomains } from "@/app/(app)/knowledge/_server/loaders";

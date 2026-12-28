@@ -2,18 +2,18 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/operator-knowledge-store/tests/evals/guidance-routing.score`
+ * Module: `@tests/unit/scripts/guidance-routing-score`
  * Purpose: Pins the guidance-routing eval scorer: micro recall@k overall and for rules, the mean of runs, pick parsing, and the design's decision table.
  * Scope: Pure scorer tests over hand-made selections; does not call a node or an LLM.
  * Invariants: SCORER_IS_PURE; DECISION_TABLE_IS_EXHAUSTIVE (every measured outcome maps to exactly one row).
  * Side-effects: none
- * Links: evals/guidance-routing/score.ts, https://cognidao.org/knowledge/guidance-routing-design
+ * Links: nodes/operator/app/scripts/guidance-routing/score.ts, https://cognidao.org/knowledge/guidance-routing-design
  * @internal
  */
 
 import { describe, expect, it } from "vitest";
 
-import goldFile from "../../evals/guidance-routing/gold.json";
+import goldFile from "../../../scripts/guidance-routing/gold.json";
 import {
   bm25Rank,
   ceiling,
@@ -26,8 +26,8 @@ import {
   scoreRun,
   type Thresholds,
   toolOutputFromSse,
-} from "../../evals/guidance-routing/score";
-import thresholdsFile from "../../evals/guidance-routing/thresholds.json";
+} from "../../../scripts/guidance-routing/score";
+import thresholdsFile from "../../../scripts/guidance-routing/thresholds.json";
 
 const gold: Gold = {
   tasks: [

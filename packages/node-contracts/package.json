@@ -22,7 +22,6 @@
   "dependencies": {
     "@cogni/ai-core": "workspace:*",
     "@cogni/aragon-osx": "workspace:*",
-    "@cogni/operator-knowledge-store": "workspace:*",
     "@cogni/node-core": "workspace:*",
     "@cogni/work-items": "https://github.com/cogni-dao/node-template/releases/download/work-items-v0.40.0/cogni-dao-work-items-0.40.0.tgz",
     "@ts-rest/core": "^3.52.1",

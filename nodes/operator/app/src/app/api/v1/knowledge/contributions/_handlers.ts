@@ -14,7 +14,7 @@
  *   ANNEX_NOT_CORE (story.0033): a metric row's `serves` and `band` sit beside the hashed spec;
  *   `validateMetricSpec` strips them before `registry.validate` (malformed 400, band unit mismatch 422).
  * Side-effects: IO (HTTP response, Doltgres read/write via container service)
- * Links: https://node-template.cognidao.org/knowledge/knowledge-branch-design, packages/knowledge-store
+ * Links: https://node-template.cognidao.org/knowledge/knowledge-branch-design, @cogni-dao/knowledge-store
  * @internal
  */
 
@@ -46,9 +46,10 @@ import {
   KnowledgeWriteConflictError,
   KnowledgeWriteOutcomeUnknownError,
   KnowledgeWriteScopeRequiredError,
+  NodeAdminRequiredError,
   type PrincipalAuthSource,
   sessionUserToPrincipal,
-} from "@cogni/operator-knowledge-store";
+} from "@cogni-dao/knowledge-store";
 import { calculatorShape } from "@cogni-dao/metrics";
 import {
   displayFits,
@@ -59,13 +60,6 @@ import {
 import { NextResponse } from "next/server";
 
 import { getContainer } from "@/bootstrap/container";
-import {
-  checkNodeAdmin,
-  isGoalRowId,
-  nodeAdminFailureBody,
-} from "@/bootstrap/node-admin-gate";
-import { getNodeId } from "@/shared/config/repoSpec.server";
-import { citationEdgesFromDiff } from "./_citation-edges";
 
 function service() {
   const svc = getContainer().knowledgeContributionService;
@@ -120,6 +114,13 @@ function mapError(e: unknown): NextResponse {
     return NextResponse.json(
       { error: e.message, retryable: true },
       { status: 503, headers: { "Retry-After": "2" } }
+    );
+  // MERGE_IS_NODE_ADMIN: the service refused a merge, or a close of another's inbox, before any
+  // side effect: 403 authz_denied, or 503 authz_unavailable when the authority is down.
+  if (e instanceof NodeAdminRequiredError)
+    return NextResponse.json(
+      { error: e.message, errorCode: e.errorCode, action: e.action },
+      { status: e.status }
     );
   if (e instanceof ContributionForbiddenError)
     return NextResponse.json({ error: e.message }, { status: 403 });
@@ -192,7 +193,8 @@ export async function handleCreate(
   const principal = sessionUserToPrincipal(sessionUser, authSource(request));
   const createBody = {
     message: parsed.data.message,
-    ...(parsed.data.edits ? { edits: parsed.data.edits } : {}),
+    // The published service rejects an absent or empty edit list with an `edits_required` gate error (400).
+    edits: parsed.data.edits ?? [],
     ...(parsed.data.idempotencyKey
       ? { idempotencyKey: parsed.data.idempotencyKey }
       : {}),
@@ -367,12 +369,15 @@ export async function handleDiff(
       { error: `contribution not found: ${contributionId}` },
       { status: 404 }
     );
-  const entries = await svc.diff(contributionId);
+  const [entries, citations] = await Promise.all([
+    svc.diff(contributionId),
+    svc.diffCitations(contributionId),
+  ]);
   return NextResponse.json({
     contributionId,
     branch: record.branch,
     entries,
-    citations: citationEdgesFromDiff(entries),
+    citations,
   });
 }
 
@@ -415,19 +420,6 @@ export async function handleMergeCheck(
   return NextResponse.json(result, { headers });
 }
 
-/** A diff entry that changes a goal row, or a citation edge leaving one. */
-function touchesGoal(entry: {
-  rowId: string;
-  before: Record<string, unknown> | null;
-  after: Record<string, unknown> | null;
-}): boolean {
-  return (
-    isGoalRowId(entry.rowId) ||
-    isGoalRowId(entry.before?.citingId) ||
-    isGoalRowId(entry.after?.citingId)
-  );
-}
-
 export async function handleMerge(
   request: Request,
   contributionId: string,
@@ -458,26 +450,28 @@ export async function handleMerge(
 
   const principal = sessionUserToPrincipal(sessionUser, authSource(request));
   try {
-    // GOAL_CHANGE_IS_NODE_ADMIN — read the diff first so the check precedes the merge.
-    const entries = await svc.diff(contributionId);
-    if (entries.some(touchesGoal)) {
-      const gate = await checkNodeAdmin(getContainer().authorization, {
-        userId: sessionUser.id,
-        nodeId: getNodeId(),
-      });
-      if (!gate.ok) {
-        return NextResponse.json(
-          nodeAdminFailureBody(gate, "knowledge.contributions.merge.goal"),
-          { status: gate.status }
-        );
-      }
-    }
+    // MERGE_IS_NODE_ADMIN is enforced inside ContributionService.merge, before the raw-diff
+    // gate, on the acting user id alone; it subsumes GOAL_CHANGE_IS_NODE_ADMIN.
     const result = await svc.merge({
       principal,
       contributionId,
+      actor: { userId: sessionUser.id },
     });
     return NextResponse.json({ contributionId, ...result });
   } catch (e) {
+    if (e instanceof NodeAdminRequiredError) {
+      // Server-side only: the raw authority reason never reaches the client body.
+      getContainer().log.warn(
+        {
+          errorCode: e.errorCode,
+          reason: e.reason,
+          action: e.action,
+          contributionId,
+          userId: sessionUser.id,
+        },
+        "knowledge.contributions.merge_node_admin_refused"
+      );
+    }
     return mapError(e);
   }
 }
@@ -515,6 +509,7 @@ export async function handleClose(
       principal,
       contributionId,
       reason: parsed.data.reason,
+      actor: { userId: sessionUser.id },
     });
     return NextResponse.json({ contributionId, closed: true });
   } catch (e) {

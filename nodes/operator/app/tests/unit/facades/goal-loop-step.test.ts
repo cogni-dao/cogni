@@ -10,13 +10,15 @@
  * Links: app/_facades/goal-loop/service.server.ts
  * @internal
  */
-import { createEdoCapability } from "@cogni/operator-knowledge-store";
+import { COGNI_SYSTEM_PRINCIPAL_USER_ID } from "@cogni/node-shared";
+import { createEdoCapability } from "@cogni-dao/knowledge-store";
 import {
   FakeEdoResolverAdapter,
   FakeKnowledgeStoreAdapter,
-} from "@cogni/operator-knowledge-store/adapters/fake";
+} from "@cogni-dao/knowledge-store/adapters/fake";
 import { describe, expect, it } from "vitest";
-import { runGoalStep } from "@/app/_facades/goal-loop/service.server";
+import { GOAL_LOOP_ATTRIBUTION } from "@/app/_facades/goal-loop/attribution";
+import { fileGoalOutcome, runGoalStep } from "@/app/_facades/goal-loop/service.server";
 
 const INPUT = {
   hypothesisId: "goal",
@@ -34,14 +36,17 @@ async function setup() {
 describe("runGoalStep logical unit", () => {
   it("publishes one atom and edge and reuses them after a lost response", async () => {
     const deps = await setup();
-    await deps.edo.hypothesize({
-      id: "goal",
-      domain: "meta",
-      title: "Goal",
-      content: "Testable goal",
-      evaluateAt: new Date("2026-10-20T00:00:00Z"),
-      sourceType: "derived",
-    });
+    await deps.edo.hypothesize(
+      {
+        id: "goal",
+        domain: "meta",
+        title: "Goal",
+        content: "Testable goal",
+        evaluateAt: new Date("2026-10-20T00:00:00Z"),
+        sourceType: "derived",
+      },
+      GOAL_LOOP_ATTRIBUTION
+    );
     const commits = deps.store.commitLog.length;
     const first = await runGoalStep(deps, INPUT);
     expect(await runGoalStep(deps, INPUT)).toEqual(first);
@@ -52,6 +57,31 @@ describe("runGoalStep logical unit", () => {
     expect(
       await deps.store.listCitationsByCitingId(INPUT.idempotencyKey)
     ).toMatchObject([{ citedId: "goal", citationType: "evidence_for" }]);
+  });
+  it("names the system principal as the actor of the goal's hypothesis and outcome commits", async () => {
+    const deps = await setup();
+    await deps.edo.hypothesize(
+      {
+        id: "goal",
+        domain: "meta",
+        title: "Goal",
+        content: "Testable goal",
+        evaluateAt: new Date("2026-10-20T00:00:00Z"),
+        sourceType: "derived",
+      },
+      GOAL_LOOP_ATTRIBUTION
+    );
+    const actor = `by actor:${COGNI_SYSTEM_PRINCIPAL_USER_ID}`;
+    expect(deps.store.commitLog.at(-1)?.message).toContain(actor);
+    await fileGoalOutcome(deps, {
+      hypothesisId: "goal",
+      domain: "meta",
+      edge: "validates",
+      reason: "target met",
+      lastKpi: 1,
+      target: 1,
+    });
+    expect(deps.store.commitLog.at(-1)?.message).toContain(actor);
   });
   it("citation rejection leaves neither an atom nor a new commit", async () => {
     const deps = await setup();

@@ -11,8 +11,10 @@
  * @public
  */
 
-import { resolveGoals } from "@cogni/operator-knowledge-store";
-import { GOALS_BOOTSTRAP_INSTRUCTION } from "@cogni-dao/knowledge-store";
+import {
+  GOALS_BOOTSTRAP_INSTRUCTION,
+  resolveGoals,
+} from "@cogni-dao/knowledge-store";
 import { describe, expect, it } from "vitest";
 import {
   renderBundleMarkdown,

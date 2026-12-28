@@ -58,15 +58,19 @@ import {
   type NodeStreamPort,
   RedisNodeStreamAdapter,
 } from "@cogni/node-streams";
+import { numberToPpm } from "@cogni/operator-wallet";
+import { PrivyOperatorWalletAdapter } from "@cogni/operator-wallet/adapters/privy";
+import type { ScheduleControlPort } from "@cogni/scheduler-core";
+import type { ScheduleRunReader } from "@cogni/scheduling";
+import { PostgresScheduleRunReader } from "@cogni/scheduling/adapters/postgres";
 import {
+  bindEdoToolCapability,
   type ContributionService,
   createContributionService,
   createEdoCapability,
-  createKnowledgeCapability,
-  defaultCanMergeKnowledge,
   type KnowledgeStorePort,
   shapeGate,
-} from "@cogni/operator-knowledge-store";
+} from "@cogni-dao/knowledge-store";
 import {
   buildDoltgresClient,
   createDoltgresPusher,
@@ -75,12 +79,7 @@ import {
   DoltgresKnowledgeContributionAdapter,
   DoltgresKnowledgeStoreAdapter,
   wrapPushSafe,
-} from "@cogni/operator-knowledge-store/adapters/doltgres";
-import { numberToPpm } from "@cogni/operator-wallet";
-import { PrivyOperatorWalletAdapter } from "@cogni/operator-wallet/adapters/privy";
-import type { ScheduleControlPort } from "@cogni/scheduler-core";
-import type { ScheduleRunReader } from "@cogni/scheduling";
-import { PostgresScheduleRunReader } from "@cogni/scheduling/adapters/postgres";
+} from "@cogni-dao/knowledge-store/adapters/doltgres";
 import {
   createRunAttribution,
   createWorkItemWriters,
@@ -88,7 +87,6 @@ import {
   type WorkItemQueryPort,
 } from "@cogni/work-items";
 import { MarkdownWorkItemAdapter } from "@cogni/work-items/markdown";
-import { bindEdoToolCapability } from "@cogni-dao/knowledge-store";
 import type { GoalsProgress, MetricService } from "@cogni-dao/metrics";
 import {
   CitePairRecorder,
@@ -204,6 +202,7 @@ import {
   createGoalProgressReader,
 } from "@/bootstrap/capabilities/goal-metrics";
 import { createKnowledgeContributionReadCapability } from "@/bootstrap/capabilities/knowledge-contribution-read";
+import { createOperatorKnowledgeCapability } from "@/bootstrap/capabilities/operator-knowledge";
 import {
   createMetricsCapability,
   derivePrometheusQueryUrl,
@@ -226,6 +225,8 @@ import {
 import { startCatalogRegistryReconcileOnBoot } from "@/bootstrap/catalog-registry-reconcile";
 import type { RateLimitBypassConfig } from "@/bootstrap/http/wrapPublicRoute";
 import { resolveNodeKnowledgeRemoteUrl } from "@/bootstrap/knowledge-mirror";
+import { KNOWLEDGE_SESSION_ADMISSION } from "@/bootstrap/knowledge-session-admission";
+import { createNodeAdminAuthority } from "@/bootstrap/node-admin-gate";
 import { startNodeAdminSyncOnBoot } from "@/bootstrap/node-admin-sync";
 import { createGoalPrometheusReader } from "@/bootstrap/observability.factory";
 import { getCurrentTraceId } from "@/bootstrap/otel";
@@ -1027,11 +1028,18 @@ function createContainer(): Container {
       });
     const knowledgeWriter = new DoltBranchSessionRunner(
       createKnowledgeBranchClient(),
-      { logger: log, writerProtocol: "database" }
+      {
+        logger: log,
+        writerProtocol: "database",
+        // The budgets the operator's store ran in production (the published defaults are 30s, 5s, 2s).
+        ...KNOWLEDGE_SESSION_ADMISSION,
+      }
     );
     const knowledgePort = new DoltgresKnowledgeStoreAdapter({
       sql: doltClient,
       writerSession: knowledgeWriter,
+      // The operator's list, search and cognition reads hide EDO rows; `includeEdo` opts in.
+      edoReads: "hidden",
     });
     knowledgeStorePort = knowledgePort;
     goalMetrics = createGoalMetrics({
@@ -1064,22 +1072,10 @@ function createContainer(): Container {
       logEdgeWindow: (event) =>
         log.info(event, OPERATOR_EVENT_NAMES.EDGE_CAUGHT_WINDOW),
     });
-    knowledgeCapability = {
-      ...createKnowledgeCapability(knowledgePort),
-      // ONE_GOAL_LIST (dao-goals-design): the store's goal reader, for core__goal_list. Cap-agnostic: any
-      // reader failure surfaces as a tool error (the graph ends goals_error). story.5101 lifts this into
-      // createKnowledgeCapability.
-      listActiveGoals: async () =>
-        (await knowledgePort.listActiveGoals()).map((g) => ({
-          id: g.id,
-          title: g.title,
-          content: g.content,
-          evaluateAt: g.evaluateAt ? g.evaluateAt.toISOString() : null,
-        })),
-    };
-    // After the listActiveGoals assignment, so the spread keeps it (story.0061).
+    // The published capability (which carries the goal reader for core__goal_list) plus the operator's
+    // includeEdo, governing index and write-citation tool contract.
     knowledgeCapability = withReadCounting(
-      knowledgeCapability,
+      createOperatorKnowledgeCapability(knowledgePort),
       knowledgeReadCounter,
       () => {
         const scope = findExecutionScope();
@@ -1135,7 +1131,10 @@ function createContainer(): Container {
       : undefined;
     knowledgeContributionService = createContributionService({
       port: contributionPort,
-      canMergeKnowledge: defaultCanMergeKnowledge,
+      // MERGE_IS_NODE_ADMIN: the service's node-admin check decides every merge and every close of
+      // another principal's inbox; the session-role check is open so it is never a second authority.
+      canMergeKnowledge: () => true,
+      nodeAdmin: createNodeAdminAuthority(() => authorization, getNodeId()),
       // v0 write-pipeline: shape gate only on the contribution path.
       // Provenance is stamped by the adapter (`source_type='external'`,
       // `source_ref='contribution:<id>:<seq>'`), so the provenance gate is
@@ -1317,7 +1316,6 @@ function createContainer(): Container {
         : undefined;
     },
     // ACTING_PRINCIPAL_FOR_WRITES (task.0133): a tool never builds an attribution; the host binds the run's at each call.
-    // The private createEdoCapability accepts the attribution and ignores it until the private-store swap.
     edoCapability: bindEdoToolCapability(
       edoCapability,
       createRunAttribution({ scope: getExecutionScope, log })

@@ -30,7 +30,6 @@
     { "path": "./packages/node-streams" },
     { "path": "./packages/node-shared" },
     { "path": "./packages/knowledge-base" },
-    { "path": "./packages/knowledge-store" },
     { "path": "./nodes/operator/packages/doltgres-schema" }
   ]
 }

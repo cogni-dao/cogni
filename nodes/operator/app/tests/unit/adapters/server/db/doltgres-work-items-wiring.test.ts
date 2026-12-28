@@ -26,7 +26,7 @@ const { built, resolverSql, inboxSql, resolver } = vi.hoisted(() => ({
   resolver: { resolve: undefined as unknown as EntryResolver["resolve"] },
 }));
 
-vi.mock("@cogni/operator-knowledge-store/adapters/doltgres", () => ({
+vi.mock("@cogni-dao/knowledge-store/adapters/doltgres", () => ({
   buildDoltgresClient: vi.fn(
     (opts: { applicationName: string; max?: number }) => {
       const refuse = () => {
@@ -44,9 +44,6 @@ vi.mock("@cogni/operator-knowledge-store/adapters/doltgres", () => ({
       return sql;
     }
   ),
-}));
-
-vi.mock("@cogni-dao/knowledge-store/adapters/doltgres", () => ({
   createDoltgresEntryResolver: vi.fn((sql: unknown) => {
     resolverSql.current = sql;
     return resolver;

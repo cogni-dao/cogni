@@ -4,7 +4,7 @@
 /**
  * Module: `@tests/contract/app/node-admin-gates.route`
  * Purpose: Prove the two DAO-goal privileges (task.5286) are node-admin actions on the HTTP routes:
- *   (a) POST /api/v1/goals, (b) merging a contribution that touches a `goal-*` row; and (c) that
+ *   (a) POST /api/v1/goals, (b) merging a contribution (the published service's node-admin check); and (c) that
  *   work-item priority 0/1 is NOT gated on create or patch (task.5306).
  * Scope: Drives the real route handlers with the deterministic FakeAuthorizationAdapter behind a
  *   mocked container; no network, OpenFGA or database.
@@ -13,14 +13,18 @@
  *     succeeds.
  *   - CHECK_BEFORE_SIDE_EFFECT: on deny/unavailable the write (startGoal / merge / store) never runs.
  *   - FAIL_CLOSED_WITH_DISTINCTION: OpenFGA unavailable → 503 `authz_unavailable`, never 403.
- *   - UNCHANGED_OUTSIDE_THE_GATE: non-goal merges and every work-item priority never consult
- *     authorization (task.5306 removed the bespoke p0/p1 guard).
+ *   - UNCHANGED_OUTSIDE_THE_GATE: every work-item priority never consults authorization
+ *     (task.5306 removed the bespoke p0/p1 guard).
  * Side-effects: none
  * Links: src/bootstrap/node-admin-gate.ts, task.5286, task.5306
  * @internal
  */
 
 import { FakeAuthorizationAdapter } from "@cogni/authorization-core";
+import {
+  checkNodeAdmin,
+  NodeAdminRequiredError,
+} from "@cogni-dao/knowledge-store";
 import { TEST_SESSION_USER_1, TEST_SESSION_USER_2 } from "@tests/_fakes/ids";
 import { testApiHandler } from "next-test-api-route-handler";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,6 +34,7 @@ import * as goalsHandler from "@/app/api/v1/goals/route";
 import * as mergeHandler from "@/app/api/v1/knowledge/contributions/[id]/merge/route";
 import * as byIdHandler from "@/app/api/v1/work/items/[id]/route";
 import * as createHandler from "@/app/api/v1/work/items/route";
+import { createNodeAdminAuthority } from "@/bootstrap/node-admin-gate";
 import { getNodeId } from "@/shared/config/repoSpec.server";
 
 const h = vi.hoisted(() => ({
@@ -207,14 +212,7 @@ describe("(a) POST /api/v1/goals is node-admin", () => {
   });
 });
 
-describe("(b) merging a goal-* change is node-admin", () => {
-  const goalDiff = [
-    { changeType: "added", rowId: "goal-authz-probe", before: null, after: {} },
-  ];
-  const plainDiff = [
-    { changeType: "added", rowId: "some-guide", before: null, after: {} },
-  ];
-
+describe("(b) merging a contribution is node-admin", () => {
   async function merge(): Promise<{ status: number; json: unknown }> {
     let out = { status: 0, json: {} as unknown };
     await testApiHandler({
@@ -228,54 +226,44 @@ describe("(b) merging a goal-* change is node-admin", () => {
     return out;
   }
 
-  it("denies a non-admin session with 403 authz_denied and never merges", async () => {
+  // The published service runs this check inside `merge`; the stub does the same with the
+  // operator's authority so the route's actor and error mapping are exercised end to end.
+  beforeEach(() => {
+    const authority = createNodeAdminAuthority(
+      () => h.authz.current as FakeAuthorizationAdapter | undefined,
+      getNodeId()
+    );
+    h.mergeMock.mockImplementation(
+      async (args: { actor: { userId: string } }) => {
+        const decision = await checkNodeAdmin(authority, args.actor);
+        if (!decision.ok) throw new NodeAdminRequiredError(decision, "merge");
+        return { commitHash: "abc123" };
+      }
+    );
+  });
+
+  it("denies a non-admin session with 403 authz_denied", async () => {
     as(NON_ADMIN);
-    h.diffMock.mockResolvedValue(goalDiff);
     const res = await merge();
     expect(res.status).toBe(403);
     expect(res.json).toMatchObject({ errorCode: "authz_denied" });
-    expect(h.mergeMock).not.toHaveBeenCalled();
   });
 
-  it("gates a citation edge leaving a goal row too", async () => {
-    as(NON_ADMIN);
-    h.diffMock.mockResolvedValue([
-      {
-        changeType: "citation_added",
-        rowId: "cite-1",
-        before: null,
-        after: { citingId: "goal-x", citedId: "y", citationType: "extends" },
-      },
-    ]);
-    expect((await merge()).status).toBe(403);
-    expect(h.mergeMock).not.toHaveBeenCalled();
-  });
-
-  it("lets the node admin merge a goal change", async () => {
+  it("lets the node admin merge, passing the session user as the actor", async () => {
     as(ADMIN);
-    h.diffMock.mockResolvedValue(goalDiff);
     const res = await merge();
     expect(res.status).toBe(200);
-    expect(h.mergeMock).toHaveBeenCalledTimes(1);
+    expect(h.mergeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ actor: { userId: ADMIN.id } })
+    );
   });
 
-  it("leaves non-goal merges unchanged (no authorization consulted)", async () => {
-    as(NON_ADMIN);
-    h.authz.current = undefined;
-    h.diffMock.mockResolvedValue(plainDiff);
-    const res = await merge();
-    expect(res.status).toBe(200);
-    expect(h.mergeMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("answers 503 authz_unavailable for a goal merge when OpenFGA is unconfigured", async () => {
+  it("answers 503 authz_unavailable when OpenFGA is unconfigured", async () => {
     as(ADMIN);
     h.authz.current = undefined;
-    h.diffMock.mockResolvedValue(goalDiff);
     const res = await merge();
     expect(res.status).toBe(503);
     expect(res.json).toMatchObject({ errorCode: "authz_unavailable" });
-    expect(h.mergeMock).not.toHaveBeenCalled();
   });
 });
 
