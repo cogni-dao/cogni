@@ -60,7 +60,7 @@ evidence + repo-spec/owning-node context, and GitHub App installation tokens.
 
 ## Notes
 
-- Check Run name: `"Cogni Git PR Review"` — matches `.allstar/branch_protection.yaml`
+- Check Run name: `"Cogni Git PR Review"` (opt-in only; disabled on operator via `.cogni/repo-spec.yaml` `review.enabled: false`)
 - Staleness guard: compares expected HEAD SHA against current before posting, prevents stale comments
 - Evidence truncation: max 30 files, 100KB/file, 500KB total patch content
 - Requires `checks:write` and `pull_requests:write` GitHub App permissions
