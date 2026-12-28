@@ -2,7 +2,7 @@
 
 **What it measures.** Whether an agent can find the hub guidance that governs a real task from the rows a routing mechanism shows it. The gold set (`gold.json`) holds 18 work items and the 55 governing entries that govern them, each with its entry type. The design is the hub entry [`guidance-routing-design`](https://cognidao.org/knowledge/guidance-routing-design).
 
-**How to run.** It is not part of PR CI: it needs a live node, a node API key, and real model calls. It is excluded from the package build and typecheck; only the scorer's unit test (`tests/evals/guidance-routing.score.test.ts`) runs in vitest.
+**How to run.** It is not part of PR CI: it needs a live node, a node API key, and real model calls. It is excluded from the package build and typecheck; only the scorer's unit test (`nodes/operator/app/tests/unit/scripts/guidance-routing-score.test.ts`) runs in vitest.
 
 ```bash
 # Reachable ceiling only — no model calls. Works against any build.

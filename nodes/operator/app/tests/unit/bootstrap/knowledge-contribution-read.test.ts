@@ -10,7 +10,7 @@
  * Links: https://cognidao.org/work/items/task.5367
  * @internal
  */
-import type { ContributionRecord } from "@cogni/operator-knowledge-store";
+import type { ContributionRecord } from "@cogni-dao/knowledge-store";
 import { describe, expect, it, vi } from "vitest";
 import {
   type ExecutionScope,
@@ -97,6 +97,7 @@ describe("node-local contribution reads", () => {
       });
     }
     expect(service.list).toHaveBeenCalledWith({
+      principal: expect.objectContaining({ kind: "user" }),
       query: { state: "open", limit: 100 },
     });
   });

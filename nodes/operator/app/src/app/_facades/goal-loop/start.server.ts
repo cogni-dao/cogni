@@ -9,7 +9,7 @@
  *   keyed on the new hypothesis id. The goal row MUST land on main (not a
  *   contrib branch) so the workflow's `loadGoalActivity` can read it back.
  * Scope: Operator-node control-plane I/O only. The pure loop control lives in
- *   `@cogni/operator-knowledge-store/goal-loop` + the `GoalLoopWorkflow`; the per-tick
+ *   `@cogni-dao/knowledge-store/goal-loop` + the `GoalLoopWorkflow`; the per-tick
  *   activity bodies live in `service.server`. This module only SETS the goal.
  * Invariants:
  *   - GOAL_IS_HYPOTHESIS: a goal is a `hypothesis` row with
@@ -28,16 +28,16 @@
 
 import type { EdoCapability } from "@cogni/ai-tools";
 import {
+  DEFAULT_GOAL_STEP_GRAPH_ID,
+  GoalLoopWorkflowInputSchema,
+} from "@cogni/temporal-workflows";
+import {
   DEFAULT_LOOP_BUDGET,
   encodeGoalTags,
   JUDGE_KPI_ID,
   type LoopBudget,
   METRIC_STRATEGY_PREFIX,
-} from "@cogni/operator-knowledge-store";
-import {
-  DEFAULT_GOAL_STEP_GRAPH_ID,
-  GoalLoopWorkflowInputSchema,
-} from "@cogni/temporal-workflows";
+} from "@cogni-dao/knowledge-store";
 import {
   type WorkflowClient,
   WorkflowExecutionAlreadyStartedError,

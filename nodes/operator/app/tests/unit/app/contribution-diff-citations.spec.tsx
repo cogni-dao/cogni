@@ -53,28 +53,7 @@ describe("ContributionDiff citations", () => {
     respond({
       contributionId: "contrib-1",
       branch: "contrib/1",
-      entries: [
-        {
-          changeType: "citation_added",
-          rowId: "edge-1",
-          before: null,
-          after: {
-            citingId: "a-entry",
-            citedId: "task.0059",
-            citationType: "tracks",
-          },
-        },
-        {
-          changeType: "citation_removed",
-          rowId: "edge-2",
-          before: {
-            citingId: "a-entry",
-            citedId: "b-entry",
-            citationType: "supports",
-          },
-          after: null,
-        },
-      ],
+      entries: [],
       citations: [
         {
           changeType: "added",

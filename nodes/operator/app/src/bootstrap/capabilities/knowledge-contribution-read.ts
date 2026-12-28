@@ -11,7 +11,7 @@
  * @internal
  */
 import type { KnowledgeContributionReadCapability } from "@cogni/ai-tools";
-import type { ContributionService } from "@cogni/operator-knowledge-store";
+import type { ContributionService } from "@cogni-dao/knowledge-store";
 import { getExecutionScope } from "@/adapters/server";
 
 export function createKnowledgeContributionReadCapability(deps: {
@@ -40,7 +40,9 @@ export function createKnowledgeContributionReadCapability(deps: {
         };
       };
       if (input.mode === "list_open") {
+        // The published list ignores the principal (it filters only by the query); the actor is named for the contract.
         const records = await service.list({
+          principal: { id: scope.actorUserId, kind: "user" },
           query: { state: "open", limit: 100 },
         });
         return {

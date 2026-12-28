@@ -23,7 +23,7 @@
  *     `POST /api/v1/knowledge/contributions`. See
  *     `https://node-template.cognidao.org/knowledge/knowledge-recall-path` § Write Protocol.
  * Side-effects: IO (HTTP response, Doltgres write via container capability)
- * Links: https://node-template.cognidao.org/knowledge/knowledge-recall-path § The Hypothesis Loop, packages/knowledge-store
+ * Links: https://node-template.cognidao.org/knowledge/knowledge-recall-path § The Hypothesis Loop, @cogni-dao/knowledge-store
  * @internal
  */
 
@@ -33,6 +33,7 @@ import {
   EdoRecordOutcomeInputSchema,
 } from "@cogni/ai-tools";
 import type { SessionUser } from "@cogni/node-shared";
+import { routeAttribution } from "@cogni/work-items";
 import {
   CitationTargetNotFoundError,
   CitationTypeMismatchError,
@@ -50,8 +51,7 @@ import {
   KnowledgeWriteScopeRequiredError,
   type PrincipalAuthSource,
   sessionUserToPrincipal,
-} from "@cogni/operator-knowledge-store";
-import { routeAttribution } from "@cogni/work-items";
+} from "@cogni-dao/knowledge-store";
 import { NextResponse } from "next/server";
 
 import { getContainer } from "@/bootstrap/container";

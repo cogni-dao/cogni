@@ -15,7 +15,7 @@
  *   - `close`/`merge` replay as a no-op, including when the ack was lost after
  *     the transition had already applied durably.
  * Side-effects: Docker container, sub-process (migrator), database writes.
- * Links: packages/knowledge-store/src/adapters/doltgres/session-admission.ts
+ * Links: @cogni-dao/knowledge-store/adapters/doltgres (DoltBranchSessionRunner)
  */
 
 import { execSync } from "node:child_process";
@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 import {
   buildDoltgresClient,
   DoltgresKnowledgeContributionAdapter,
-} from "@cogni/operator-knowledge-store/adapters/doltgres";
+} from "@cogni-dao/knowledge-store/adapters/doltgres";
 import postgres, { type Sql } from "postgres";
 import {
   GenericContainer,

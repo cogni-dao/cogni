@@ -21,7 +21,6 @@
  * @internal
  */
 
-import { buildDoltgresClient } from "@cogni/operator-knowledge-store/adapters/doltgres";
 import type { MetricBaselinePort, PrFactsPort } from "@cogni/work-items";
 import {
   createDoltgresWorkItemStore,
@@ -29,6 +28,7 @@ import {
   OPERATOR_ID_FLOOR,
 } from "@cogni/work-items/adapters/doltgres";
 import {
+  buildDoltgresClient,
   createDoltgresEntryResolver,
   createDoltgresInboxStates,
 } from "@cogni-dao/knowledge-store/adapters/doltgres";

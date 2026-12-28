@@ -18,14 +18,14 @@
  */
 
 import {
+  ContributionCitationDiffEntrySchema,
   ContributionCommitRecordSchema,
   ContributionDiffEntrySchema,
   ContributionMergePreviewSchema,
   ContributionRecordSchema,
   KnowledgeContributionEditSchema,
   WrittenRowConfidenceSchema,
-} from "@cogni/operator-knowledge-store/contribution-schemas";
-import { ContributionCitationDiffEntrySchema } from "@cogni-dao/knowledge-store/contribution-schemas";
+} from "@cogni-dao/knowledge-store/contribution-schemas";
 import { z } from "zod";
 
 export const ContributionsCreateRequestSchema = z.object({

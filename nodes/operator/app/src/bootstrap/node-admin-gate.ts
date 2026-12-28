@@ -4,7 +4,7 @@
 /**
  * Module: `@bootstrap/node-admin-gate`
  * Purpose: The ONE node-admin check for the DAO-goal privileges (task.5286, dao-goals-design):
- *   starting a goal and merging a `goal-*` hub change. Each is an OpenFGA `node.administer` check
+ *   starting a goal and, through the published contribution service, every hub merge. Each is an OpenFGA `node.administer` check
  *   on THIS node, run before the side effect. Work-item priority is not gated here (task.5306).
  * Scope: Pure helper over an injected AuthorizationPort. Returns a typed decision; callers own the
  *   HTTP body, logging and error mapping. No second authority, no new role, no model change.
@@ -23,6 +23,7 @@ import {
   type AuthorizationPort,
   authzNodeResource,
 } from "@cogni/authorization-core";
+import type { NodeAdminAuthority } from "@cogni-dao/knowledge-store";
 
 export type NodeAdminDenied = {
   readonly ok: false;
@@ -50,11 +51,6 @@ const DENIED: NodeAdminDenied = {
 
 export function nodeAdminUnavailable(reason: string): NodeAdminUnavailable {
   return { ok: false, status: 503, errorCode: "authz_unavailable", reason };
-}
-
-/** A hub row id in the goal namespace (GOAL_CHANGE_IS_NODE_ADMIN). */
-export function isGoalRowId(rowId: unknown): boolean {
-  return typeof rowId === "string" && rowId.startsWith("goal-");
 }
 
 /**
@@ -98,4 +94,27 @@ export function nodeAdminFailureBody(
         errorCode: gate.errorCode,
         action,
       };
+}
+
+/**
+ * The published contribution service's node-admin authority (MERGE_IS_NODE_ADMIN), answered by
+ * this node's one `node.administer` check. The port is read per call: the container builds the
+ * authorization adapter after the knowledge store.
+ */
+export function createNodeAdminAuthority(
+  authorization: () => AuthorizationPort | undefined,
+  nodeId: string
+): NodeAdminAuthority {
+  return {
+    check: async (actor) => {
+      const gate = await checkNodeAdmin(authorization(), {
+        userId: actor.userId,
+        nodeId,
+      });
+      if (gate.ok) return { ok: true };
+      return gate.errorCode === "authz_denied"
+        ? { ok: false, errorCode: "authz_denied" }
+        : { ok: false, errorCode: "authz_unavailable", reason: gate.reason };
+    },
+  };
 }

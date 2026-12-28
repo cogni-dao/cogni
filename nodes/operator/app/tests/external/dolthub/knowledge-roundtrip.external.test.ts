@@ -48,19 +48,18 @@ import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { DoltgresWorkItemAdapter } from "@cogni/work-items/adapters/doltgres";
 import {
   createContributionService,
-  defaultCanMergeKnowledge,
   shapeGate,
-} from "@cogni/operator-knowledge-store";
+} from "@cogni-dao/knowledge-store";
 import {
   buildDoltgresClient,
   createDoltgresPusher,
   DoltgresKnowledgeContributionAdapter,
   DoltgresKnowledgeStoreAdapter,
   wrapPushSafe,
-} from "@cogni/operator-knowledge-store/adapters/doltgres";
-import { DoltgresWorkItemAdapter } from "@cogni/work-items/adapters/doltgres";
+} from "@cogni-dao/knowledge-store/adapters/doltgres";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDoltHubDatabaseEnsurer } from "@/features/nodes/dolthub-database";
@@ -269,7 +268,8 @@ describe.skipIf(!hasRequiredEnv)(
 
       const svc = createContributionService({
         port: new DoltgresKnowledgeContributionAdapter({ sql }),
-        canMergeKnowledge: defaultCanMergeKnowledge,
+        canMergeKnowledge: () => true,
+        nodeAdmin: { check: async () => ({ ok: true }) },
         gates: [shapeGate],
         pushMainOnMerge,
       });
@@ -296,6 +296,7 @@ describe.skipIf(!hasRequiredEnv)(
       await svc.merge({
         principal: { id: "e2e-user", kind: "user", role: "admin" },
         contributionId: contrib.contributionId,
+        actor: { userId: "e2e-user" },
       });
       if (pushDone) await pushDone;
       expect(pushOutcome).toBe("ok");

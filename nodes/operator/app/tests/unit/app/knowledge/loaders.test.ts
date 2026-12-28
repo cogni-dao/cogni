@@ -13,11 +13,8 @@
  */
 
 import { KnowledgeRowSchema } from "@cogni/node-contracts";
-import {
-  buildKnowledgeGraph,
-  type Citation,
-} from "@cogni/operator-knowledge-store";
-import { FakeKnowledgeStoreAdapter } from "@cogni/operator-knowledge-store/adapters/fake";
+import { buildKnowledgeGraph, type Citation } from "@cogni-dao/knowledge-store";
+import { FakeKnowledgeStoreAdapter } from "@cogni-dao/knowledge-store/adapters/fake";
 import { KnowledgeRowSchema as CanonicalKnowledgeRowSchema } from "@cogni-dao/knowledge-store/contracts";
 import { describe, expect, it } from "vitest";
 
