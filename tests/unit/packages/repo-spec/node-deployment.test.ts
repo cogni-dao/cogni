@@ -504,6 +504,9 @@ describe("cogni-node-app-v1 deployment contract", () => {
 
   it("keeps the profile's required keys as a capability contract, not a per-node list", () => {
     expect(COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS).toContain("EVM_RPC_URL");
+    expect(COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS).toContain(
+      "CONNECTIONS_ENCRYPTION_KEY"
+    );
     // The stock deployment no longer re-lists the profile's keys; the profile owns them (bug.5175).
     expect(COGNI_NODE_APP_V1_DEPLOYMENT.services[0]).not.toHaveProperty(
       "secret_refs"

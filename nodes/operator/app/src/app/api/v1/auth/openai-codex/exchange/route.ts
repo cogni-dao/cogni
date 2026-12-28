@@ -25,6 +25,7 @@ import { NextResponse } from "next/server";
 import { getContainer, resolveAppDb } from "@/bootstrap/container";
 import { getOrCreateBillingAccountForUser } from "@/lib/auth/mapping";
 import { getServerSessionUser } from "@/lib/auth/server";
+import { decodeConnectionsEncryptionKey } from "@/shared/crypto/connections-encryption-key";
 import { serverEnv } from "@/shared/env";
 import { makeLogger } from "@/shared/observability";
 import {
@@ -190,15 +191,16 @@ export async function POST(request: Request) {
   );
 
   // Step 5: Encrypt and store
-  const encKeyHex = serverEnv().CONNECTIONS_ENCRYPTION_KEY;
-  if (!encKeyHex) {
-    log.error("CONNECTIONS_ENCRYPTION_KEY not set");
+  const encKey = decodeConnectionsEncryptionKey(
+    serverEnv().CONNECTIONS_ENCRYPTION_KEY
+  );
+  if (!encKey) {
+    log.error("CONNECTIONS_ENCRYPTION_KEY missing or invalid");
     return NextResponse.json(
       { error: "Server configuration error" },
       { status: 500 }
     );
   }
-  const encKey = Buffer.from(encKeyHex, "hex");
   const connectionId = randomUUID();
 
   const credBlob = JSON.stringify({

@@ -309,6 +309,7 @@ import {
   getScopeId,
   getStewardWalletConfig,
 } from "@/shared/config";
+import { decodeConnectionsEncryptionKey } from "@/shared/crypto/connections-encryption-key";
 import { nodes } from "@/shared/db/nodes";
 import { localReadinessPreflight } from "@/shared/env/local-readiness-preflight";
 import { serverEnv } from "@/shared/env/server-env";
@@ -1447,10 +1448,12 @@ function createContainer(): Container {
   // Undefined when CONNECTIONS_ENCRYPTION_KEY not set
   const connectionBroker: ConnectionBrokerPort | undefined = (() => {
     if (!env.CONNECTIONS_ENCRYPTION_KEY) return undefined;
-    const keyBuf = Buffer.from(env.CONNECTIONS_ENCRYPTION_KEY, "hex");
-    if (keyBuf.length !== 32) {
+    const keyBuf = decodeConnectionsEncryptionKey(
+      env.CONNECTIONS_ENCRYPTION_KEY
+    );
+    if (!keyBuf) {
       log.warn(
-        "CONNECTIONS_ENCRYPTION_KEY must be 64 hex chars (32 bytes). BYO-AI disabled."
+        "CONNECTIONS_ENCRYPTION_KEY must be 64 hex chars or canonical 32-byte base64/base64url. BYO-AI disabled."
       );
       return undefined;
     }
