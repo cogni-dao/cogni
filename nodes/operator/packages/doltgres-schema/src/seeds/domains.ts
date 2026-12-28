@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-base/seeds/domains`
+ * Module: `@cogni/operator-doltgres-schema/seeds/domains`
  * Purpose: Base `domains` registry rows — the starter shelves every spawned node inherits.
  *   Every knowledge entry's `domain` column references one of these or a node-declared shelf.
  * Scope: Seed data definitions only. Does not perform I/O.

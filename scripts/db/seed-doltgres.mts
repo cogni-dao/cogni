@@ -52,7 +52,8 @@ const adapter = new DoltgresKnowledgeStoreAdapter({
 });
 const capability = createKnowledgeCapability(adapter);
 
-// Load seeds — base domains + base knowledge from the shared knowledge-base package.
+// Load seeds — base domains + base knowledge from the operator seed module (the published
+// @cogni-dao/knowledge-base seeds are NOT applied to the operator).
 // Domains MUST be registered before knowledge writes: `write()` calls
 // assertDomainRegistered and throws DomainNotRegisteredError otherwise. This is
 // why a fresh env 400s `domain 'infrastructure' not registered` — the domain
@@ -61,13 +62,13 @@ const domainSeeds: { id: string; name: string; description?: string }[] = [];
 const seeds: NewKnowledge[] = [];
 
 try {
-  const baseMod = await import("@cogni/knowledge-base");
+  const baseMod = await import("@cogni/operator-doltgres-schema/seeds");
   domainSeeds.push(...baseMod.BASE_DOMAIN_SEEDS);
   seeds.push(...baseMod.BASE_KNOWLEDGE_SEEDS);
 } catch (e) {
   // Fail LOUD — a fresh env with no base seeds must not report green.
   console.error(
-    `❌ Could not load @cogni/knowledge-base seeds: ${e instanceof Error ? e.message : String(e)}`
+    `❌ Could not load operator knowledge seeds: ${e instanceof Error ? e.message : String(e)}`
   );
   await Promise.all([client.end(), writerClient.end()]);
   process.exit(1);
