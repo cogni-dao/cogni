@@ -14,13 +14,13 @@
  * @public
  */
 
-import { knowledgeHistoryOperation } from "@cogni-dao/knowledge-store/contracts";
 import {
   ChangeReasonSchema,
   HistoryEntrySchema,
   HistoryOutputSchema,
   workItemsHistoryOperation,
 } from "@cogni/work-items";
+import { knowledgeHistoryOperation } from "@cogni-dao/knowledge-store/contracts";
 import type { z } from "zod";
 
 export {

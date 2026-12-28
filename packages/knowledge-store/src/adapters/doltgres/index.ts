@@ -17,6 +17,10 @@
  */
 
 import {
+  DoltBranchMutationUncertainError,
+  runDoltBranchMutation,
+} from "@cogni-dao/doltgres-admission";
+import {
   type KnowledgeHistoryEntry,
   DomainNotRegisteredError as SharedDomainNotRegisteredError,
 } from "@cogni-dao/knowledge-store";
@@ -26,11 +30,6 @@ import {
   queryKnowledgeHistory,
   updateDoltgresDomain,
 } from "@cogni-dao/knowledge-store/adapters/doltgres";
-
-import {
-  DoltBranchMutationUncertainError,
-  runDoltBranchMutation,
-} from "@cogni-dao/doltgres-admission";
 import type { Sql } from "postgres";
 import { initializeConfidence } from "../../domain/confidence-policy.js";
 import {
