@@ -64,6 +64,13 @@ import type { ScheduleControlPort } from "@cogni/scheduler-core";
 import type { ScheduleRunReader } from "@cogni/scheduling";
 import { PostgresScheduleRunReader } from "@cogni/scheduling/adapters/postgres";
 import {
+  createRunAttribution,
+  createWorkItemWriters,
+  type WorkItemArtifactDeps,
+  type WorkItemQueryPort,
+} from "@cogni/work-items";
+import { MarkdownWorkItemAdapter } from "@cogni/work-items/markdown";
+import {
   bindEdoToolCapability,
   type ContributionService,
   createContributionService,
@@ -80,13 +87,6 @@ import {
   DoltgresKnowledgeStoreAdapter,
   wrapPushSafe,
 } from "@cogni-dao/knowledge-store/adapters/doltgres";
-import {
-  createRunAttribution,
-  createWorkItemWriters,
-  type WorkItemArtifactDeps,
-  type WorkItemQueryPort,
-} from "@cogni/work-items";
-import { MarkdownWorkItemAdapter } from "@cogni/work-items/markdown";
 import type { GoalsProgress, MetricService } from "@cogni-dao/metrics";
 import {
   CitePairRecorder,
@@ -202,7 +202,6 @@ import {
   createGoalProgressReader,
 } from "@/bootstrap/capabilities/goal-metrics";
 import { createKnowledgeContributionReadCapability } from "@/bootstrap/capabilities/knowledge-contribution-read";
-import { createOperatorKnowledgeCapability } from "@/bootstrap/capabilities/operator-knowledge";
 import {
   createMetricsCapability,
   derivePrometheusQueryUrl,
@@ -210,6 +209,7 @@ import {
 import { createNodeCodeCapability } from "@/bootstrap/capabilities/node-code";
 import { createLivenessAccessor } from "@/bootstrap/capabilities/node-registry";
 import { createOperatorDeployPlane } from "@/bootstrap/capabilities/operator-deploy-plane";
+import { createOperatorKnowledgeCapability } from "@/bootstrap/capabilities/operator-knowledge";
 import { createRepoCapability } from "@/bootstrap/capabilities/repo";
 import { createScheduleCapability } from "@/bootstrap/capabilities/schedule";
 import { createScopedKnowledgeCapability } from "@/bootstrap/capabilities/scoped-knowledge";

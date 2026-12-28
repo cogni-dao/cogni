@@ -33,6 +33,7 @@ import {
   EdoRecordOutcomeInputSchema,
 } from "@cogni/ai-tools";
 import type { SessionUser } from "@cogni/node-shared";
+import { routeAttribution } from "@cogni/work-items";
 import {
   CitationTargetNotFoundError,
   CitationTypeMismatchError,
@@ -51,7 +52,6 @@ import {
   type PrincipalAuthSource,
   sessionUserToPrincipal,
 } from "@cogni-dao/knowledge-store";
-import { routeAttribution } from "@cogni/work-items";
 import { NextResponse } from "next/server";
 
 import { getContainer } from "@/bootstrap/container";

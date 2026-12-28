@@ -28,16 +28,16 @@
 
 import type { EdoCapability } from "@cogni/ai-tools";
 import {
+  DEFAULT_GOAL_STEP_GRAPH_ID,
+  GoalLoopWorkflowInputSchema,
+} from "@cogni/temporal-workflows";
+import {
   DEFAULT_LOOP_BUDGET,
   encodeGoalTags,
   JUDGE_KPI_ID,
   type LoopBudget,
   METRIC_STRATEGY_PREFIX,
 } from "@cogni-dao/knowledge-store";
-import {
-  DEFAULT_GOAL_STEP_GRAPH_ID,
-  GoalLoopWorkflowInputSchema,
-} from "@cogni/temporal-workflows";
 import {
   type WorkflowClient,
   WorkflowExecutionAlreadyStartedError,

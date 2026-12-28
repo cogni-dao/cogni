@@ -141,6 +141,7 @@
         "scripts/**/*.{ts,mts,js,cjs,mjs}",
         "docs/templates/**/*.ts",
         "packages/*/evals/**/*.ts",
+        "nodes/*/app/scripts/**/*.ts",
         "services/**/*.ts",
         "**/*.config.ts",
         "**/*.config.js",

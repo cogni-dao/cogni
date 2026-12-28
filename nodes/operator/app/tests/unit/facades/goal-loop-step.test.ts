@@ -18,7 +18,10 @@ import {
 } from "@cogni-dao/knowledge-store/adapters/fake";
 import { describe, expect, it } from "vitest";
 import { GOAL_LOOP_ATTRIBUTION } from "@/app/_facades/goal-loop/attribution";
-import { fileGoalOutcome, runGoalStep } from "@/app/_facades/goal-loop/service.server";
+import {
+  fileGoalOutcome,
+  runGoalStep,
+} from "@/app/_facades/goal-loop/service.server";
 
 const INPUT = {
   hypothesisId: "goal",

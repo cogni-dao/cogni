@@ -45,7 +45,11 @@ function edgeKey(edge: {
   citationType: string;
   context?: string | null | undefined;
 }): string {
-  return JSON.stringify([edge.citedId, edge.citationType, edge.context ?? null]);
+  return JSON.stringify([
+    edge.citedId,
+    edge.citationType,
+    edge.context ?? null,
+  ]);
 }
 
 export function createOperatorKnowledgeCapability(
@@ -58,7 +62,8 @@ export function createOperatorKnowledgeCapability(
   ): Promise<KnowledgeEntry> {
     const citations = params.citations ?? [];
     // The published capability's refusals, kept ahead of the gate chain as it orders them.
-    if (isGoalRowId(params.id)) throw new GoalRequiresContributionError(params.id);
+    if (isGoalRowId(params.id))
+      throw new GoalRequiresContributionError(params.id);
     const rawType = (params as { entryType?: string }).entryType;
     if (rawType === "goal") throw new GoalRequiresContributionError(params.id);
     if (
