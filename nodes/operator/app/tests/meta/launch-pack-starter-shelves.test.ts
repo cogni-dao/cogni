@@ -5,16 +5,16 @@
  * Module: `@tests/meta/launch-pack-starter-shelves`
  * Purpose: CI enforcement for STARTER_SHELVES_MIRROR_BASE_DOMAIN_SEEDS — the
  *   starter-shelf ids the node launch pack tells a first agent to register must
- *   equal `BASE_DOMAIN_SEEDS` in `packages/knowledge-base/src/seeds/domains.ts`.
+ *   equal `BASE_DOMAIN_SEEDS` in `nodes/operator/packages/doltgres-schema/src/seeds/domains.ts`.
  * Scope: Reads the seed source file and compares id sets. Does NOT test runtime behavior.
  * Invariants: The seed file is the source of truth; the launch pack mirrors it as prompt
- *   text because the operator app does not depend on `@cogni/knowledge-base`. The
+ *   text because the operator app does not depend on the operator doltgres schema package. The
  *   knowledge `domains` registry is append-only (POST, no DELETE), so a drifted list
  *   permanently pollutes every node spawned while it was wrong.
  * Side-effects: IO (file system reads)
  * Notes: Runs in CI as part of `pnpm check`. If this fails, update
  *   `NODE_STARTER_SHELF_IDS` — never the other way round.
- * Links: src/features/nodes/launch-pack.ts, packages/knowledge-base/src/seeds/domains.ts,
+ * Links: src/features/nodes/launch-pack.ts, nodes/operator/packages/doltgres-schema/src/seeds/domains.ts,
  *   knowledge entry `cogni-domain-taxonomy`, task.5196
  * @public
  */
@@ -30,13 +30,13 @@ const APP_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const REPO_ROOT = resolve(APP_ROOT, "../../..");
 const DOMAIN_SEEDS_FILE = join(
   REPO_ROOT,
-  "packages/knowledge-base/src/seeds/domains.ts"
+  "nodes/operator/packages/doltgres-schema/src/seeds/domains.ts"
 );
 
 /**
  * Extract the `id:` literals from the BASE_DOMAIN_SEEDS array body. Parsing the
  * source instead of importing it keeps the operator app free of a dependency on
- * `@cogni/knowledge-base` (a drizzle schema package) for what is prompt text.
+ * the operator doltgres schema package for what is prompt text.
  */
 function readBaseDomainSeedIds(): string[] {
   const source = readFileSync(DOMAIN_SEEDS_FILE, "utf8");

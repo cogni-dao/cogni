@@ -16,6 +16,11 @@
       "import": "./dist/work-items.js",
       "default": "./dist/work-items.js"
     },
+    "./seeds": {
+      "types": "./dist/seeds/index.d.ts",
+      "import": "./dist/seeds/index.js",
+      "default": "./dist/seeds/index.js"
+    },
     "./knowledge": {
       "types": "./dist/knowledge.d.ts",
       "import": "./dist/knowledge.js",
@@ -27,11 +32,13 @@
   ],
   "scripts": {
     "build": "tsup",
-    "postbuild": "node -e \"const fs=require('fs'); for(const f of ['dist/index.js','dist/work-items.js','dist/knowledge.js']){if(!fs.existsSync(f)){console.error('ERROR: '+f+' missing'); process.exit(1)}}\"",
+    "postbuild": "node -e \"const fs=require('fs'); for(const f of ['dist/index.js','dist/work-items.js','dist/knowledge.js','dist/seeds/index.js']){if(!fs.existsSync(f)){console.error('ERROR: '+f+' missing'); process.exit(1)}}\"",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@cogni/knowledge-base": "workspace:*",
+    "@cogni-dao/knowledge-base": "https://github.com/cogni-dao/node-template/releases/download/knowledge-base-v0.7.0/cogni-dao-knowledge-base-0.7.0.tgz",
+    "@cogni/knowledge-store": "https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz",
+    "@cogni-dao/knowledge-store": "https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz",
     "drizzle-orm": "^0.44.7"
   },
   "devDependencies": {

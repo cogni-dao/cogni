@@ -29,7 +29,6 @@
     { "path": "./packages/node-contracts" },
     { "path": "./packages/node-streams" },
     { "path": "./packages/node-shared" },
-    { "path": "./packages/knowledge-base" },
     { "path": "./nodes/operator/packages/doltgres-schema" }
   ]
 }

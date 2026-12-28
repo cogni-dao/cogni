@@ -17,9 +17,9 @@
  *   node-local cognition and owning-operator credential instructions; explicit legacy and
  *   successor projections share the canonical prompt. No IO or key reads.
  * Invariants: STARTER_SHELVES_MIRROR_BASE_DOMAIN_SEEDS — `NODE_STARTER_SHELF_IDS`
- *   must equal the ids in `packages/knowledge-base/src/seeds/domains.ts`
+ *   must equal the ids in `nodes/operator/packages/doltgres-schema/src/seeds/domains.ts`
  *   (`BASE_DOMAIN_SEEDS`), which is the source of truth. The operator app does not
- *   depend on `@cogni/knowledge-base` (a drizzle schema package), so the list is
+ *   depend on the operator doltgres schema package, so the list is
  *   mirrored here as prompt text and pinned by `tests/meta/launch-pack-starter-shelves`.
  * Links: cicd-e2e-required-sequence, node-ai-traces-read, agent-evaluation-loop,
  *   agent-check-own-access, cogni-domain-taxonomy, task.5196, bug.5388, story.5117
@@ -40,7 +40,7 @@ const OPERATOR_API_ROOT = "https://cognidao.org";
 
 /**
  * The starter shelves every spawned node registers on its OWN hub. Mirrors
- * `BASE_DOMAIN_SEEDS` (`packages/knowledge-base/src/seeds/domains.ts`), which
+ * `BASE_DOMAIN_SEEDS` (`nodes/operator/packages/doltgres-schema/src/seeds/domains.ts`), which
  * is the source of truth — a spawned node never runs the local-dev seeder, so
  * the first agent is the only thing that puts these rows in a node's registry.
  */

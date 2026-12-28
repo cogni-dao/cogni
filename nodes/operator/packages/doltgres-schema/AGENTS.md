@@ -10,9 +10,9 @@
 
 ## Purpose
 
-Drizzle ORM **re-exports** for operator's Doltgres knowledge plane (`knowledge_operator` database). As of spike.5004 (2026-05-30), the 7 base tables — `knowledge`, `domains`, `sources`, `citations`, `knowledgeContributions`, `knowledgeContributionCommits`, `workItems` — all live in `@cogni/knowledge-base` and are surfaced through this package's subpath exports. Drizzle-kit walks these re-exports to generate operator-local migrations against `knowledge_operator`.
+Drizzle ORM **re-exports** for operator's Doltgres knowledge plane (`knowledge_operator` database). As of spike.5004 (2026-05-30), the 7 base tables — `knowledge`, `domains`, `sources`, `citations`, `knowledgeContributions`, `knowledgeContributionCommits`, `workItems` — all live in the published `@cogni-dao/knowledge-base` and are surfaced through this package's subpath exports. Drizzle-kit walks these re-exports to generate operator-local migrations against `knowledge_operator`.
 
-This package owns **operator-specific** table definitions only. None exist today; all 7 baseline tables are shared. New operator-only tables (e.g., agent-knowledge claims, work_relations / work_external_refs in v1) would be defined here, alongside the re-exports.
+This package owns **operator-specific** table definitions only. No operator-only tables exist today; the baseline tables are shared. Operator seed content lives in `src/seeds`. New operator-only tables (e.g., agent-knowledge claims, work_relations / work_external_refs in v1) would be defined here, alongside the re-exports.
 
 ## Pointers
 
@@ -39,13 +39,14 @@ This package owns **operator-specific** table definitions only. None exist today
 }
 ```
 
-**External deps:** `drizzle-orm` only.
+**External deps:** `drizzle-orm`, `@cogni-dao/knowledge-base` (tables), `@cogni-dao/knowledge-store` (seed types).
 
 ## Public Surface
 
-- **Subpath exports** (all re-exports from `@cogni/knowledge-base` post-spike.5004):
+- **Subpath exports** (all re-exports from the published `@cogni-dao/knowledge-base`):
   - `@cogni/operator-doltgres-schema` — root barrel re-exports every slice
   - `@cogni/operator-doltgres-schema/knowledge` — `knowledge`, `domains`, `sources`, `citations`, `knowledgeContributions`, `knowledgeContributionCommits`
+  - `@cogni/operator-doltgres-schema/seeds` — operator-owned `BASE_DOMAIN_SEEDS` + `BASE_KNOWLEDGE_SEEDS` (upserted by `scripts/db/seed-doltgres.mts`; the published seeds are not applied)
   - `@cogni/operator-doltgres-schema/work-items` — `workItems` + `WorkItemRow` / `NewWorkItemRow` inferred types
 
 ## Responsibilities
@@ -70,4 +71,4 @@ That script runs `drizzle-kit migrate` natively against `DATABASE_URL` pointing 
 
 - Mirrors poly's pattern (`@cogni/poly-doltgres-schema`) verbatim. Poly should adopt the shared base re-export pattern when next touched — out of scope for spike.5004.
 - Sibling: `@cogni/db-schema` (Postgres tables, shared core).
-- v0 holds work items as a single shared-base table with jsonb arrays for assignees/external_refs/labels/spec_refs. v1 will break out `work_relations` + `work_external_refs` into separate tables (those will also land in `@cogni/knowledge-base` per the shared-base pattern).
+- v0 holds work items as a single shared-base table with jsonb arrays for assignees/external_refs/labels/spec_refs. v1 will break out `work_relations` + `work_external_refs` into separate tables (those will also land in `@cogni-dao/knowledge-base` per the shared-base pattern).

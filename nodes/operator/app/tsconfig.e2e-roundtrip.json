@@ -48,8 +48,6 @@
       "@cogni/ids/*": ["packages/ids/src/*"],
       "@cogni/ingestion-core": ["packages/ingestion-core/src/index.ts"],
       "@cogni/ingestion-core/*": ["packages/ingestion-core/src/*"],
-      "@cogni/knowledge-base": ["packages/knowledge-base/src/index.ts"],
-      "@cogni/knowledge-base/*": ["packages/knowledge-base/src/*"],
       "@cogni/langgraph-graphs": ["packages/langgraph-graphs/src/index.ts"],
       "@cogni/langgraph-graphs/*": ["packages/langgraph-graphs/src/*"],
       "@cogni/node-app": ["packages/node-app/src/index.ts"],
