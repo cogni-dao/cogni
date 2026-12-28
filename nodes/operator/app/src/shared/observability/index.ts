@@ -45,9 +45,6 @@ export const EVENT_NAMES = {
   // story.5036: audit of an explicit candidate database reset request (`POST /deploy/databases/reset`).
   // Ids and the actor only: nodeId, env, actor, releaseId. The migrator's own line is COGNI_MIGRATION_RESET_V1.
   DEPLOY_DATABASE_RESET_REQUESTED: "deploy.database.reset_requested",
-  // Merge-queue push → head review verdict copied onto the queue commit (task.5438). One event per
-  // handled queue push; `outcome` is copied_success | copied_failure | not_reviewed | skipped_exists | error.
-  REVIEW_QUEUE_VERDICT_COMPLETE: "feature.review_queue_verdict.complete",
   // Env-membership merge → lane reconcile (task.5132). One terminal event per merged
   // `cogni-operator/node-env-<slug>-<env>` PR, including the no-dispatch outcomes. Adding a
   // PRE-PROD lane can dispatch a PRODUCTION promote (the custodian owns the lane's substrate),

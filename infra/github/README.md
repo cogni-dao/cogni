@@ -47,16 +47,9 @@ The required-status-checks set is intentionally narrow because of an empirical c
 
 This forces a clear policy: **PR-only workflows (CodeQL default-setup, Validate PR title, etc.) cannot be required.** They run on PRs as advisory signal only. The deeper rationale and the alternatives considered (stub-job pattern, Rulesets) live in [`merge-queue-required-checks`](https://cognidao.org/knowledge/merge-queue-required-checks).
 
-## Operator repo only: require the PR review (task.5438)
+## Operator repo
 
-`Cogni Git PR Review` is required on the **operator repo only**, restricted to the review App's integration id. The operator's complete required set is the declarative fixture [`branch-protection.operator.json`](./branch-protection.operator.json); `setup-main-branch.sh` and `branch-protection.json` stay the unchanged node-shape set. One admin command applies it:
-
-```bash
-jq 'with_entries(select(.key | startswith("_") | not))' infra/github/branch-protection.operator.json \
-  | gh api -X PATCH repos/cogni-dao/cogni/branches/main/protection/required_status_checks --input -
-```
-
-The check satisfies the "reports on the queue ref" rule above through the operator webhook: on a push to `gh-readonly-queue/main/pr-<N>-…` it copies the PR head's review verdict (same check name, written by the same App) onto the queue commit; no head verdict, or one that is not `success`, is written as `failure` ("PR Review: NOT REVIEWED AT HEAD"). Apply this **after** that webhook code is deployed. Re-apply it after any run of `setup-main-branch.sh` on the operator repo, because that script PUTs the four generic contexts only.
+`cogni-dao/cogni` uses the same canonical four required checks in [`branch-protection.json`](./branch-protection.json) (`static`, `unit`, `component`, `manifest`). `Cogni Git PR Review` is retired as a required check; review gates run on work-item artifacts via `POST /api/v1/vcs/merge`.
 
 ## Drift detection
 
