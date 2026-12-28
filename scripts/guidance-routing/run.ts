@@ -14,7 +14,7 @@
  *   - TOOL_PATH_IS_REAL: `--rows tool` captures a real `core__knowledge_index` result from an `/api/v1/ai/chat` stream of a graph that binds the tool.
  *   - RESULTS_NOT_COMMITTED: `--out <file>` writes the JSON scorecard wherever the caller chooses.
  * Side-effects: IO (HTTP reads to the node, model calls to its chat completions route or another OpenAI-compatible endpoint, optional --out file)
- * Links: nodes/operator/app/scripts/guidance-routing/README.md, score.ts
+ * Links: scripts/guidance-routing/README.md, score.ts
  * @public
  */
 

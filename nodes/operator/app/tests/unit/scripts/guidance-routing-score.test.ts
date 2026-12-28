@@ -7,13 +7,13 @@
  * Scope: Pure scorer tests over hand-made selections; does not call a node or an LLM.
  * Invariants: SCORER_IS_PURE; DECISION_TABLE_IS_EXHAUSTIVE (every measured outcome maps to exactly one row).
  * Side-effects: none
- * Links: nodes/operator/app/scripts/guidance-routing/score.ts, https://cognidao.org/knowledge/guidance-routing-design
+ * Links: scripts/guidance-routing/score.ts, https://cognidao.org/knowledge/guidance-routing-design
  * @internal
  */
 
 import { describe, expect, it } from "vitest";
 
-import goldFile from "../../../scripts/guidance-routing/gold.json";
+import goldFile from "../../../../../../scripts/guidance-routing/gold.json";
 import {
   bm25Rank,
   ceiling,
@@ -26,8 +26,8 @@ import {
   scoreRun,
   type Thresholds,
   toolOutputFromSse,
-} from "../../../scripts/guidance-routing/score";
-import thresholdsFile from "../../../scripts/guidance-routing/thresholds.json";
+} from "../../../../../../scripts/guidance-routing/score";
+import thresholdsFile from "../../../../../../scripts/guidance-routing/thresholds.json";
 
 const gold: Gold = {
   tasks: [

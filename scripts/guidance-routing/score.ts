@@ -11,7 +11,7 @@
  *   - MEAN_OF_RUNS: every threshold compares the mean of at least `minRuns` runs.
  *   - DECISION_TABLE_IS_EXHAUSTIVE: every measured outcome maps to exactly one row; plain T is row 1 and no row depends on the bundle size.
  * Side-effects: none
- * Links: nodes/operator/app/scripts/guidance-routing/README.md, run.ts, https://cognidao.org/knowledge/guidance-routing-design
+ * Links: scripts/guidance-routing/README.md, run.ts, https://cognidao.org/knowledge/guidance-routing-design
  * @public
  */
 
