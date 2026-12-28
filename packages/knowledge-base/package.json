@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "drizzle-orm": "^0.44.7",
-    "@cogni-dao/knowledge-store": "https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.40.0/cogni-dao-knowledge-store-0.40.0.tgz"
+    "@cogni-dao/knowledge-store": "https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.45.0/cogni-dao-knowledge-store-0.45.0.tgz"
   },
   "devDependencies": {
     "tsup": "^8.5.1",
