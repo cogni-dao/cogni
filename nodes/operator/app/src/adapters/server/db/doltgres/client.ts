@@ -21,17 +21,17 @@
  * @internal
  */
 
-import {
-  buildDoltgresClient,
-  createDoltgresEntryResolver,
-  createDoltgresInboxStates,
-} from "@cogni-dao/knowledge-store/adapters/doltgres";
 import type { MetricBaselinePort, PrFactsPort } from "@cogni/work-items";
 import {
   createDoltgresWorkItemStore,
   type DoltgresWorkItemAdapter,
   OPERATOR_ID_FLOOR,
 } from "@cogni/work-items/adapters/doltgres";
+import {
+  buildDoltgresClient,
+  createDoltgresEntryResolver,
+  createDoltgresInboxStates,
+} from "@cogni-dao/knowledge-store/adapters/doltgres";
 import type { Sql } from "postgres";
 
 import { serverEnv } from "@/shared/env";

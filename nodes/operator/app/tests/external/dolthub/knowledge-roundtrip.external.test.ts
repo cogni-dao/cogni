@@ -48,6 +48,7 @@ import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { DoltgresWorkItemAdapter } from "@cogni/work-items/adapters/doltgres";
 import {
   createContributionService,
   shapeGate,
@@ -59,7 +60,6 @@ import {
   DoltgresKnowledgeStoreAdapter,
   wrapPushSafe,
 } from "@cogni-dao/knowledge-store/adapters/doltgres";
-import { DoltgresWorkItemAdapter } from "@cogni/work-items/adapters/doltgres";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDoltHubDatabaseEnsurer } from "@/features/nodes/dolthub-database";
