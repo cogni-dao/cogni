@@ -25,7 +25,7 @@ import type {
   RecordOutcomeParams,
   RecordOutcomeResult,
 } from "@cogni/ai-tools";
-import { toKnowledgeRow as toEntry } from "@cogni/shared-knowledge-store";
+import { toKnowledgeRow as toEntry } from "@cogni-dao/knowledge-store";
 import { initializeConfidence } from "./domain/confidence-policy.js";
 import { assertCitationReplay } from "./domain/write-replay.js";
 import type { EdoResolverPort } from "./port/edo-resolver.port.js";

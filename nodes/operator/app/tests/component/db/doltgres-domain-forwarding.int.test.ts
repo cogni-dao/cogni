@@ -26,8 +26,8 @@ import {
   DoltBranchSessionRunner,
   DoltgresKnowledgeStoreAdapter,
 } from "@cogni/operator-knowledge-store/adapters/doltgres";
-import { DomainNotEmptyError as PublishedNonempty } from "@cogni/shared-knowledge-store";
-import * as operations from "@cogni/shared-knowledge-store/adapters/doltgres";
+import { DomainNotEmptyError as PublishedNonempty } from "@cogni-dao/knowledge-store";
+import * as operations from "@cogni-dao/knowledge-store/adapters/doltgres";
 import postgres, { type Sql } from "postgres";
 import {
   GenericContainer,
@@ -45,11 +45,11 @@ vi.mock("../../../src/bootstrap/container.ts", () => ({
 // Observe public delegation and retain its callback, while executing the ACTUAL installed helper.
 // Neither SQL results nor the native executor/guard/admission are mocked.
 vi.mock(
-  "@cogni/shared-knowledge-store/adapters/doltgres",
+  "@cogni-dao/knowledge-store/adapters/doltgres",
   async (importOriginal) => {
     const actual =
       await importOriginal<
-        typeof import("@cogni/shared-knowledge-store/adapters/doltgres")
+        typeof import("@cogni-dao/knowledge-store/adapters/doltgres")
       >();
     return {
       ...actual,
@@ -80,7 +80,7 @@ describe("installed domain artifacts", () => {
       require.resolve("@cogni-dao/knowledge-store/contracts")
     );
     expect(
-      realpathSync(require.resolve("@cogni/shared-knowledge-store/contracts"))
+      realpathSync(require.resolve("@cogni-dao/knowledge-store/contracts"))
     ).toBe(canonical);
     for (const consumer of [
       "@cogni/ai-tools",
@@ -90,7 +90,7 @@ describe("installed domain artifacts", () => {
       const consumerRequire = createRequire(import.meta.resolve(consumer));
       expect(
         realpathSync(
-          consumerRequire.resolve("@cogni/shared-knowledge-store/contracts")
+          consumerRequire.resolve("@cogni-dao/knowledge-store/contracts")
         )
       ).toBe(canonical);
     }
@@ -106,7 +106,7 @@ describe("installed domain artifacts", () => {
     expect(JSON.parse(readFileSync(packagePath, "utf8")).version).toBe(
       "0.40.0"
     );
-    const shared = await import("@cogni/shared-knowledge-store/contracts");
+    const shared = await import("@cogni-dao/knowledge-store/contracts");
     const contracts = await import("@cogni/node-contracts");
     expect(contracts.KnowledgeRowSchema).toBe(shared.KnowledgeRowSchema);
     const tools = await import("@cogni/shared-ai-tools");
@@ -348,7 +348,7 @@ describe("private native domain forwarding", () => {
   it("preserves an original SQL error thrown by the delegate before DML", async () => {
     if (!reader) throw new Error("native fixture unavailable");
     const actual = await vi.importActual<typeof operations>(
-      "@cogni/shared-knowledge-store/adapters/doltgres"
+      "@cogni-dao/knowledge-store/adapters/doltgres"
     );
     let original: unknown;
     try {
@@ -371,7 +371,7 @@ describe("private native domain forwarding", () => {
   });
   it("retains native uncertainty as a typed non-replay receipt through the real handler", async () => {
     const actual = await vi.importActual<typeof operations>(
-      "@cogni/shared-knowledge-store/adapters/doltgres"
+      "@cogni-dao/knowledge-store/adapters/doltgres"
     );
     const before = await snapshot();
     vi.mocked(operations.updateDoltgresDomain).mockImplementationOnce(

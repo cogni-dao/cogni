@@ -30,12 +30,12 @@ export const KnowledgeListQuerySchema = z.object({
 });
 export type KnowledgeListQuery = z.infer<typeof KnowledgeListQuerySchema>;
 
-import { KnowledgeRowSchema } from "@cogni/shared-knowledge-store/contracts";
+import { KnowledgeRowSchema } from "@cogni-dao/knowledge-store/contracts";
 
 export {
   type KnowledgeRow,
   KnowledgeRowSchema,
-} from "@cogni/shared-knowledge-store/contracts";
+} from "@cogni-dao/knowledge-store/contracts";
 
 export const KnowledgeListResponseSchema = z.object({
   items: z.array(KnowledgeRowSchema),

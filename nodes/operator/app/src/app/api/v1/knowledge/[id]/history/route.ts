@@ -4,14 +4,14 @@
 /**
  * Module: `@app/api/v1/knowledge/[id]/history`
  * Purpose: GET a knowledge entry's versions, newest first, each with its change reason (story.0023).
- * Scope: Thin route: session check, id, `readKnowledgeHistory` from `@cogni/shared-knowledge-store`, one log event, response. Holds no history logic.
+ * Scope: Thin route: session check, id, `readKnowledgeHistory` from `@cogni-dao/knowledge-store`, one log event, response. Holds no history logic.
  * Invariants: NOTE_NOT_BODY, ONE_HISTORY_SHAPE, one terminal log event per read (counts only). The package owns the event name; the node registers none.
  * Side-effects: IO (HTTP response, Doltgres read)
  * Links: hub change-history-design, change-history-fleet-adoption
  * @public
  */
 
-import { readKnowledgeHistory } from "@cogni/shared-knowledge-store";
+import { readKnowledgeHistory } from "@cogni-dao/knowledge-store";
 import { NextResponse } from "next/server";
 
 import { getSessionUser } from "@/app/_lib/auth/session";

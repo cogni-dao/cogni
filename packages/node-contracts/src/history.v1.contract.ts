@@ -4,7 +4,7 @@
 /**
  * Module: `@contracts/history.v1.contract`
  * Purpose: Read the versions of one work item or knowledge entry, each with its change reason (task.0052).
- * Scope: Re-exports the history schemas that `@cogni-dao/work-items` and `@cogni/shared-knowledge-store/contracts` own (story.0023). Does not define a schema or hold logic of its own.
+ * Scope: Re-exports the history schemas that `@cogni-dao/work-items` and `@cogni-dao/knowledge-store/contracts` own (story.0023). Does not define a schema or hold logic of its own.
  * Invariants:
  *   - ONE_HISTORY_SHAPE: work items and knowledge return the same item schema (the packages own both schemas).
  *   - NOTE_NOT_BODY: the reason comes from Dolt history, never from the row.
@@ -14,13 +14,13 @@
  * @public
  */
 
-import { knowledgeHistoryOperation } from "@cogni/shared-knowledge-store/contracts";
 import {
   ChangeReasonSchema,
   HistoryEntrySchema,
   HistoryOutputSchema,
   workItemsHistoryOperation,
 } from "@cogni/work-items";
+import { knowledgeHistoryOperation } from "@cogni-dao/knowledge-store/contracts";
 import type { z } from "zod";
 
 export {

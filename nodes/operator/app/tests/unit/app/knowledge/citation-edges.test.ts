@@ -13,7 +13,7 @@
  */
 
 import type { ContributionDiffEntry } from "@cogni/node-contracts";
-import { describeCitation } from "@cogni/shared-knowledge-store";
+import { describeCitation } from "@cogni-dao/knowledge-store";
 import { describe, expect, it } from "vitest";
 
 import { citationEdgesFromDiff } from "@/app/api/v1/knowledge/contributions/_citation-edges";

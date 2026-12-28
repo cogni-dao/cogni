@@ -81,7 +81,6 @@ import { PrivyOperatorWalletAdapter } from "@cogni/operator-wallet/adapters/priv
 import type { ScheduleControlPort } from "@cogni/scheduler-core";
 import type { ScheduleRunReader } from "@cogni/scheduling";
 import { PostgresScheduleRunReader } from "@cogni/scheduling/adapters/postgres";
-import { bindEdoToolCapability } from "@cogni/shared-knowledge-store";
 import {
   createRunAttribution,
   createWorkItemWriters,
@@ -89,6 +88,7 @@ import {
   type WorkItemQueryPort,
 } from "@cogni/work-items";
 import { MarkdownWorkItemAdapter } from "@cogni/work-items/markdown";
+import { bindEdoToolCapability } from "@cogni-dao/knowledge-store";
 import type { GoalsProgress, MetricService } from "@cogni-dao/metrics";
 import {
   CitePairRecorder,
