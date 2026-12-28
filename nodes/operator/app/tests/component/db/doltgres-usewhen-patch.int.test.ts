@@ -199,6 +199,7 @@ describe("knowledge useWhen patch + q filter (task.5204)", () => {
     store = new DoltgresKnowledgeStoreAdapter({
       sql: readClient,
       writerSession,
+      edoReads: "hidden",
     });
 
     // DOMAIN_FK_ENFORCED_AT_WRITE — the shelf must exist on `main` before any
