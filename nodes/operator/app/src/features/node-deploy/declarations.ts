@@ -91,7 +91,11 @@ import {
   sameHostname,
   siblingLabel,
 } from "./edge";
-import { isWorkerSecretKey, runtimeOwnedEnvKeys } from "./node-app-env";
+import {
+  APP_ALIAS_HOST_KEY,
+  isWorkerSecretKey,
+  runtimeOwnedEnvKeys,
+} from "./node-app-env";
 import {
   aliasHostsOf,
   hasCompanionsOrQualification,
@@ -286,6 +290,16 @@ export function resolveWorkloadDeclaration(input: {
         }
       }
     }
+    if (
+      workload.kind === "app" &&
+      !isWorkerService(spec, workload.name) &&
+      (APP_ALIAS_HOST_KEY in workload.env ||
+        workload.bindings.some((b) => b.env === APP_ALIAS_HOST_KEY))
+    )
+      throw new DeclarationError(
+        "workload_manifest_refused",
+        `${APP_ALIAS_HOST_KEY} is reserved for the operator's alias host identity`
+      );
     if (!hasCompanionsOrQualification(workload)) continue;
     const services = extractNodeServices(spec);
     const main = services.find((s) => s.visibility === "public");

@@ -32,7 +32,11 @@ import {
   REFUSAL,
   resolveWorkloadDeclaration,
 } from "./declarations";
-import { isWorkerSecretKey, NODE_APP_MIGRATION_KEY } from "./node-app-env";
+import {
+  APP_ALIAS_HOST_KEY,
+  isWorkerSecretKey,
+  NODE_APP_MIGRATION_KEY,
+} from "./node-app-env";
 import { canaryApp, WORKLOAD_ZONE } from "./testing";
 
 const NODE_ID = "4ff8eac1-4eba-4ed0-931b-b1fe4f64713d";
@@ -1374,5 +1378,128 @@ describe("multi-host alias declarations (task.5555)", () => {
       expect(error).toBeInstanceOf(DeclarationError);
       expect((error as Error).message).not.toContain(badHost);
     }
+  });
+
+  it("refuses APP_ALIAS_HOSTS in app manifest variables, state bindings, and sibling bindings (NO_SOURCE_ECHO)", () => {
+    const withAppEnv = (aliasHosts: string[] | undefined, envValue: string) => {
+      const m = parse(
+        manifest("poly", "poly.cognidao.org", aliasHosts).text
+      ) as {
+        containers: { app: { variables?: Record<string, string> } };
+      };
+      m.containers.app.variables = { [APP_ALIAS_HOST_KEY]: envValue };
+      return {
+        path: ".cogni/workloads/poly.yaml",
+        text: stringify(m),
+      };
+    };
+
+    const sentinel = "forged-alias-sentinel.example";
+    for (const aliases of [undefined, ["poly-us.cognidao.org"]]) {
+      try {
+        resolveWorkloadDeclaration({
+          workloadZone: WORKLOAD_ZONE,
+          nodeSlug: "poly",
+          catalogSlugs: ["poly"],
+          repoSpecText: specText(),
+          manifests: [withAppEnv(aliases, sentinel)],
+          nodeId: POLY_ID,
+          env: "production",
+          workload: "poly",
+        });
+        expect.unreachable("must refuse APP_ALIAS_HOSTS variable");
+      } catch (error) {
+        expect(error).toBeInstanceOf(DeclarationError);
+        expect((error as DeclarationError).code).toBe(
+          "workload_manifest_refused"
+        );
+        expect((error as Error).message).toContain(APP_ALIAS_HOST_KEY);
+        expect((error as Error).message).not.toContain(sentinel);
+      }
+    }
+
+    const withDbBinding = () => {
+      const m = parse(manifest("poly", "poly.cognidao.org").text) as {
+        containers: { app: { variables?: Record<string, string> } };
+        resources: Record<string, unknown>;
+      };
+      m.containers.app.variables = {
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: Score resource placeholder
+        [APP_ALIAS_HOST_KEY]: "${resources.db.url}",
+      };
+      m.resources.db = { type: "postgres", class: "dedicated", id: "poly-db" };
+      return {
+        path: ".cogni/workloads/poly.yaml",
+        text: stringify(m),
+      };
+    };
+    expect(() =>
+      resolveWorkloadDeclaration({
+        workloadZone: WORKLOAD_ZONE,
+        nodeSlug: "poly",
+        catalogSlugs: ["poly"],
+        repoSpecText: specText(),
+        manifests: [withDbBinding()],
+        nodeId: POLY_ID,
+        env: "production",
+        workload: "poly",
+      })
+    ).toThrow(
+      expect.objectContaining({
+        code: "workload_manifest_refused",
+        message: expect.stringContaining(APP_ALIAS_HOST_KEY),
+      })
+    );
+
+    const siblingRepo = parse(specText(true)) as {
+      deployment: {
+        services: Array<{ bindings: Record<string, string> }>;
+      };
+    };
+    const appService = siblingRepo.deployment.services[0];
+    if (!appService) expect.unreachable("missing app service");
+    appService.bindings = {
+      [APP_ALIAS_HOST_KEY]: "sandbox",
+    };
+    const qualified = parse(manifest("poly", "poly.cognidao.org").text) as {
+      metadata: { annotations: Record<string, string> };
+      containers: Record<string, unknown>;
+    };
+    qualified.metadata.annotations["cogni.dev/qualification-path"] =
+      "/internal/qualify";
+    qualified.metadata.annotations["cogni.dev/qualification-timeout-ms"] =
+      "5000";
+    qualified.containers.app = {
+      ...(qualified.containers.app as object),
+      image: ".",
+    };
+    qualified.containers.sandbox = {
+      image: ".",
+      resources: { limits: { cpu: "500m", memory: "512Mi" } },
+      readinessProbe: { httpGet: { path: "/readyz", port: 8080 } },
+    };
+    expect(() =>
+      resolveWorkloadDeclaration({
+        workloadZone: WORKLOAD_ZONE,
+        nodeSlug: "poly",
+        catalogSlugs: ["poly"],
+        repoSpecText: stringify(siblingRepo),
+        manifests: [
+          { path: ".cogni/workloads/poly.yaml", text: stringify(qualified) },
+        ],
+        nodeId: POLY_ID,
+        env: "production",
+        workload: "poly",
+        pendingImage: `ghcr.io/cogni-dao/poly:sha-${"a".repeat(40)}`,
+        sourceRepository: "cogni-dao/poly",
+      })
+    ).toThrow(
+      expect.objectContaining({
+        code: "workload_manifest_refused",
+        message: expect.stringContaining(
+          "sibling binding must target a different private service without conflicting env"
+        ),
+      })
+    );
   });
 });

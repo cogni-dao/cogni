@@ -1130,3 +1130,94 @@ describe("exclusive handover env isolation (task.5519)", () => {
     });
   });
 });
+
+describe("alias hosts env injection (APP_ALIAS_HOSTS, CD2)", () => {
+  it("omits APP_ALIAS_HOSTS when aliasHosts is absent or empty, keeping single-host apps byte-identical", () => {
+    const stock = nodeAppEnv({ ...base, secrets: profileBucket() });
+    const empty = nodeAppEnv({
+      ...base,
+      aliasHosts: [],
+      secrets: profileBucket(),
+    });
+    expect(stock).not.toHaveProperty("APP_ALIAS_HOSTS");
+    expect(empty).toEqual(stock);
+  });
+
+  it("emits comma-separated APP_ALIAS_HOSTS alongside APP_BASE_URL and NEXTAUTH_URL when non-empty", () => {
+    const without = nodeAppEnv({ ...base, secrets: profileBucket() });
+    const single = nodeAppEnv({
+      ...base,
+      aliasHosts: ["poly-us.cognidao.org"],
+      secrets: profileBucket(),
+    });
+    expect(single.APP_ALIAS_HOSTS).toBe("poly-us.cognidao.org");
+    expect(single.APP_BASE_URL).toBe("https://poly.cognidao.org");
+    expect(single.NEXTAUTH_URL).toBe("https://poly.cognidao.org");
+    expect(Object.keys(single).filter((k) => !(k in without))).toEqual([
+      "APP_ALIAS_HOSTS",
+    ]);
+
+    const multi = nodeAppEnv({
+      ...base,
+      env: "candidate-a",
+      aliasHosts: ["poly-us-test.cognidao.org", "poly-eu-test.cognidao.org"],
+      secrets: profileBucket(),
+    });
+    expect(multi.APP_ALIAS_HOSTS).toBe(
+      "poly-us-test.cognidao.org,poly-eu-test.cognidao.org"
+    );
+  });
+
+  it("strips forged OpenBao bucket APP_ALIAS_HOSTS when absent/empty and overwrites it when declared", () => {
+    const forgedKeys = [...PROFILE_KEYS, "APP_ALIAS_HOSTS"];
+    const forgedSecrets = {
+      ...profileBucket(),
+      APP_ALIAS_HOSTS: "evil.example",
+    };
+    const absent = nodeAppEnv({
+      ...base,
+      secretKeys: forgedKeys,
+      secrets: forgedSecrets,
+    });
+    expect(absent).not.toHaveProperty("APP_ALIAS_HOSTS");
+
+    const empty = nodeAppEnv({
+      ...base,
+      aliasHosts: [],
+      secretKeys: forgedKeys,
+      secrets: forgedSecrets,
+    });
+    expect(empty).not.toHaveProperty("APP_ALIAS_HOSTS");
+
+    const declared = nodeAppEnv({
+      ...base,
+      aliasHosts: ["poly-us.cognidao.org"],
+      secretKeys: forgedKeys,
+      secrets: forgedSecrets,
+    });
+    expect(declared.APP_ALIAS_HOSTS).toBe("poly-us.cognidao.org");
+  });
+
+  it("reserves APP_ALIAS_HOSTS unconditionally for apps and not for workers", () => {
+    expect(
+      runtimeOwnedEnvKeys("app", PROFILE_KEYS).has("APP_ALIAS_HOSTS")
+    ).toBe(true);
+    expect(runtimeOwnedEnvKeys("worker", []).has("APP_ALIAS_HOSTS")).toBe(
+      false
+    );
+  });
+
+  it("toPayerSpec strips declared w.env.APP_ALIAS_HOSTS when nodeApp is true", () => {
+    const spec = canaryApp({
+      env: {
+        SAFE_FLAG: "1",
+        APP_ALIAS_HOSTS: "evil.example",
+      },
+    });
+    const payer = toPayerSpec(spec, { RELEASE_SHA: SHA }, { nodeApp: true });
+    expect(payer.services[0]?.env).toEqual({
+      SAFE_FLAG: "1",
+      RELEASE_SHA: SHA,
+    });
+  });
+});

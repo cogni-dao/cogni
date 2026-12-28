@@ -16,7 +16,8 @@
  *     topology (only with a substrate host), secrets, COGNI_NODE_ID, database pool maxes, Loki push
  *     (opt-in), the derived METRICS_TOKEN (bug.5641, opt-in) with the node's own-series metrics read credentials
  *     PROMETHEUS_QUERY_URL/READ_USERNAME/READ_PASSWORD (story.5169, opt-in), then the identity block (NODE_NAME, COGNI_REPO_PATH, AUTH_TRUST_HOST, NEXTAUTH_URL,
- *     APP_BASE_URL) which wins over everything above. `node-app-env.test.ts` pins this key by key.
+ *     APP_BASE_URL, optional APP_ALIAS_HOSTS) which wins over everything above. `APP_ALIAS_HOSTS` is emitted only when
+ *     `aliasHosts` is non-empty and stays reserved unconditionally for apps. `node-app-env.test.ts` pins this key by key.
  *   - MIGRATION_DSN (task.5408): DATABASE_MIGRATION_URL is read from the bucket for every node app, unless
  *     its DATABASE_URL is bound to its own state lease; then the binding supplies it (bindings.ts
  *     OWN_STATE_MIGRATES_ITSELF). The start wrapper migrates with it and unsets it.
@@ -119,6 +120,11 @@ export interface NodeAppEnvInput {
   readonly sourceSha: string;
   /** Public host of the app (no scheme). */
   readonly publicHost: string;
+  /**
+   * Env-derived secondary alias hosts declared on the primary app workload (`expose.http.aliasHosts`).
+   * Emitted as comma-separated `APP_ALIAS_HOSTS` only when non-empty, so single-host apps stay byte-identical.
+   */
+  readonly aliasHosts?: readonly string[] | undefined;
   /** Trusted public operator issuer host for this workload lane. */
   readonly operatorDomain: string;
   /** The container port. */
@@ -333,6 +339,11 @@ const APP_IDENTITY_FIELDS = {
   NEXTAUTH_URL: (i: NodeAppEnvInput) => `https://${i.publicHost}`,
   APP_BASE_URL: (i: NodeAppEnvInput) => `https://${i.publicHost}`,
 };
+/** Operator-owned env-derived alias hosts of a primary app workload (CD2). Reserved unconditionally for apps. */
+export const APP_ALIAS_HOST_KEY = "APP_ALIAS_HOSTS";
+const APP_ALIAS_FIELDS = {
+  APP_ALIAS_HOSTS: (aliasHosts: readonly string[]) => aliasHosts.join(","),
+};
 const RELEASE_FIELDS = { RELEASE_SHA: (sourceSha: string) => sourceSha };
 /** The one lane that resets (story.5036): the single-slot, disposable candidate database. */
 const MIGRATION_RESET_ENV = "candidate-a";
@@ -404,6 +415,7 @@ export function runtimeOwnedEnvKeys(
           METRICS_READ_FIELDS,
           SELECTION_FIELDS,
           APP_IDENTITY_FIELDS,
+          APP_ALIAS_FIELDS,
           RELEASE_FIELDS,
           MIGRATION_REQUEST_FIELDS,
         ]
@@ -607,6 +619,10 @@ export function nodeAppEnv(input: NodeAppEnvInput): Record<string, string> {
   if (!input.operatorDomain)
     throw new Error("operator issuer domain is required");
   Object.assign(e, fieldValues(APP_IDENTITY_FIELDS, input));
+  // Operator-owned alias hosts (CD2): strip any forged bucket value, then emit only when declared aliases exist.
+  for (const key of Object.keys(APP_ALIAS_FIELDS)) delete e[key];
+  if (input.aliasHosts && input.aliasHosts.length > 0)
+    Object.assign(e, fieldValues(APP_ALIAS_FIELDS, input.aliasHosts));
   // Exclusive handover keys are strictly operator-owned: strip any forged bucket value, then inject
   // only when the attempt belongs to an `exclusive: true` workload.
   for (const key of EXCLUSIVE_OWNED_KEYS) delete e[key];

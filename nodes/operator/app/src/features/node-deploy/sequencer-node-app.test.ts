@@ -57,6 +57,7 @@ import {
   type SequencerConfig,
 } from "./sequencer";
 import { toPayerSpec } from "./spec";
+import { TEST_ENV_ENV, testEnvSpec } from "./test-env";
 import {
   canaryApp,
   canaryDb,
@@ -4086,5 +4087,95 @@ describe("multi-host aliases in sequencer (task.5555)", () => {
     expect(h.payer.createRequests).toHaveLength(0);
     const attempt = (await h.store.attemptsFor(k))[0];
     expect(attempt?.error).toContain("edge_host_refused:");
+  });
+
+  it("injects comma-separated APP_ALIAS_HOSTS for multi-host releases and omits it for single-host releases", async () => {
+    const hSingle = polyHarness();
+    const kSingle = hSingle.key(POLY_ID, "poly");
+    await hSingle.store.recordRelease({
+      ...kSingle,
+      sourceSha: SHA_1,
+      spec: polySpec(undefined, { env: { APP_ALIAS_HOSTS: "evil.example" } }),
+      createdBy: "user:test",
+    });
+    await hSingle.seq.step(kSingle);
+    expect(hSingle.payer.createRequests).toHaveLength(1);
+    const singleEnv = hSingle.payer.createRequests[0]?.spec.services[0]?.env;
+    expect(singleEnv).not.toHaveProperty("APP_ALIAS_HOSTS");
+
+    const hOne = polyHarness();
+    const kOne = hOne.key(POLY_ID, "poly");
+    await hOne.store.recordRelease({
+      ...kOne,
+      sourceSha: SHA_1,
+      spec: polySpec([ALIAS]),
+      createdBy: "user:test",
+    });
+    await hOne.seq.step(kOne);
+    expect(
+      hOne.payer.createRequests[0]?.spec.services[0]?.env?.APP_ALIAS_HOSTS
+    ).toBe(ALIAS);
+
+    const ALIAS_EU = "poly-eu.cognidao.org";
+    const hMulti = polyHarness();
+    const kMulti = hMulti.key(POLY_ID, "poly");
+    await hMulti.store.recordRelease({
+      ...kMulti,
+      sourceSha: SHA_1,
+      spec: polySpec([ALIAS, ALIAS_EU]),
+      createdBy: "user:test",
+    });
+    await hMulti.seq.step(kMulti);
+    expect(
+      hMulti.payer.createRequests[0]?.spec.services[0]?.env?.APP_ALIAS_HOSTS
+    ).toBe(`${ALIAS},${ALIAS_EU}`);
+  });
+
+  it("omits APP_ALIAS_HOSTS on throwaway te<6 letters> testEnvs derived from a multi-host app", async () => {
+    const h = polyHarness({ environment: TEST_ENV_ENV });
+    const k: WorkloadKey = {
+      nodeId: POLY_ID,
+      env: TEST_ENV_ENV,
+      workload: "teabcdef",
+    };
+    const teSpec = testEnvSpec(
+      polySpec(["poly-us-test.cognidao.org"], {
+        expose: {
+          http: {
+            host: "poly-test.cognidao.org",
+            aliasHosts: ["poly-us-test.cognidao.org"],
+          },
+        },
+      }),
+      { key: "teabcdef", slug: "poly", binding: WORKLOAD_ZONE }
+    );
+    await h.store.recordRelease({
+      ...k,
+      sourceSha: SHA_1,
+      spec: teSpec,
+      createdBy: "user:test",
+    });
+    await h.seq.step(k);
+    expect(h.payer.createRequests).toHaveLength(1);
+    const teEnv = h.payer.createRequests[0]?.spec.services[0]?.env;
+    expect(teEnv).not.toHaveProperty("APP_ALIAS_HOSTS");
+  });
+
+  it("refuses a state binding targeting APP_ALIAS_HOSTS before any paid create", async () => {
+    const h = polyHarness();
+    const k = h.key(POLY_ID, "poly");
+    await h.store.recordRelease({
+      ...k,
+      sourceSha: SHA_1,
+      spec: polySpec([ALIAS], {
+        bindings: [{ env: "APP_ALIAS_HOSTS", workload: "canary-db" }],
+      }),
+      createdBy: "user:test",
+    });
+    expect(await h.seq.step(k)).toBe("waiting_dependency");
+    expect(h.payer.createRequests).toHaveLength(0);
+    expect(JSON.stringify(h.log.lines)).toContain(
+      "APP_ALIAS_HOSTS is reserved"
+    );
   });
 });
