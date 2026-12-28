@@ -63,9 +63,6 @@ importers:
       '@cogni/ingestion-core':
         specifier: workspace:*
         version: link:packages/ingestion-core
-      '@cogni/knowledge-base':
-        specifier: workspace:*
-        version: link:packages/knowledge-base
       '@cogni/langgraph-graphs':
         specifier: workspace:*
         version: link:packages/langgraph-graphs
@@ -75,6 +72,9 @@ importers:
       '@cogni/node-declarations':
         specifier: https://github.com/cogni-dao/node-template/releases/download/node-declarations-v0.1.0/cogni-dao-node-declarations-0.1.0.tgz
         version: '@cogni-dao/node-declarations@https://github.com/cogni-dao/node-template/releases/download/node-declarations-v0.1.0/cogni-dao-node-declarations-0.1.0.tgz'
+      '@cogni/operator-doltgres-schema':
+        specifier: workspace:*
+        version: link:nodes/operator/packages/doltgres-schema
       '@cogni/operator-wallet':
         specifier: workspace:*
         version: link:packages/operator-wallet
@@ -771,9 +771,15 @@ importers:
 
   nodes/operator/packages/doltgres-schema:
     dependencies:
-      '@cogni/knowledge-base':
-        specifier: workspace:*
-        version: link:../../../../packages/knowledge-base
+      '@cogni-dao/knowledge-base':
+        specifier: https://github.com/cogni-dao/node-template/releases/download/knowledge-base-v0.7.0/cogni-dao-knowledge-base-0.7.0.tgz
+        version: https://github.com/cogni-dao/node-template/releases/download/knowledge-base-v0.7.0/cogni-dao-knowledge-base-0.7.0.tgz(@cogni-dao/knowledge-store@https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.45.0/cogni-dao-knowledge-store-0.45.0.tgz)(@opentelemetry/api@1.9.1)(@types/pg@8.16.0)(pg@8.17.1)(postgres@3.4.7)
+      '@cogni-dao/knowledge-store':
+        specifier: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.45.0/cogni-dao-knowledge-store-0.45.0.tgz
+        version: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.45.0/cogni-dao-knowledge-store-0.45.0.tgz
+      '@cogni/knowledge-store':
+        specifier: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.45.0/cogni-dao-knowledge-store-0.45.0.tgz
+        version: '@cogni-dao/knowledge-store@https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.45.0/cogni-dao-knowledge-store-0.45.0.tgz'
       drizzle-orm:
         specifier: ^0.44.7
         version: 0.44.7(@opentelemetry/api@1.9.1)(@types/pg@8.16.0)(pg@8.17.1)(postgres@3.4.7)
@@ -1063,22 +1069,6 @@ importers:
         version: 5.9.3
 
   packages/ingestion-core:
-    devDependencies:
-      tsup:
-        specifier: ^8.5.1
-        version: 8.5.1(@swc/core@1.15.10)(jiti@2.6.1)(postcss@8.5.6)(tsx@4.20.6)(typescript@5.9.3)(yaml@2.8.3)
-      typescript:
-        specifier: ^5
-        version: 5.9.3
-
-  packages/knowledge-base:
-    dependencies:
-      '@cogni-dao/knowledge-store':
-        specifier: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.45.0/cogni-dao-knowledge-store-0.45.0.tgz
-        version: https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.45.0/cogni-dao-knowledge-store-0.45.0.tgz
-      drizzle-orm:
-        specifier: ^0.44.7
-        version: 0.44.7(@opentelemetry/api@1.9.1)(@types/pg@8.16.0)(pg@8.17.1)(postgres@3.4.7)
     devDependencies:
       tsup:
         specifier: ^8.5.1

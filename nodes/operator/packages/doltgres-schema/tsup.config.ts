@@ -14,13 +14,18 @@
 import { defineConfig } from "tsup";
 
 export const tsupConfig = defineConfig({
-  entry: ["src/index.ts", "src/work-items.ts", "src/knowledge.ts"],
+  entry: [
+    "src/index.ts",
+    "src/work-items.ts",
+    "src/knowledge.ts",
+    "src/seeds/index.ts",
+  ],
   format: ["esm"],
   dts: false,
   clean: false,
   sourcemap: true,
   platform: "node",
-  external: ["drizzle-orm", "@cogni/knowledge-base"],
+  external: ["drizzle-orm", "@cogni-dao/knowledge-base"],
 });
 
 // biome-ignore lint/style/noDefaultExport: required by tsup

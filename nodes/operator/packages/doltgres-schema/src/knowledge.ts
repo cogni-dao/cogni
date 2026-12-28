@@ -4,7 +4,7 @@
 /**
  * Module: `@cogni/operator-doltgres-schema/knowledge`
  * Purpose: Operator's Doltgres knowledge schema — pure re-export of the shared
- *   syntropy seed bundle from @cogni/knowledge-base. As of spike.5004, the
+ *   syntropy seed bundle from @cogni-dao/knowledge-base. As of spike.5004, the
  *   contribution-flow tables (knowledge_contributions + knowledge_contribution_commits)
  *   are also shared base; this file no longer defines them locally.
  * Scope: Re-exports only. Targets Doltgres via pg wire protocol (dialect: postgresql).
@@ -19,7 +19,7 @@
  * @public
  */
 
-// Syntropy seed bundle — all 6 knowledge-family tables shared via @cogni/knowledge-base.
+// Syntropy seed bundle — all 6 knowledge-family tables shared via @cogni-dao/knowledge-base.
 // Drizzle-kit walks this re-export when generating migrations for knowledge_operator.
 export {
   citations,
@@ -28,4 +28,4 @@ export {
   knowledgeContributions,
   knowledgeContributionCommits,
   sources,
-} from "@cogni/knowledge-base";
+} from "@cogni-dao/knowledge-base";

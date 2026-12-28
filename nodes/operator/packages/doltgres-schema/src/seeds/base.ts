@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-base/seeds/base`
+ * Module: `@cogni/operator-doltgres-schema/seeds/base`
  * Purpose: Base knowledge seeds inherited by all nodes.
  * Scope: Seed data definitions only. Does not perform I/O — the provisioning script applies these.
  * Invariants: Append-only catalogue; IDs are stable. Per-node domain seeds live in their own packages, not here.
