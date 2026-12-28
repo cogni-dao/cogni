@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/evals/guidance-routing/score`
+ * Module: `@cogni/operator-knowledge-store/evals/guidance-routing/score`
  * Purpose: Pure scorer for the guidance-routing eval: micro recall@k overall and for rules, the mean of selector runs, pick parsing, and the design's decision table.
  * Scope: Pure functions over the gold set, ranked selections and thresholds; does not perform IO.
  * Invariants:

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/gates`
+ * Module: `@cogni/operator-knowledge-store/domain/gates`
  * Purpose: Public entry point for the knowledge write gate chain — exposes types, chain runner, individual gate implementations, and the v0 deterministic gate set composition.
  * Scope: Re-exports + the canonical v0 gate set composition. Does not implement gates or run them; consumers compose their own sets if they need to opt out of defaults.
  * Invariants:

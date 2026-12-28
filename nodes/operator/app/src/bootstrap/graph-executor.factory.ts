@@ -42,7 +42,9 @@ import {
   McpToolSource,
   parseMcpConfigFromEnv,
 } from "@cogni/langgraph-graphs";
+import { COGNI_SYSTEM_PRINCIPAL_USER_ID } from "@cogni/node-shared";
 import { LANGGRAPH_CATALOG } from "@cogni/operator-graphs";
+import type { WriteRunKind } from "@cogni/work-items";
 import { trace } from "@opentelemetry/api";
 import {
   type CompletionStreamFn,
@@ -146,6 +148,8 @@ export function createScopedGraphExecutor(params: {
   readonly grantId?: string;
   /** Host-validated review code subject (story.5102); only for catalog entries declaring it. */
   readonly codeSubject?: ExecutionCodeSubject;
+  /** The run record's kind (`graph_runs.run_kind`), read by the host that started the run; undefined when no record names one. */
+  readonly runKind: WriteRunKind | undefined;
 }): GraphExecutorPort {
   const container = getContainer();
 
@@ -264,6 +268,7 @@ export function createScopedGraphExecutor(params: {
             nodeId: container.nodeId,
             ...(params.grantId ? { grantId: params.grantId } : {}),
             ...(params.codeSubject ? { codeSubject: params.codeSubject } : {}),
+            runKind: params.runKind,
             ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
           });
 
@@ -288,6 +293,7 @@ export function createScopedGraphExecutor(params: {
         nodeId: container.nodeId,
         ...(params.grantId ? { grantId: params.grantId } : {}),
         ...(params.codeSubject ? { codeSubject: params.codeSubject } : {}),
+        runKind: params.runKind,
         ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
       });
     },
@@ -314,6 +320,8 @@ export function runGraphWithScope(params: {
   readonly nodeId?: string;
   readonly grantId?: string;
   readonly codeSubject?: ExecutionCodeSubject;
+  /** The run record's kind, host-set. The scope carries it with the request's run id; without it a write carries no `Run:` line. */
+  readonly runKind?: WriteRunKind | undefined;
 }): GraphRunResult {
   const { executor, req, ctx, billing, llmService, usageSource } = params;
   return runInScope(
@@ -325,6 +333,14 @@ export function runGraphWithScope(params: {
       ...(params.grantId ? { grantId: params.grantId } : {}),
       ...(params.codeSubject ? { codeSubject: params.codeSubject } : {}),
       ...(ctx?.actorUserId ? { actorUserId: ctx.actorUserId } : {}),
+      // ACTING_PRINCIPAL_FOR_WRITES: the operator's tool writes act as the system principal for the run's caller (the subject,
+      // never the system principal itself), recorded with the run.
+      principalId: COGNI_SYSTEM_PRINCIPAL_USER_ID,
+      ...(ctx?.actorUserId && ctx.actorUserId !== COGNI_SYSTEM_PRINCIPAL_USER_ID
+        ? { subjectUserId: ctx.actorUserId }
+        : {}),
+      runId: req.runId,
+      ...(params.runKind ? { runKind: params.runKind } : {}),
       ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     },
     () => executor.runGraph(req, ctx)

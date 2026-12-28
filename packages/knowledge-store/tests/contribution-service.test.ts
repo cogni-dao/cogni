@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/contribution-service`
+ * Module: `@cogni/operator-knowledge-store/tests/contribution-service`
  * Purpose: Unit coverage for contribution service ownership gates and edit-batch forwarding.
  * Scope: Pure service tests with a fake contribution port. Does not call Doltgres or HTTP.
  * Invariants: CONTRIBUTION_AUTHOR_IS_ATTRIBUTION_NOT_APPEND_GATE (bug.5619), CONTRIBUTION_OWNER_CAN_CLOSE.

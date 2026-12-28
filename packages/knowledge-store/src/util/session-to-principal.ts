@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/util/session-to-principal`
+ * Module: `@cogni/operator-knowledge-store/util/session-to-principal`
  * Purpose: Maps a SessionUser plus the auth path that resolved it to the Principal accepted by the contribution service.
  * Scope: Pure transformation; structural input type keeps this package independent of `@cogni/node-shared`. Does not call I/O or read env vars.
  * Invariants: KNOWLEDGE_LOOP_CLOSED_VIA_SIGNED_IN_USER (v0) — Bearer = agent (cannot merge); cookie-session = user (can merge).

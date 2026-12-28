@@ -7,9 +7,9 @@
  * Scope: Unit test of createWorkItemCapability with fake ports. Does not touch Doltgres or markdown files.
  * Invariants:
  *   - QUERY_READS_THE_LIVE_BACKLOG: `query` lists via `backlogReader` when wired, never the markdown port
- *   - WRITES_NOT_WIDENED: transition still resolves + commands through the markdown ports only
+ *   - NO_TRANSITION_PATH: the capability carries no `transitionStatus`; a status moves only through `patch`
  *   - PATCH_ON_THE_LIVE_BACKLOG / PATCH_CAS_PASSTHROUGH (story.5096): `patch` writes through the
- *     Doltgres `backlogWriter` as its principal, forwards `expectedRevision`, and turns the store's
+ *     Doltgres `backlogWriter` with the run's attribution, forwards `expectedRevision`, and turns the store's
  *     `WorkItemRevisionConflictError` into the ai-tools `WorkItemPatchConflictError`
  *   - NO_PRIORITY_GUARD (task.5306): a priority-0/1 patch writes through like any other priority;
  *     there is no bespoke node-admin gate on it
@@ -327,24 +327,7 @@ describe("createWorkItemCapability", () => {
     expect(md.query.list).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps transitions on the markdown ports (writes are not routed to the reader)", async () => {
-    const md = markdownPorts();
-    const backlogReader = { list: vi.fn() };
-    const cap = createWorkItemCapability({
-      workItemQuery: md.query,
-      workItemCommand: md.command,
-      backlogReader,
-    });
-
-    await expect(
-      cap.transitionStatus({ id: "task.5282", toStatus: "done" })
-    ).rejects.toThrow("Work item not found");
-    expect(md.query.get).toHaveBeenCalledTimes(1);
-    expect(backlogReader.list).not.toHaveBeenCalled();
-    expect(md.command.transitionStatus).not.toHaveBeenCalled();
-  });
-
-  it("patches through the Doltgres backlogWriter as its principal, forwarding expectedRevision", async () => {
+  it("patches through the Doltgres backlogWriter with the run's attribution, forwarding expectedRevision", async () => {
     const md = markdownPorts();
     const store = {
       patch: vi
@@ -354,7 +337,7 @@ describe("createWorkItemCapability", () => {
     const cap = createWorkItemCapability({
       workItemQuery: md.query,
       workItemCommand: md.command,
-      backlogWriter: { store, principalId: "actor:system" },
+      backlogWriter: { store, attribution: () => ({ actor: "actor:system" }) },
     });
 
     const result = await cap.patch({
@@ -371,7 +354,7 @@ describe("createWorkItemCapability", () => {
         reason: "Raise the rank",
         set: { priority: 2, rank: 2 },
       },
-      "actor:system"
+      { actor: "actor:system" }
     );
     expect(result).toMatchObject({ priority: 2, rank: 2, revision: 5 });
     expect(md.query.get).not.toHaveBeenCalled();
@@ -384,7 +367,7 @@ describe("createWorkItemCapability", () => {
     const cap = createWorkItemCapability({
       workItemQuery: md.query,
       workItemCommand: md.command,
-      backlogWriter: { store, principalId: "actor:system" },
+      backlogWriter: { store, attribution: () => ({ actor: "actor:system" }) },
     });
 
     await cap.patch({
@@ -395,7 +378,7 @@ describe("createWorkItemCapability", () => {
 
     expect(store.patch).toHaveBeenCalledWith(
       { id: "task.5282", reason: "Label it", set: { labels: ["x"] } },
-      "actor:system"
+      { actor: "actor:system" }
     );
   });
 
@@ -408,7 +391,7 @@ describe("createWorkItemCapability", () => {
     const cap = createWorkItemCapability({
       workItemQuery: md.query,
       workItemCommand: md.command,
-      backlogWriter: { store, principalId: "actor:system" },
+      backlogWriter: { store, attribution: () => ({ actor: "actor:system" }) },
     });
 
     await expect(
@@ -429,7 +412,7 @@ describe("createWorkItemCapability", () => {
     const cap = createWorkItemCapability({
       workItemQuery: md.query,
       workItemCommand: md.command,
-      backlogWriter: { store, principalId: "actor:system" },
+      backlogWriter: { store, attribution: () => ({ actor: "actor:system" }) },
     });
 
     const err = await cap
@@ -458,7 +441,7 @@ describe("createWorkItemCapability", () => {
     const cap = createWorkItemCapability({
       workItemQuery: md.query,
       workItemCommand: md.command,
-      backlogWriter: { store, principalId: "actor:system" },
+      backlogWriter: { store, attribution: () => ({ actor: "actor:system" }) },
     });
 
     await expect(
@@ -496,7 +479,7 @@ describe("createWorkItemCapability", () => {
     const cap = createWorkItemCapability({
       workItemQuery: md.query,
       workItemCommand: md.command,
-      backlogWriter: { store, principalId: "actor:system" },
+      backlogWriter: { store, attribution: () => ({ actor: "actor:system" }) },
     });
 
     const result = await cap.patch({
@@ -507,7 +490,7 @@ describe("createWorkItemCapability", () => {
 
     expect(store.patch).toHaveBeenCalledWith(
       { id: "task.5282", reason: "Set priority", set: { priority } },
-      "actor:system"
+      { actor: "actor:system" }
     );
     expect(result.id).toBe("task.5282");
   });
@@ -529,7 +512,7 @@ describe("shared evaluation capability adoption", () => {
     const capability = createWorkItemCapability({
       workItemQuery: query,
       workItemCommand: command,
-      backlogWriter: { store, principalId: "actor:test" },
+      backlogWriter: { store, attribution: () => ({ actor: "actor:test" }) },
     });
     const result = await capability.patch({
       id: scored.id,
@@ -544,7 +527,7 @@ describe("shared evaluation capability adoption", () => {
         reason: "Score it",
         set: { scores },
       },
-      "actor:test"
+      { actor: "actor:test" }
     );
     expect(result).toMatchObject({
       scores,
@@ -772,6 +755,62 @@ describe("work-item moves at read time", () => {
         context: "unavailable",
       });
       expect(read?.moves?.[0]).not.toHaveProperty("kpi");
+    });
+  });
+});
+
+// task.0122, task.0133: the shared artifact tool records through the route's handler with the run's attribution.
+describe("recordArtifact and attribution", () => {
+  it("has no transition path and records no artifact unless the artifact store is wired", () => {
+    const { query, command } = markdownPorts();
+    const bare = createWorkItemCapability({
+      workItemQuery: query,
+      workItemCommand: command,
+    });
+    expect(bare).not.toHaveProperty("transitionStatus");
+    expect(bare.recordArtifact).toBeUndefined();
+  });
+
+  it("answers 503 and writes nothing when the artifact store is not configured", async () => {
+    const { query, command } = markdownPorts();
+    const log = vi.fn();
+    const cap = createWorkItemCapability({
+      workItemQuery: query,
+      workItemCommand: command,
+      artifacts: {
+        deps: () => undefined,
+        attribution: () => ({ actor: "agent-1" }),
+        log,
+      },
+    });
+    const result = await cap.recordArtifact?.({ id: "task.1", body: {} });
+    expect(result?.status).toBe(503);
+    expect(log).toHaveBeenCalledWith(expect.anything(), { actor: "agent-1" });
+  });
+
+  it("fails closed when the run names no acting principal: nothing is written", async () => {
+    const { query, command } = markdownPorts();
+    const store = { patch: vi.fn() };
+    const denied = vi.fn();
+    const refusal = new Error("no acting principal");
+    const cap = createWorkItemCapability({
+      workItemQuery: query,
+      workItemCommand: command,
+      backlogWriter: {
+        store,
+        attribution: () => {
+          throw refusal;
+        },
+        attributionDenied: denied,
+      },
+    });
+    await expect(
+      cap.patch({ id: "task.1", reason: "r", set: { rank: 1 } })
+    ).rejects.toBe(refusal);
+    expect(store.patch).not.toHaveBeenCalled();
+    expect(denied).toHaveBeenCalledWith({
+      workItemId: "task.1",
+      error: refusal,
     });
   });
 });

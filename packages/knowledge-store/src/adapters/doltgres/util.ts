@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/adapters/doltgres/util`
+ * Module: `@cogni/operator-knowledge-store/adapters/doltgres/util`
  * Purpose: Shared SQL helpers for Doltgres adapters — escape utilities and the assertDomainRegistered FK-check used by both adapters.
  * Scope: Pure helpers + a single client-bound query. Does not own state, lifecycle, or env access.
  * Invariants:

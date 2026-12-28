@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/edo-read-filter`
+ * Module: `@cogni/operator-knowledge-store/tests/edo-read-filter`
  * Purpose: Prove the default read filter (SCHEMA_REFINED_BY_READ_FILTER, R1 LibrarianReadFilter): searchKnowledge/listKnowledge hide EDO rows unless `includeEdo`, in both adapters and the capability, and the Doltgres search scans ids only (no content) then hydrates content by id in bounded batches, stopping at limit.
  * Scope: Fake adapter + capability + Doltgres adapter SQL shape over a scripted postgres.js stand-in. Does not exercise real Doltgres; nodes/operator/app/tests/component/db/doltgres-usewhen-patch.int.test.ts covers the SQL against a real engine in CI.
  * Invariants: SCHEMA_REFINED_BY_READ_FILTER, EDO_ENTRY_TYPES fail-closed.

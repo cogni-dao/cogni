@@ -7,7 +7,7 @@
  * Scope: Scripted completions + fake tool exec; does not call a real LLM or store.
  * Invariants:
  *   - CATALOG_WIRES_FOUR_TOOLS: the catalog entry carries the factory, the four tool ids, and the cycle event
- *   - CYCLE_REPORT: changed ids come only from successful transitions; denials and errors are counted apart
+ *   - CYCLE_REPORT: changed ids come only from landed update calls; denials and errors are counted apart
  * Side-effects: none
  * Links: src/graphs/work-prioritizer/graph.ts
  * @internal
@@ -23,16 +23,16 @@ import {
   KNOWLEDGE_READ_NAME,
   knowledgeReadContract,
   knowledgeSearchContract,
-  WORK_ITEM_TRANSITION_NAME,
   workItemQueryContract,
-  workItemTransitionContract,
 } from "@cogni/ai-tools";
 import { AIMessage, ToolMessage } from "@langchain/core/messages";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 
 import { OPERATOR_LANGGRAPH_CATALOG } from "../../../src/catalog";
 import { COGNI_TOOL_IDS } from "../../../src/graphs/operator/cogni";
 import { createOperatorGraph } from "../../../src/graphs/operator/graph";
+import { WORK_ITEM_UPDATE_NAME } from "../../../src/graphs/work-item-tool-ids";
 import {
   createWorkPrioritizerGraph,
   cycleScores,
@@ -45,6 +45,17 @@ import type {
   CompletionResult,
   ToolExecFn,
 } from "../../../src/inproc/types";
+
+/** The update tool's contract as the runner needs it: the id and open shapes (the shared release owns the real schema). */
+const workItemUpdateContract = {
+  name: WORK_ITEM_UPDATE_NAME,
+  description: "Update a work item.",
+  effect: "state_change" as const,
+  inputSchema: z.object({}).passthrough(),
+  outputSchema: z.object({}).passthrough(),
+  allowlist: [] as string[],
+  redact: (out: unknown) => out,
+};
 
 const REPORT =
   "Changed task.1 priority 3→2 (goal-ai-work-converges). Proposal: bug.2 → p1 (goal-fleet-pays-itself).";
@@ -62,22 +73,22 @@ function scriptedCompletion(prompts: string[], then: Then): CompletionFn {
       { id: "c1", name: GOAL_LIST_NAME, args: {} },
       {
         id: "c2",
-        name: WORK_ITEM_TRANSITION_NAME,
+        name: WORK_ITEM_UPDATE_NAME,
         args: {
-          action: "patch",
           id: "task.1",
-          priority: 2,
+          reason: "raise",
           expectedRevision: 4,
+          set: { priority: 2 },
         },
       },
       {
         id: "c3",
-        name: WORK_ITEM_TRANSITION_NAME,
+        name: WORK_ITEM_UPDATE_NAME,
         args: {
-          action: "patch",
           id: "bug.2",
-          priority: 1,
+          reason: "raise",
           expectedRevision: 1,
+          set: { priority: 1 },
         },
       },
     ],
@@ -166,22 +177,16 @@ const fakeExec: (emit: (e: AiEvent) => void) => ToolExecFn =
         },
       };
     }
-    const a = args as { id: string; priority: number };
-    return a.priority <= 1
+    const a = args as { id: string; set: { priority: number } };
+    return a.set.priority <= 1
       ? {
           ok: false,
           errorCode: "execution",
-          safeMessage: `authz_denied: priority ${a.priority} requires node admin`,
+          safeMessage: `authz_denied: priority ${a.set.priority} requires node admin`,
         }
       : {
           ok: true,
-          value: {
-            success: true,
-            action: "patch",
-            id: a.id,
-            message: "ok",
-            revision: 5,
-          },
+          value: { id: a.id, revision: 5, rankScore: 1 },
         };
   };
 
@@ -204,7 +209,7 @@ describe("work-prioritizer mission-loop agent", () => {
       toolContracts: [
         goalListContract,
         workItemQueryContract,
-        workItemTransitionContract,
+        workItemUpdateContract,
         knowledgeReadContract,
         knowledgeSearchContract,
         edoDecideContract,
@@ -308,12 +313,12 @@ describe("work-prioritizer mission-loop agent", () => {
             ? [
                 {
                   id: "patch",
-                  name: WORK_ITEM_TRANSITION_NAME,
+                  name: WORK_ITEM_UPDATE_NAME,
                   args: {
-                    action: "patch",
                     id: "task.1",
-                    rank: 0,
+                    reason: "rank",
                     expectedRevision: 1,
+                    set: { rank: 0 },
                   },
                 },
               ]
@@ -367,15 +372,12 @@ describe("work-prioritizer mission-loop agent", () => {
                   totalFound: 1,
                 }
               : {
-                  success: true,
-                  action: "patch",
                   id: "task.1",
                   revision: 2,
-                  message: "ok",
                 },
         };
       },
-      toolContracts: [knowledgeReadContract, workItemTransitionContract],
+      toolContracts: [knowledgeReadContract, workItemUpdateContract],
       request: {
         runId: "guidance-run",
         messages: [{ role: "user", content: "Review priorities" }],
@@ -390,7 +392,7 @@ describe("work-prioritizer mission-loop agent", () => {
     }
     const result = await final;
     expect(result.ok).toBe(true);
-    expect(executed).toEqual([KNOWLEDGE_READ_NAME, WORK_ITEM_TRANSITION_NAME]);
+    expect(executed).toEqual([KNOWLEDGE_READ_NAME, WORK_ITEM_UPDATE_NAME]);
     expect(result.structuredOutput?.telemetry).toMatchObject({
       knowledgeReads: 1,
       guidanceReceipts: [
@@ -489,15 +491,12 @@ describe("work-prioritizer mission-loop agent", () => {
       tool(EDO_DECIDE_NAME, "d", { committed: true }),
     ];
     const writes = [1, 2, 3, 4, 5].flatMap((n) => [
-      ai(WORK_ITEM_TRANSITION_NAME, `p${n}`, {
-        action: "patch",
+      ai(WORK_ITEM_UPDATE_NAME, `p${n}`, {
         id: `task.${n}`,
-        rank: n,
+        reason: "rank",
+        set: { rank: n },
       }),
-      tool(WORK_ITEM_TRANSITION_NAME, `p${n}`, {
-        success: true,
-        id: `task.${n}`,
-      }),
+      tool(WORK_ITEM_UPDATE_NAME, `p${n}`, { id: `task.${n}`, revision: 2 }),
     ]);
     expect(cycleScores([...writes, ...decide])).toMatchObject({
       itemsRead: 0,
@@ -541,12 +540,12 @@ describe("work-prioritizer mission-loop agent", () => {
           { id: "task.1", scores: { value: 5, evidence: { a: 1, b: 2 } } },
         ],
       }),
-      ai(WORK_ITEM_TRANSITION_NAME, "p", {
-        action: "patch",
+      ai(WORK_ITEM_UPDATE_NAME, "p", {
         id: "task.1",
-        scores: { evidence: { b: 2, a: 1 }, value: 5 },
+        reason: "score",
+        set: { scores: { evidence: { b: 2, a: 1 }, value: 5 } },
       }),
-      tool(WORK_ITEM_TRANSITION_NAME, "p", { success: true, id: "task.1" }),
+      tool(WORK_ITEM_UPDATE_NAME, "p", { id: "task.1", revision: 2 }),
     ]);
     expect(reordered).toMatchObject({
       identicalPatches: 1,
@@ -602,62 +601,51 @@ describe("work-prioritizer mission-loop agent", () => {
       ai([
         {
           id: "p1",
-          name: WORK_ITEM_TRANSITION_NAME,
+          name: WORK_ITEM_UPDATE_NAME,
           args: {
-            action: "patch",
             id: "story.1",
-            priority: 2,
-            labels: ["a"],
+            reason: "r",
             expectedRevision: 3,
+            set: { priority: 2, labels: ["a"] },
           },
         },
         {
           id: "p2",
-          name: WORK_ITEM_TRANSITION_NAME,
-          args: { action: "patch", id: "bug.2", rank: 0, expectedRevision: 1 },
+          name: WORK_ITEM_UPDATE_NAME,
+          args: {
+            id: "bug.2",
+            reason: "r",
+            expectedRevision: 1,
+            set: { rank: 0 },
+          },
         },
         {
           id: "p3",
-          name: WORK_ITEM_TRANSITION_NAME,
-          args: { action: "patch", id: "bug.2", rank: 0, expectedRevision: 2 },
+          name: WORK_ITEM_UPDATE_NAME,
+          args: {
+            id: "bug.2",
+            reason: "r",
+            expectedRevision: 2,
+            set: { rank: 0 },
+          },
         },
         {
           id: "p4",
-          name: WORK_ITEM_TRANSITION_NAME,
-          args: { action: "patch", id: "task.7", rank: 0 },
+          name: WORK_ITEM_UPDATE_NAME,
+          args: { id: "task.7", reason: "r", set: { rank: 0 } },
         },
         {
           id: "p5",
-          name: WORK_ITEM_TRANSITION_NAME,
-          args: { action: "patch", id: "story.1", rank: 9 },
+          name: WORK_ITEM_UPDATE_NAME,
+          args: { id: "story.1", reason: "r", set: { rank: 9 } },
         },
       ]),
-      tool("p1", WORK_ITEM_TRANSITION_NAME, {
-        success: true,
-        action: "patch",
-        id: "story.1",
-        revision: 4,
-      }),
-      tool("p2", WORK_ITEM_TRANSITION_NAME, {
-        success: true,
-        action: "patch",
-        id: "bug.2",
-        revision: 2,
-      }),
+      tool("p1", WORK_ITEM_UPDATE_NAME, { id: "story.1", revision: 4 }),
+      tool("p2", WORK_ITEM_UPDATE_NAME, { id: "bug.2", revision: 2 }),
       // p3 re-sends what p2 just wrote → identical; p4 unseen item → unknown; p5 denied → not counted
-      tool("p3", WORK_ITEM_TRANSITION_NAME, {
-        success: true,
-        action: "patch",
-        id: "bug.2",
-        revision: 3,
-      }),
-      tool("p4", WORK_ITEM_TRANSITION_NAME, {
-        success: true,
-        action: "patch",
-        id: "task.7",
-        revision: 1,
-      }),
-      tool("p5", WORK_ITEM_TRANSITION_NAME, {
+      tool("p3", WORK_ITEM_UPDATE_NAME, { id: "bug.2", revision: 3 }),
+      tool("p4", WORK_ITEM_UPDATE_NAME, { id: "task.7", revision: 1 }),
+      tool("p5", WORK_ITEM_UPDATE_NAME, {
         success: false,
         code: "authz_denied",
         message: "authz_denied",

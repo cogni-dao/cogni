@@ -36,7 +36,7 @@ import {
   goalLoopDecision,
   type LoopBudget,
   type LoopState,
-} from "@cogni/knowledge-store/goal-loop";
+} from "@cogni/operator-knowledge-store/goal-loop";
 import { proxyActivities } from "@temporalio/workflow";
 import { STANDARD_ACTIVITY_OPTIONS } from "../activity-profiles.js";
 import type { GoalLoopActivities } from "../activity-types.js";

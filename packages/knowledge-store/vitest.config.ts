@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/vitest.config`
+ * Module: `@cogni/operator-knowledge-store/vitest.config`
  * Purpose: Vitest configuration for knowledge-store package tests.
  * Scope: Package-local tests only. Does not import from app src/.
  * Invariants: Tests only import from this package or relative ./src.

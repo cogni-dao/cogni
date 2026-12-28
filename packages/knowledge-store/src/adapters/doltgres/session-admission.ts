@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 /**
- * Module: `@cogni/knowledge-store/adapters/doltgres/session-admission`
+ * Module: `@cogni/operator-knowledge-store/adapters/doltgres/session-admission`
  * Purpose: Bind operator knowledge errors, telemetry and existing budgets to the shared native session executor.
  * Scope: Thin injected-pool composition. Does not implement native ownership, admission, settlement, reconciliation or pool replacement.
  * Invariants: One helper module owns guards and native capacity; private domain errors and existing operator budgets remain stable.

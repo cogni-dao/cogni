@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/gates/provenance`
+ * Module: `@cogni/operator-knowledge-store/domain/gates/provenance`
  * Purpose: Cross-field gate enforcing ENTRY_HAS_PROVENANCE — `source_type` is always set; `source_ref` is required when `source_type ∈ {external, derived}` because those classes are unverifiable without an origin pointer.
  * Scope: Pure cross-field validation tying source_type to source_ref. Does not validate the contents of source_ref itself (URL, DOI, signal ID, etc are all accepted as opaque strings at this layer).
  * Invariants:

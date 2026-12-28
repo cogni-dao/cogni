@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/dao-goals`
+ * Module: `@cogni/operator-knowledge-store/tests/dao-goals`
  * Purpose: Coverage for the DAO goal list reader — `listActiveGoals` on the Doltgres + fake adapters — and the goal confidence exemption.
  * Scope: Fake postgres.js client; does not connect to live Doltgres.
  * Invariants: ONE_GOAL_LIST, NO_GOAL_CAP, NO_GOALS_FAILS_LOUD (empty list, not an omission), goals excluded from confidence recompute.

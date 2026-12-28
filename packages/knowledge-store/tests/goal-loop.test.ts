@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/goal-loop`
+ * Module: `@cogni/operator-knowledge-store/tests/goal-loop`
  * Purpose: Unit coverage for the pure goal-loop halt predicate — proves the termination ordering (goal-met > wall-clock > no-progress > budget axes) and that the loop always terminates.
  * Scope: Pure predicate only; does not touch Temporal, langgraph, or a DB.
  * Invariants: LOOP_TERMINATES

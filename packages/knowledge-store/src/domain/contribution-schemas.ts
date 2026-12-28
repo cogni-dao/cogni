@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/contribution-schemas`
+ * Module: `@cogni/operator-knowledge-store/domain/contribution-schemas`
  * Purpose: Zod schemas for the external-agent knowledge contribution flow.
  * Scope: Pure validation schemas used by port, adapter, service, and HTTP contracts. Does not contain I/O, business logic, or framework dependencies.
  * Invariants:
@@ -58,6 +58,11 @@ export const KnowledgeEntryInputSchema = z.object({
   content: z.string().min(1).max(65536),
   useWhen: z.string().min(1).max(320).optional(),
   entryType: z.string().min(1).max(64).optional(),
+  /**
+   * Optional confidence, chosen by the hub guide `knowledge-confidence-guide`.
+   * Range-checked here; the other guards live in `resolveContributionConfidence`.
+   */
+  confidencePct: z.number().int().min(1).max(95).optional(),
   tags: z.array(z.string().max(64)).max(32).optional(),
   /**
    * ISO datetime — a hypothesis's appointment with truth or a goal's `By:`
@@ -219,6 +224,16 @@ export const KnowledgeContributionEditSchema = z
 export type KnowledgeContributionEdit = z.infer<
   typeof KnowledgeContributionEditSchema
 >;
+
+/** The confidence a contribution edit stored for one row, reported back to the writer. */
+export const WrittenRowConfidenceSchema = z.object({
+  rowId: z.string(),
+  op: z.enum(["insert", "update"]),
+  confidencePct: z.number().int(),
+  /** Present only when the caller's value was not stored as sent. */
+  requestedPct: z.number().int().optional(),
+});
+export type WrittenRowConfidence = z.infer<typeof WrittenRowConfidenceSchema>;
 
 export const ContributionStateSchema = z.enum(["open", "merged", "closed"]);
 export type ContributionState = z.infer<typeof ContributionStateSchema>;

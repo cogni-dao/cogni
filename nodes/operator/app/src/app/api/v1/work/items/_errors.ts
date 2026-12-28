@@ -27,6 +27,7 @@ import {
   ChangeReasonInvalidError,
   CitesInvalidError,
   CitesUnsupportedError,
+  CommitTextInvalidError,
   EntryResolverUnavailableError,
   EntryUnresolvedError,
   MetricBaselineUnavailableError,
@@ -34,12 +35,14 @@ import {
   MovesUnsupportedError,
   WorkItemAuthorizationError,
   WorkItemDeletionRetiredError,
+  WorkItemHumanQuoteForbiddenError,
   WorkItemNotFoundError,
   WorkItemRevisionConflictError,
   WorkItemScoresInvalidError,
   WorkItemsBackendNotReadyError,
   WorkItemsBusyError,
   WorkItemWriteOutcomeUnknownError,
+  WriteAttributionInvalidError,
 } from "@/app/_facades/work/items.server";
 import {
   logRequestError,
@@ -99,6 +102,28 @@ function classify(error: unknown, movesPath: readonly string[]): Mapped | null {
       details: {
         issues: [{ code: "custom", path: ["reason"], message }],
       },
+    };
+  }
+  // PERMANENT, CALLER'S ERROR (task.0288, task.0133). The package refused before any write.
+  if (error instanceof WorkItemHumanQuoteForbiddenError) {
+    return {
+      status: 400,
+      errorCode: error.code,
+      error: "invalid input",
+      details: { fields: error.fields },
+    };
+  }
+  if (
+    error instanceof WriteAttributionInvalidError ||
+    error instanceof CommitTextInvalidError
+  ) {
+    return {
+      status: 400,
+      errorCode:
+        error instanceof WriteAttributionInvalidError
+          ? "attribution_invalid"
+          : "commit_text_invalid",
+      error: "invalid input",
     };
   }
   if (error instanceof CitesInvalidError) {
@@ -238,6 +263,9 @@ function classify(error: unknown, movesPath: readonly string[]): Mapped | null {
       errorCode: "work_items_busy",
       error: message || "work-item store is busy; retry shortly",
       retryable: true,
+      ...(error.reason !== undefined
+        ? { details: { reason: error.reason } }
+        : {}),
     };
   }
 

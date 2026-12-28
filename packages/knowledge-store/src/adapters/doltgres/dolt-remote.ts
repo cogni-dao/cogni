@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/adapters/doltgres/dolt-remote`
+ * Module: `@cogni/operator-knowledge-store/adapters/doltgres/dolt-remote`
  * Purpose: Fire-and-forget push of the knowledge DB's `main` branch to a Dolt remote (typically DoltHub).
  * Scope: One thin factory. Lazy-adds the remote on first push, then issues `SELECT dolt_push(...)`. Does not contain HTTP, cred management, retry/backoff, or logging — those belong to the caller (operator DI).
  * Invariants:

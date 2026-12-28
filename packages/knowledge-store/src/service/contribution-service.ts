@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/service/contribution-service`
+ * Module: `@cogni/operator-knowledge-store/service/contribution-service`
  * Purpose: Framework-agnostic typed handlers for the knowledge contribution flow.
  * Scope: Pure business logic — quotas, idempotency lookup, role gating, confidence cap. Does not contain HTTP, env, or lifecycle code; per-node `route.ts` files adapt these to Next.
  * Invariants: KNOWLEDGE_MERGE_REQUIRES_ADMIN_SESSION; CONTRIBUTION_AUTHOR_IS_ATTRIBUTION_NOT_APPEND_GATE (bug.5619); CONTRIBUTION_OWNER_CAN_CLOSE.
@@ -27,9 +27,11 @@ import {
   runGateChain,
 } from "../domain/gates/index.js";
 import {
+  type ContributionAppendResult,
   ContributionForbiddenError,
   ContributionNotFoundError,
   ContributionStateError,
+  type ContributionWriteResult,
   type CreateEdoDecisionInput,
   type CreateEdoHypothesisInput,
   type CreateEdoOutcomeInput,
@@ -95,7 +97,7 @@ export interface ContributionService {
   create(args: {
     principal: Principal;
     body: CreateBody;
-  }): Promise<ContributionRecord>;
+  }): Promise<ContributionWriteResult>;
   /**
    * Open a contrib branch and apply a hypothesis atomic batch on it.
    * Mirrors `create()`: idempotency replay + open-quota check, then forwards
@@ -120,7 +122,7 @@ export interface ContributionService {
     principal: Principal;
     contributionId: string;
     body: AppendCommitBody;
-  }): Promise<ContributionCommitRecord>;
+  }): Promise<ContributionAppendResult>;
   list(args: {
     principal?: Principal;
     query: ListQuery;

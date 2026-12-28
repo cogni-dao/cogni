@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/port/contribution.port`
+ * Module: `@cogni/operator-knowledge-store/port/contribution.port`
  * Purpose: Port interface for external-agent knowledge contributions backed by Dolt branches.
  * Scope: Interface + typed error classes. Does not contain implementation, I/O, or framework dependencies.
  * Invariants: EXTERNAL_CONTRIB_VIA_BRANCH, EDO_BEARER_VIA_CONTRIB_BRANCH, KNOWLEDGE_MERGE_REQUIRES_ADMIN_SESSION, PATCH_CARRIES_NO_CONTENT.
@@ -23,6 +23,7 @@ import type {
   ContributionState,
   KnowledgeContributionEdit,
   Principal,
+  WrittenRowConfidence,
 } from "../domain/contribution-schemas.js";
 
 /**
@@ -85,20 +86,30 @@ export interface CreateEdoOutcomeInput {
   edge: "validates" | "invalidates";
 }
 
+/** A created inbox plus the confidence each written row stored (empty on an idempotent replay). */
+export type ContributionWriteResult = ContributionRecord & {
+  writtenRows?: WrittenRowConfidence[];
+};
+
+/** An appended commit plus the confidence each written row stored. */
+export type ContributionAppendResult = ContributionCommitRecord & {
+  writtenRows?: WrittenRowConfidence[];
+};
+
 export interface KnowledgeContributionPort {
   create(input: {
     principal: Principal;
     message: string;
     edits?: KnowledgeContributionEdit[];
     idempotencyKey?: string;
-  }): Promise<ContributionRecord>;
+  }): Promise<ContributionWriteResult>;
 
   appendCommit(input: {
     contributionId: string;
     principal: Principal;
     message: string;
     edits: KnowledgeContributionEdit[];
-  }): Promise<ContributionCommitRecord>;
+  }): Promise<ContributionAppendResult>;
 
   /**
    * Open a contrib branch and apply a hypothesis + N evidence_for citations

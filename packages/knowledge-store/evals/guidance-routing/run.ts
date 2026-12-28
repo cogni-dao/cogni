@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/evals/guidance-routing/run`
+ * Module: `@cogni/operator-knowledge-store/evals/guidance-routing/run`
  * Purpose: Thin orchestration for the guidance-routing eval: fetch the live governing rows → blind model selection per gold task → score → decision-table verdict.
  * Scope: External lane (live node + API key + real model calls); not PR CI. Read-only against the hub and work items; grading lives in score.ts.
  * Invariants:

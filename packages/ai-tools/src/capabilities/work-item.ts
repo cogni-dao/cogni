@@ -4,7 +4,7 @@
 /**
  * Module: `@cogni/ai-tools/capabilities/work-item`
  * Purpose: Generic work item capability interface for AI tools.
- * Scope: Defines WorkItemCapability — query + transition + patch over work items, and the store-agnostic patch conflict error. Does not contain implementations or app-domain concepts.
+ * Scope: Defines WorkItemCapability — query + patch over work items, and the store-agnostic patch conflict error. Does not contain implementations or app-domain concepts.
  * Invariants:
  *   - CAPABILITY_INJECTION: Implementation injected at bootstrap, not imported
  *   - PORTS_ARE_AUTHORITY: Delegates to WorkItemQueryPort + WorkItemCommandPort
@@ -50,22 +50,11 @@ export interface WorkItemQueryPage {
 }
 
 /**
- * Result of transitioning a work item.
- */
-export interface WorkItemTransitionResult {
-  readonly id: string;
-  readonly previousStatus: string;
-  readonly newStatus: string;
-  readonly revision: number;
-}
-
-/**
  * Generic work item capability for AI tools.
  *
  * Implementation is injected at bootstrap time (per CAPABILITY_INJECTION).
  * The implementation is responsible for:
  * - Delegating to WorkItemQueryPort and WorkItemCommandPort
- * - Enforcing valid transitions via the transition table
  * - Resolving revision for optimistic concurrency
  */
 export interface WorkItemCapability {
@@ -77,13 +66,6 @@ export interface WorkItemCapability {
    * pagination omit it and the tool reports no `nextCursor`.
    */
   queryPage?(params: WorkItemQueryParams): Promise<WorkItemQueryPage>;
-
-  /** Transition a work item to a new status. */
-  transitionStatus(input: {
-    id: string;
-    toStatus: string;
-    reason?: string;
-  }): Promise<WorkItemTransitionResult>;
 
   /**
    * Patch work item fields (priority, rank, labels, summary).

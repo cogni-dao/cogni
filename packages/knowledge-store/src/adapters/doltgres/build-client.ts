@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/adapters/doltgres/build-client`
+ * Module: `@cogni/operator-knowledge-store/adapters/doltgres/build-client`
  * Purpose: Factory for creating a postgres.js client configured for Doltgres.
  * Scope: Connection factory only. Does not load env vars, manage lifecycle, or acquire session-pinned connections.
  * Invariants:

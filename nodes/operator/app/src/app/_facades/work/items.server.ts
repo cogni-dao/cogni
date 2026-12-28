@@ -37,6 +37,7 @@ import type {
 import {
   composeItemEnvelope,
   judgeMoveSummaries,
+  routeAttribution,
   toWorkItemDto,
   toWorkItemId,
   WorkItemSummarySchema,
@@ -133,9 +134,38 @@ export class WorkItemWriteOutcomeUnknownError extends Error {
  */
 
 export class WorkItemsBusyError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    /** The package's reason for the busy store (task.0162), passed through when the store names one. */
+    readonly reason?: string
+  ) {
     super(message);
     this.name = "WorkItemsBusyError";
+  }
+}
+
+/** A create or patch put a quoted human statement into title, summary or outcome. 400, nothing written. */
+export class WorkItemHumanQuoteForbiddenError extends Error {
+  readonly code = "human_quote_forbidden" as const;
+  constructor(readonly fields: readonly string[]) {
+    super("A work item's title, summary and outcome never quote a human");
+    this.name = "WorkItemHumanQuoteForbiddenError";
+  }
+}
+
+/** The write's attribution broke a rule (a blank actor or a value that would break a commit line). 400, nothing written. */
+export class WriteAttributionInvalidError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WriteAttributionInvalidError";
+  }
+}
+
+/** The operation text holds a line break: caller input, never a host defect. 400, nothing written. */
+export class CommitTextInvalidError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CommitTextInvalidError";
   }
 }
 
@@ -360,7 +390,23 @@ function mapStoreError(e: unknown): unknown {
     return new EntryResolverUnavailableError(message || undefined);
   }
   if (name === "WorkItemsBusyError") {
-    return new WorkItemsBusyError(message);
+    const reason = (e as { reason?: unknown }).reason;
+    return new WorkItemsBusyError(
+      message,
+      typeof reason === "string" ? reason : undefined
+    );
+  }
+  if (name === "WorkItemHumanQuoteForbiddenError") {
+    const fields = (e as { fields?: unknown }).fields;
+    return new WorkItemHumanQuoteForbiddenError(
+      Array.isArray(fields) ? fields.map(String) : []
+    );
+  }
+  if (name === "WriteAttributionInvalidError") {
+    return new WriteAttributionInvalidError(message);
+  }
+  if (name === "CommitTextInvalidError") {
+    return new CommitTextInvalidError(message);
   }
   if (name === "WorkItemRevisionConflictError") {
     const { expectedRevision, currentRevision } = e as {
@@ -453,14 +499,6 @@ async function withItemEnvelope(
     },
     options
   );
-}
-
-function authorTagFromSession(user: {
-  id: string;
-  displayName: string | null;
-}): string {
-  const handle = user.displayName?.trim() || user.id;
-  return `actor:${handle}`;
 }
 
 type StripUndefined<T> = {
@@ -682,7 +720,7 @@ export async function createWorkItem(
         ...(input.scores !== undefined && { scores: input.scores }),
         ...(input.moves !== undefined && { moves: input.moves }),
       },
-      authorTagFromSession(sessionUser)
+      routeAttribution(sessionUser.id)
     );
     return await withMoveReadings(toDto(created));
   } catch (e) {
@@ -706,7 +744,7 @@ export async function patchWorkItem(
         reason: input.reason,
         ...(input.cites !== undefined && { cites: input.cites }),
       },
-      authorTagFromSession(sessionUser)
+      routeAttribution(sessionUser.id)
     );
     if (!patched) throw new WorkItemNotFoundError(input.id);
     return await withMoveReadings(toDto(patched));
@@ -723,7 +761,7 @@ export async function deleteWorkItem(
   try {
     return await container.doltgresWorkItems.delete(
       toWorkItemId(id),
-      authorTagFromSession(sessionUser)
+      routeAttribution(sessionUser.id)
     );
   } catch (e) {
     throw mapStoreError(e);

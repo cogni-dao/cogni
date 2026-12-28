@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/citation-links`
+ * Module: `@cogni/operator-knowledge-store/tests/citation-links`
  * Purpose: Prove bounded direct-edge reads and body-free endpoint projection.
  * Scope: Adapter unit contracts. Does not connect to a database or network.
  * Invariants: FIVE_LINKS_PER_PAGE, DIRECT_EDGES_ONLY, NO_BODY_READS_OR_N_PLUS_ONE.

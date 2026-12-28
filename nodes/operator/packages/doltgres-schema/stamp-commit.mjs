@@ -10,7 +10,7 @@
 //
 // Intentionally .mjs (not .ts) so the migrator image can invoke it with plain
 // `node` — no tsx / drizzle-kit hop. postgres is already in node_modules
-// via @cogni/knowledge-store.
+// via @cogni/operator-knowledge-store.
 //
 // Ships as part of @cogni/operator-doltgres-schema (copied in full by the
 // operator migrator Dockerfile). Not tree-shaken by tsup because it's not an

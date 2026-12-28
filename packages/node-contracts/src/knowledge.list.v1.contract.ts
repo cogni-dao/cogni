@@ -8,7 +8,7 @@
  * Scope: Zod schemas and types for the wire format. Does not contain business logic, I/O, or auth policy.
  * Invariants:
  *   - KNOWLEDGE_READ_REQUIRES_PRINCIPAL (any authenticated principal — session human or bearer agent).
- *   - Response shape mirrors `Knowledge` domain type from `@cogni/knowledge-store`.
+ *   - Response shape mirrors `Knowledge` domain type from `@cogni/operator-knowledge-store`.
  * Side-effects: none
  * Links: https://node-template.cognidao.org/knowledge/knowledge-recall-path
  * @internal

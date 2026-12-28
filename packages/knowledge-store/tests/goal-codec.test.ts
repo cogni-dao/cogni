@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/goal-codec`
+ * Module: `@cogni/operator-knowledge-store/tests/goal-codec`
  * Purpose: Unit coverage for the pure `tags ⇄ Goal` codec — round-trip, the `goalFromRow` projection, and rejection of non-goal / malformed rows.
  * Scope: Pure codec only; does not touch Temporal or a DB.
  * Invariants: CODEC_ROUND_TRIPS, GOAL_REQUIRES_METRIC_STRATEGY

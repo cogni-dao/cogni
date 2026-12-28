@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/tests/gates/provenance.gate`
+ * Module: `@cogni/operator-knowledge-store/tests/gates/provenance.gate`
  * Purpose: Unit coverage for the v0 deterministic provenance gate — known source_type set + source_ref required for external/derived classes.
  * Scope: Pure gate tests; exercises every accept + reject branch including the conservative "unset sourceType passes" default that lets the external-contribution adapter stamp provenance after the gate runs. Does not call any port, Doltgres, or HTTP layer.
  * Invariants: ENTRY_HAS_PROVENANCE

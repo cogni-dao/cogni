@@ -4,7 +4,7 @@
 /**
  * Module: `@cogni/knowledge-base`
  * Purpose: Base knowledge Drizzle schema (the syntropy seed bundle) + seeds inherited by every knowledge-capable node.
- * Scope: Schema definitions and seed data. Does not perform I/O — runtime adapters live in `@cogni/knowledge-store`.
+ * Scope: Schema definitions and seed data. Does not perform I/O — runtime adapters live in `@cogni/operator-knowledge-store`.
  * Invariants: Nodes inherit this base. Domain-specific extensions go in the node's own package.
  * Side-effects: none
  * Links: https://node-template.cognidao.org/knowledge/knowledge-data-plane, https://node-template.cognidao.org/knowledge/knowledge-recall-path

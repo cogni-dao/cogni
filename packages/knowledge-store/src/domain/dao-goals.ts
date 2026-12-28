@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/dao-goals`
+ * Module: `@cogni/operator-knowledge-store/domain/dao-goals`
  * Purpose: Selects the approved DAO goals every AI loop reads.
  * Scope: Pure selection + shape (which rows count). Does not perform I/O; the SQL read lives in the Doltgres adapter's `listActiveGoals`.
  * Invariants:

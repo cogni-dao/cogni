@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2025 Cogni-DAO
 
 /**
- * Module: `@cogni/knowledge-store/domain/knowledge-graph`
+ * Module: `@cogni/operator-knowledge-store/domain/knowledge-graph`
  * Purpose: Assemble the knowledge-graph view model (entry nodes + citation edges) from raw port reads, as one shared pure function every node reuses.
  * Scope: Pure function + view-model types. Does not perform I/O, read env, or import a framework — the caller supplies entries + citations from the port.
  * Invariants:
