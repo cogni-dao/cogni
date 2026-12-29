@@ -451,6 +451,7 @@ function harness(
     clock,
     store,
     payer,
+    probe,
     hs,
     keys,
     log,
@@ -1411,5 +1412,94 @@ describe("review fixes", () => {
     h.hs.calls.length = 0;
     await h.passes(2);
     expect(h.hs.calls).toEqual([]);
+  });
+});
+
+describe("task.5562: substrateAddresses DNS retention and pre-attempt mesh validation", () => {
+  const SHARED_PG = "postgresql://poly@203.0.113.7:5432/poly";
+  const SHARED_DOLT = "postgresql://dolt@203.0.113.7:5435/knowledge";
+
+  it("retains last-known-good non-empty substrateAddresses across DNS error and empty lookup while logging node_mesh_substrate_dns_failed", async () => {
+    const h = harness({
+      bucket: {
+        DATABASE_URL: SHARED_PG,
+        DATABASE_SERVICE_URL:
+          "postgresql://poly_service:pw@203.0.113.7:5432/poly",
+        DATABASE_MIGRATION_URL: "postgresql://m:pw@203.0.113.7:5432/poly",
+        DOLTGRES_URL: SHARED_DOLT,
+      },
+      addresses: ["203.0.113.7"],
+    });
+    await h.seq.reconcileAll(); // resolves and caches ["203.0.113.7"]
+
+    // Transient DNS throw on refresh keeps ["203.0.113.7"] and logs error.
+    h.probe.addresses = "fail";
+    await h.passes(1);
+    // Empty [] response on refresh also keeps ["203.0.113.7"] and logs without error.
+    h.probe.addresses = [];
+    await h.passes(1);
+
+    const dnsWarns = h.log.lines.filter(
+      (l) => l.msg === "node_mesh_substrate_dns_failed"
+    );
+    expect(dnsWarns).toHaveLength(2);
+    expect(dnsWarns[0]?.level).toBe("warn");
+    expect(dnsWarns[0]?.fields).toMatchObject({
+      component: "node-deploy-sequencer",
+      env: "production",
+      step: "mesh_substrate_dns_failed",
+      outcome: "error",
+      host: SUBSTRATE,
+      retainedCount: 1,
+    });
+    expect(dnsWarns[0]?.fields.error).toBeDefined();
+    expect(dnsWarns[1]?.level).toBe("warn");
+    expect(dnsWarns[1]?.fields).toMatchObject({
+      component: "node-deploy-sequencer",
+      env: "production",
+      step: "mesh_substrate_dns_failed",
+      outcome: "empty",
+      host: SUBSTRATE,
+      retainedCount: 1,
+    });
+    expect(dnsWarns[1]?.fields.error).toBeUndefined();
+
+    // Still rebinds both DSNs using the retained address!
+    const a = await deployed(h, "poly");
+    expect(a.mesh?.ports).toEqual([4000, 5432, 5435, 6379, 7233, 30900]);
+    const appEnv = appCreates(h)[0]?.spec.services[0]?.env;
+    expect(appEnv?.DATABASE_URL).toContain("@cogni-substrate:5432/");
+    expect(appEnv?.DOLTGRES_URL).toContain("@cogni-substrate:5435/");
+  });
+
+  it("stepLocked waits unpaid without allocating an attempt when mesh DOLTGRES_URL fails pre-attempt validation", async () => {
+    const h = harness({
+      bucket: {
+        DOLTGRES_URL: SHARED_DOLT,
+      },
+      addresses: "fail",
+    });
+    await h.seq.reconcileAll();
+    const { release } = await h.release("poly");
+
+    for (let i = 0; i < 4; i++) {
+      expect(await h.seq.step(h.key("poly"))).toBe("waiting_dependency");
+    }
+    expect(await h.attempts("poly")).toEqual([]);
+    expect(h.payer.createRequests).toEqual([]);
+    expect(h.log.alerts().filter((a) => a === "release_parked")).toHaveLength(
+      0
+    );
+    const stored = await h.store.getRelease(release.id);
+    expect(stored?.dependencyWait?.reason).toContain("DOLTGRES_URL");
+
+    // Once DNS resolves the VM IP, the same release deploys (vmAddresses was never cached as []).
+    h.probe.addresses = ["203.0.113.7"];
+    expect(await h.seq.step(h.key("poly"))).toBe("driven");
+    const [a] = await h.attempts("poly");
+    expect(a?.phase).toBe("active");
+    expect(appCreates(h)[0]?.spec.services[0]?.env?.DOLTGRES_URL).toContain(
+      "@cogni-substrate:5435/"
+    );
   });
 });

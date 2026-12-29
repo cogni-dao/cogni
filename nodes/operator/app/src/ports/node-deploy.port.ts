@@ -446,10 +446,20 @@ export interface PayerPort {
   }): Promise<void>;
 }
 
+/** Options for `ChainTruthPort.deploymentState`. */
+export interface ChainTruthReadOptions {
+  /**
+   * When true, keep querying fallback endpoints after an `active` answer so a lagging primary
+   * cannot mask a confirmed `closed` or `insufficient_funds` state on another endpoint.
+   */
+  readonly expectClosed?: boolean;
+}
+
 /** Independent chain/Console truth for a deployment, used to cross-check a close and detect loss. */
 export interface ChainTruthPort {
   deploymentState(
-    externalName: string
+    externalName: string,
+    options?: ChainTruthReadOptions
   ): Promise<"active" | "closed" | "insufficient_funds" | "unknown">;
 }
 

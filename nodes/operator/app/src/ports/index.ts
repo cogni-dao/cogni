@@ -345,6 +345,7 @@ export type {
   AttemptRow,
   AttemptStep,
   ChainTruthPort,
+  ChainTruthReadOptions,
   DesiredRow,
   DesiredState,
   DnsOnlyRecordInput,

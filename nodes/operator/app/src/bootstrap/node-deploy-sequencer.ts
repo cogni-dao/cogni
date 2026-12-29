@@ -225,8 +225,16 @@ const payer = new ActuatorPayer({
   token: actuatorToken,
 });
 const probe = new HttpProbe();
+const chainRestUrls = (runtimeEnv.AKASH_REST_URLS ?? "")
+  .split(",")
+  .map((u) => u.trim())
+  .filter(Boolean);
 const chain = runtimeEnv.AKASH_CHAIN_OWNER
-  ? new AkashChainTruth({ owner: runtimeEnv.AKASH_CHAIN_OWNER })
+  ? new AkashChainTruth({
+      owner: runtimeEnv.AKASH_CHAIN_OWNER,
+      ...(chainRestUrls.length > 0 ? { baseUrls: chainRestUrls } : {}),
+      log,
+    })
   : undefined;
 // The org that owns this fleet's nodes' source repos (the canonical fleet is `cogni-dao`). The SAME filter the
 // route applies (`isFleetOwnedRow`): unset admits no remote-source node, so a sequencer that was never told its

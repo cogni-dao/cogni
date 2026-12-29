@@ -19,6 +19,7 @@ import type {
   AttemptRow,
   AttemptStep,
   ChainTruthPort,
+  ChainTruthReadOptions,
   DesiredRow,
   DnsOnlyRecordInput,
   DnsRecord,
@@ -631,7 +632,8 @@ export class FakeChain implements ChainTruthPort {
   >();
   constructor(private readonly payer: FakePayer) {}
   async deploymentState(
-    externalName: string
+    externalName: string,
+    _options?: ChainTruthReadOptions
   ): Promise<"active" | "closed" | "insufficient_funds" | "unknown"> {
     return (
       this.override.get(externalName) ??

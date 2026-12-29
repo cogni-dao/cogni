@@ -575,6 +575,11 @@ export class NodeDeploySequencer {
     string,
     { firstAt: number; lastAt: number }
   >();
+  /** Latest unconfirmed close diagnostics per attempt id (cleared on confirmation). */
+  private readonly closeDiag = new Map<
+    string,
+    { observeState: string; chainState: string; error?: string }
+  >();
   /** HR 8 device window per live mesh attempt id: in memory, so a restart rolls nothing. */
   private readonly deviceWatch = new Map<string, DeviceWatchEntry>();
   /** MESH_WRITES_SERIALIZED: the tail of this lane's Headscale write queue. */
@@ -877,6 +882,20 @@ export class NodeDeploySequencer {
       });
       await this.noteWait(key, release, "mesh_not_ready");
       return "waiting_dependency";
+    }
+    if (transport === "mesh") {
+      try {
+        await this.resolveEnv(key, deployable, "mesh");
+      } catch (error) {
+        if (error instanceof DependencyNotReady) {
+          await this.emit(key, release, undefined, "dependency", "waiting", {
+            reason: error.message,
+          });
+          await this.noteWait(key, release, error.message);
+          return "waiting_dependency";
+        }
+        throw error;
+      }
     }
 
     const attempt = await allocateAttempt(transport);
@@ -3157,6 +3176,7 @@ export class NodeDeploySequencer {
       if (this.closeOverdue(closing))
         await this.alert(key, release, closing, "close_unconfirmed", {
           reason: trimmed,
+          ...this.closeDiagFields(closing),
         });
       return closing;
     }
@@ -3170,8 +3190,10 @@ export class NodeDeploySequencer {
   }
 
   /**
-   * Send the close (`delete`, at most once per `closeConfirmMs`), then ONE confirm read: observe AND
-   * chain truth (when wired) say closed (STEP_NEVER_WAITS). `false` = not confirmed yet: the caller
+   * Observe before re-sending `delete` (at most once per `closeConfirmMs`): skips `delete` when
+   * observe already reports `closed`/`not_found`, and confirms closure when observe AND chain truth
+   * (when wired, `expectClosed: true`) agree (STEP_NEVER_WAITS). On a retry `delete` that succeeds,
+   * re-checks once so same-tick confirmation is preserved. `false` = not confirmed yet: the caller
    * retries on a later tick and alerts only once `closeOverdue`.
    */
   private async closeAndConfirm(a: AttemptRow): Promise<boolean> {
@@ -3179,17 +3201,46 @@ export class NodeDeploySequencer {
     if (!externalName) return true;
     const now = this.d.clock.now();
     const sent = this.closeSentAt.get(a.id);
-    if (!sent || now - sent.lastAt >= this.d.config.closeConfirmMs) {
-      if (!sent && this.closeSentAt.size > 500) this.closeSentAt.clear(); // bounded; a reset only delays
-      this.closeSentAt.set(a.id, {
-        firstAt: sent?.firstAt ?? now,
-        lastAt: now,
-      });
-      await this.sendClose(a.cogniKey, externalName);
+    if (sent) {
+      const check = await this.checkClose(a, true);
+      if (check.closed) {
+        this.closeSentAt.delete(a.id);
+        this.closeDiag.delete(a.id);
+        return true;
+      }
+      this.setCloseDiag(a.id, check);
+      if (now - sent.lastAt >= this.d.config.closeConfirmMs) {
+        sent.lastAt = now;
+        if (
+          check.observeState !== "closed" &&
+          check.observeState !== "not_found" &&
+          (await this.sendClose(a.cogniKey, externalName))
+        ) {
+          const after = await this.checkClose(a, true);
+          if (after.closed) {
+            this.closeSentAt.delete(a.id);
+            this.closeDiag.delete(a.id);
+            return true;
+          }
+          this.setCloseDiag(a.id, after);
+        }
+      }
+      return false;
     }
-    if (!(await this.isClosed(a, true))) return false;
-    this.closeSentAt.delete(a.id);
-    return true;
+    if (this.closeSentAt.size > 500) {
+      this.closeSentAt.clear(); // bounded; a reset only delays
+      this.closeDiag.clear();
+    }
+    this.closeSentAt.set(a.id, { firstAt: now, lastAt: now });
+    await this.sendClose(a.cogniKey, externalName);
+    const check = await this.checkClose(a, true);
+    if (check.closed) {
+      this.closeSentAt.delete(a.id);
+      this.closeDiag.delete(a.id);
+      return true;
+    }
+    this.setCloseDiag(a.id, check);
+    return false;
   }
 
   /** True once this runner sent `a`'s close at least `closeConfirmMs` ago and it is still unconfirmed. */
@@ -3204,45 +3255,105 @@ export class NodeDeploySequencer {
   private async sendClose(
     cogniKey: string,
     externalName: string
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       await this.d.payer.delete({ cogniKey, externalName });
+      return true;
     } catch (error) {
-      if (!(error instanceof PayerError && error.code === "not_found")) {
-        this.d.log.warn(
-          {
-            component: "node-deploy-sequencer",
-            cogniKey,
-            dseq: externalName,
-            error: errText(error),
-          },
-          "node_deploy_close_delete_failed"
-        );
-      }
+      if (error instanceof PayerError && error.code === "not_found")
+        return true;
+      this.d.log.warn(
+        {
+          component: "node-deploy-sequencer",
+          cogniKey,
+          dseq: externalName,
+          error: errText(error),
+        },
+        "node_deploy_close_delete_failed"
+      );
+      return false;
     }
   }
 
-  /** observe says closed (or unknown handle) AND, when `strict`, chain truth agrees. */
-  private async isClosed(a: AttemptRow, strict = false): Promise<boolean> {
-    if (!a.externalName) return true;
-    let closedByObserve = false;
+  private async checkClose(
+    a: AttemptRow,
+    strict = false
+  ): Promise<{
+    closed: boolean;
+    observeState: string;
+    chainState: string;
+    error?: string;
+  }> {
+    if (!a.externalName)
+      return { closed: true, observeState: "none", chainState: "skipped" };
+    let observeState = "unknown";
     try {
       const obs = await this.d.payer.observe({
         cogniKey: a.cogniKey,
         externalName: a.externalName,
       });
-      closedByObserve = obs.found === false || obs.resource?.state === "closed";
-    } catch {
-      return false;
+      observeState = obs.found
+        ? (obs.resource?.state ?? "unknown")
+        : "not_found";
+    } catch (error) {
+      return {
+        closed: false,
+        observeState: "error",
+        chainState: "skipped",
+        error: errText(error),
+      };
     }
-    if (!closedByObserve) return false;
-    if (!strict || !this.d.chain) return true;
+    const closedByObserve =
+      observeState === "not_found" || observeState === "closed";
+    if (!closedByObserve)
+      return { closed: false, observeState, chainState: "skipped" };
+    if (!strict || !this.d.chain)
+      return { closed: true, observeState, chainState: "skipped" };
     try {
-      const truth = await this.d.chain.deploymentState(a.externalName);
-      return truth === "closed" || truth === "insufficient_funds";
-    } catch {
-      return false;
+      const truth = await this.d.chain.deploymentState(a.externalName, {
+        expectClosed: true,
+      });
+      return {
+        closed: truth === "closed" || truth === "insufficient_funds",
+        observeState,
+        chainState: truth,
+      };
+    } catch (error) {
+      return {
+        closed: false,
+        observeState,
+        chainState: "error",
+        error: errText(error),
+      };
     }
+  }
+
+  private setCloseDiag(
+    attemptId: string,
+    check: { observeState: string; chainState: string; error?: string }
+  ): void {
+    if (!this.closeDiag.has(attemptId) && this.closeDiag.size > 500)
+      this.closeDiag.clear();
+    this.closeDiag.set(attemptId, {
+      observeState: check.observeState,
+      chainState: check.chainState,
+      ...(check.error !== undefined ? { error: check.error } : {}),
+    });
+  }
+
+  private closeDiagFields(a: AttemptRow): Record<string, unknown> {
+    const diag = this.closeDiag.get(a.id);
+    if (!diag) return {};
+    return {
+      observeState: diag.observeState,
+      chainState: diag.chainState,
+      ...(diag.error !== undefined ? { closeError: diag.error } : {}),
+    };
+  }
+
+  /** observe says closed (or unknown handle) AND, when `strict`, chain truth agrees. */
+  private async isClosed(a: AttemptRow, strict = false): Promise<boolean> {
+    return (await this.checkClose(a, strict)).closed;
   }
 
   // ---- janitor: retention + unconfirmed closes ------------------------------------------------
@@ -3343,7 +3454,13 @@ export class NodeDeploySequencer {
             owner &&
             age >= effectiveRetainMs + this.d.config.closeAlertMs
           ) {
-            await this.alert(key, owner, a, "close_unconfirmed");
+            await this.alert(
+              key,
+              owner,
+              a,
+              "close_unconfirmed",
+              this.closeDiagFields(a)
+            );
           }
           continue;
         }
@@ -3357,7 +3474,13 @@ export class NodeDeploySequencer {
               verified: true,
             });
         } else if (owner && this.closeOverdue(a)) {
-          await this.alert(key, owner, a, "close_unconfirmed");
+          await this.alert(
+            key,
+            owner,
+            a,
+            "close_unconfirmed",
+            this.closeDiagFields(a)
+          );
         }
       }
     }
@@ -3448,6 +3571,7 @@ export class NodeDeploySequencer {
     if (this.closeOverdue(a))
       await this.alert(key, release, a, "close_unconfirmed", {
         reason: "stopped",
+        ...this.closeDiagFields(a),
       });
     return false;
   }
@@ -3602,6 +3726,7 @@ export class NodeDeploySequencer {
     if (this.closeOverdue(a))
       await this.alert(key, release, a, "close_unconfirmed", {
         reason: "destroy",
+        ...this.closeDiagFields(a),
       });
     return false;
   }
@@ -3637,38 +3762,82 @@ export class NodeDeploySequencer {
     if (!externalName) return "pending";
     const now = this.d.clock.now();
     const sent = this.closeSentAt.get(a.id);
-    if (!sent || now - sent.lastAt >= this.d.config.closeConfirmMs) {
-      if (!sent && this.closeSentAt.size > 500) this.closeSentAt.clear();
-      this.closeSentAt.set(a.id, {
-        firstAt: sent?.firstAt ?? now,
-        lastAt: now,
-      });
-      try {
-        await this.d.payer.delete({
-          cogniKey: a.cogniKey,
-          externalName,
-          destroyRetainedData: true,
-        });
-      } catch (error) {
-        if (error instanceof PayerError && error.code === "invalid_request") {
-          this.closeSentAt.delete(a.id);
-          return "refused";
-        }
-        if (!(error instanceof PayerError && error.code === "not_found"))
-          this.d.log.warn(
-            {
-              component: "node-deploy-sequencer",
-              cogniKey: a.cogniKey,
-              dseq: externalName,
-              error: errText(error),
-            },
-            "node_deploy_close_delete_failed"
-          );
+    if (sent) {
+      const check = await this.checkClose(a, true);
+      if (check.closed) {
+        this.closeSentAt.delete(a.id);
+        this.closeDiag.delete(a.id);
+        return "closed";
       }
+      this.setCloseDiag(a.id, check);
+      if (now - sent.lastAt >= this.d.config.closeConfirmMs) {
+        sent.lastAt = now;
+        if (
+          check.observeState !== "closed" &&
+          check.observeState !== "not_found"
+        ) {
+          const outcome = await this.sendDestroy(a, externalName);
+          if (outcome === "refused") return "refused";
+          if (outcome === "sent") {
+            const after = await this.checkClose(a, true);
+            if (after.closed) {
+              this.closeSentAt.delete(a.id);
+              this.closeDiag.delete(a.id);
+              return "closed";
+            }
+            this.setCloseDiag(a.id, after);
+          }
+        }
+      }
+      return "pending";
     }
-    if (!(await this.isClosed(a, true))) return "pending";
-    this.closeSentAt.delete(a.id);
-    return "closed";
+    if (this.closeSentAt.size > 500) {
+      this.closeSentAt.clear();
+      this.closeDiag.clear();
+    }
+    this.closeSentAt.set(a.id, { firstAt: now, lastAt: now });
+    const outcome = await this.sendDestroy(a, externalName);
+    if (outcome === "refused") return "refused";
+    const check = await this.checkClose(a, true);
+    if (check.closed) {
+      this.closeSentAt.delete(a.id);
+      this.closeDiag.delete(a.id);
+      return "closed";
+    }
+    this.setCloseDiag(a.id, check);
+    return "pending";
+  }
+
+  private async sendDestroy(
+    a: AttemptRow,
+    externalName: string
+  ): Promise<"sent" | "failed" | "refused"> {
+    try {
+      await this.d.payer.delete({
+        cogniKey: a.cogniKey,
+        externalName,
+        destroyRetainedData: true,
+      });
+      return "sent";
+    } catch (error) {
+      if (error instanceof PayerError && error.code === "invalid_request") {
+        this.closeSentAt.delete(a.id);
+        this.closeDiag.delete(a.id);
+        return "refused";
+      }
+      if (error instanceof PayerError && error.code === "not_found")
+        return "sent";
+      this.d.log.warn(
+        {
+          component: "node-deploy-sequencer",
+          cogniKey: a.cogniKey,
+          dseq: externalName,
+          error: errText(error),
+        },
+        "node_deploy_close_delete_failed"
+      );
+      return "failed";
+    }
   }
 
   // -------------------------------------------------------------------------------------------
@@ -3690,7 +3859,7 @@ export class NodeDeploySequencer {
 
   /**
    * The lane VM host's addresses through the probe's DNS path, read once per mesh pass and on first use.
-   * A failed or absent lookup is `[]`: only the host NAME then matches, so no DSN is rebound (fail safe).
+   * Never overwrites non-empty last-known-good addresses and never caches `[]` (fail safe on boot and refresh).
    */
   private async substrateAddresses(
     refresh = false
@@ -3698,15 +3867,40 @@ export class NodeDeploySequencer {
     if (this.vmAddresses && !refresh) return this.vmAddresses;
     const host = this.d.runtime?.substrateHost;
     const resolve = this.d.probe.resolveAddresses?.bind(this.d.probe);
-    let addresses: readonly string[] = [];
-    if (host && resolve)
-      try {
-        addresses = await resolve(host);
-      } catch {
-        addresses = [];
+    if (!host || !resolve) return this.vmAddresses ?? [];
+    try {
+      const addresses = await resolve(host);
+      if (addresses.length > 0) {
+        this.vmAddresses = addresses;
+        return addresses;
       }
-    this.vmAddresses = addresses;
-    return addresses;
+      await this.meshEvent(
+        "warn",
+        "node_mesh_substrate_dns_failed",
+        undefined,
+        undefined,
+        {
+          outcome: "empty",
+          host,
+          retainedCount: this.vmAddresses?.length ?? 0,
+        }
+      );
+      return this.vmAddresses ?? [];
+    } catch (error) {
+      await this.meshEvent(
+        "warn",
+        "node_mesh_substrate_dns_failed",
+        undefined,
+        undefined,
+        {
+          outcome: "error",
+          host,
+          retainedCount: this.vmAddresses?.length ?? 0,
+          error: errText(error),
+        }
+      );
+      return this.vmAddresses ?? [];
+    }
   }
 
   /** A drain lane has work while any mesh attempt is live or still holds a Secret. */
@@ -4417,6 +4611,7 @@ export class NodeDeploySequencer {
         if (this.closeOverdue(cur))
           await this.alert(key, release, cur, "close_unconfirmed", {
             why: MESH_DEVICE_ABSENT,
+            ...this.closeDiagFields(cur),
           });
         return false;
       }
@@ -4566,6 +4761,7 @@ export class NodeDeploySequencer {
         if (this.closeOverdue(active))
           await this.alert(key, release, active, "close_unconfirmed", {
             why: "proof_failed_15m",
+            ...this.closeDiagFields(active),
           });
         return "unhealthy_waiting";
       }
