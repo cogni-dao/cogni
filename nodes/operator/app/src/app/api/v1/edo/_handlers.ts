@@ -420,8 +420,8 @@ export async function handleDecide(
 
 const CHAIN_DIRECTIONS = new Set(["out", "in", "both"] as const);
 type ChainDir = "out" | "in" | "both";
-const CHAIN_MAX_DEPTH = 10;
-const CHAIN_DEFAULT_DEPTH = 5;
+const CHAIN_MAX_DEPTH = 5;
+const CHAIN_DEFAULT_DEPTH = 2;
 
 export async function handleChainGet(
   request: Request,
@@ -461,6 +461,7 @@ export async function handleChainGet(
   const edo = getContainer().edoCapability;
   const log = getContainer().log;
   try {
+    // @cogni-dao/knowledge-store@0.45.0 GetChainParams accepts only { rootId, direction?, maxDepth? } (no AbortSignal).
     const result = await edo.getChain({ rootId, direction, maxDepth });
     log.info(
       {

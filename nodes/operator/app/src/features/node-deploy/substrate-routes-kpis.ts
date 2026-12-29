@@ -3,9 +3,9 @@
 
 /**
  * Module: `@features/node-deploy/substrate-routes-kpis`
- * Purpose: The goal-metric calculator that turns red when a node's work-item or knowledge routes refuse agents
- *   (task.5543): `fleet.substrate-routes@1` counts the serving node-app lanes of one env whose `work.items.*` and
- *   `knowledge.*` routes answered too many 5xx over the last 15 minutes. The goal binding (`breach: failing`) is the
+ * Purpose: The goal-metric calculator that turns red when a node's work-item, knowledge, or EDO routes refuse agents
+ *   (task.5543, task.5559): `fleet.substrate-routes@1` counts the serving node-app lanes of one env whose `work.items.*`,
+ *   `knowledge.*`, and `edo.*` routes answered too many 5xx over the last 15 minutes. The goal binding (`breach: failing`) is the
  *   alert; there is no Grafana rule (CEO, #3190). Design: fleet-uptime-metrics-design D6.
  * Scope: Pure classification and the calculator object. IO is the injected release-store lane read and the
  *   injected `queryInstant` of `MetricsQueryPort`, both called through `ctx.read`.
@@ -15,7 +15,7 @@
  *   - FAILING_NEEDS_TRAFFIC: a lane fails only when its substrate requests total at least MIN_TOTAL, at least
  *     MIN_FAILURES are 5xx, and the 5xx share is at least MIN_SHARE. A lane with no substrate traffic is not failing:
  *     no agent was refused. A dead lane is `fleet.lanes-down@1`'s job.
- *   - ROUTES_ARE_STORES: only `work.items.*` and `knowledge.*` count. `cognition.*` bundle reads would dilute the
+ *   - ROUTES_ARE_STORES: only `work.items.*`, `knowledge.*`, and `edo.*` count. `cognition.*` bundle reads would dilute the
  *     share (43 poly windows on 2026-12-12..19).
  *   - UNKNOWN_IS_A_RESULT: no Mimir reader, a store or Mimir failure, a truncated read or zero lanes is an incomplete
  *     sample with a reason, never 0 and never a pass.
@@ -59,7 +59,7 @@ const paramsSchema = z.strictObject({
 
 /** 15-minute substrate request counts per lane and status bucket (`2xx`..`5xx`). */
 export const substrateRoutesQuery = (env: string): string =>
-  `sum by (node, env, workload, status) (increase(http_requests_total{job="node-lanes",env="${env}",route=~"work\\\\.items\\\\..*|knowledge\\\\..*"}[${WINDOW}]))`;
+  `sum by (node, env, workload, status) (increase(http_requests_total{job="node-lanes",env="${env}",route=~"work\\\\.items\\\\..*|knowledge\\\\..*|edo\\\\..*"}[${WINDOW}]))`;
 
 export interface SubstrateLaneCounts {
   readonly lane: LaneMetricsLane;
