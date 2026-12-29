@@ -15,6 +15,7 @@
 # Source events (operator node-deploy sequencer, Loki {env,service="sequencer"}):
 #   msg="node_deploy_alert"           outcome=release_parked (re-logged every 10m while parked)
 #   msg="node_deploy_alert"           outcome=edge_restore_failed (re-logged every 10m while the restore fails)
+#   msg="node_deploy_alert"           outcome=close_unconfirmed (re-logged every 10m while a lease close stays unconfirmed)
 #   msg="node_deploy_alert"           outcome=account_unfunded (the Console account is out of funds; first refusal, then every 10m)
 #   msg="node_deploy_provider_strike" outcome=proof_timeout | same_provider_as_blue
 #   msg="node_deploy_sequencer_leader"            acquisition + a 1/min heartbeat {heartbeat:true}
@@ -206,5 +207,37 @@ groups:
         annotations:
           summary: "The Akash Console account is out of funds: every node-deploy create is refused HTTP 402 insufficient_balance and waits unpaid (no attempt fails, no release parks). Top up the Console managed-wallet account; the held releases land by themselves on the next probe. The node_deploy_alert line carries affectedWorkloads and unfundedSince; GET /api/v1/deploy/workloads shows waitReason 'Akash account unfunded since <time>' per release."
         labels: { severity: critical, plane: node-deploy }
+        noDataState: OK
+        execErrState: Alerting
+
+      # A lease close or self-hold stayed unconfirmed (task.5563). Emitted across failed `closing`
+      # attempts, `retiring` drains (after effectiveRetainMs + closeAlertMs), `active` replacements,
+      # stopped apps, retained `destroy` calls, and `self_hold_wait_exceeded` waits. Re-logged every
+      # 10m while active, so a 15m window keeps the rule firing until the condition clears. Note:
+      # `deploy.closing-stuck@1` tracks attempts in `phase = 'closing'` only (not retiring/active/self-hold).
+      - uid: node-deploy-close-unconfirmed
+        title: Node deploy close UNCONFIRMED — lease close or wait stalled
+        condition: THRESHOLD
+        for: 0s
+        data:
+          - refId: COUNT
+            datasourceUid: grafanacloud-logs
+            relativeTimeRange: { from: 900, to: 0 }
+            model:
+              datasource: { type: loki, uid: grafanacloud-logs }
+              expr: 'sum by (env, nodeId, workload) (count_over_time({env="production",service="sequencer"} | json | msg="node_deploy_alert" | outcome="close_unconfirmed" [15m]))'
+              queryType: instant
+              refId: COUNT
+          - refId: THRESHOLD
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: COUNT
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+              refId: THRESHOLD
+        annotations:
+          summary: "Node {{ $labels.nodeId }} workload {{ $labels.workload }} ({{ $labels.env }}): close_unconfirmed alert fired (covering closing, retiring, active, stopped, destroy, and self_hold_wait_exceeded paths). Inspect dseq, releaseId, attempt, reason/why, and elapsedMs on node_deploy_alert (plus node_deploy_close_delete_failed.error, and observeState/chainState/closeError on close-confirmation alerts once task.5562 ships). Check GET /api/v1/deploy/workloads and deploy.closing-stuck@1 (phase='closing' only)."
+        labels: { severity: warning, plane: node-deploy }
         noDataState: OK
         execErrState: Alerting

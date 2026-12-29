@@ -112,6 +112,11 @@ function source(input: {
       truncated: false,
       asOf: new Date(NOW),
     }),
+    closingAttempts: async () => ({
+      rows: [],
+      truncated: false,
+      asOf: new Date(NOW),
+    }),
     servingLanes: async ({ maxRows }: { maxRows: number }) => {
       src.laneReads++;
       return {

@@ -131,6 +131,11 @@ function fakes(f: Fakes) {
     retiredDrains: async () => {
       throw new Error("not used");
     },
+    closingAttempts: async () => ({
+      rows: [],
+      truncated: false,
+      asOf: new Date(NOW),
+    }),
     probe: async () => {
       throw new Error("not used");
     },

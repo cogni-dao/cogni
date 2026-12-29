@@ -28,6 +28,7 @@
 
 import type { PendingQuery, Row, Sql } from "postgres";
 import type {
+  DeliveryClosingAttemptFacts,
   DeliveryDrainFacts,
   DeliveryKpiSourcePort,
   DeliveryLaneFacts,
@@ -236,6 +237,48 @@ export class DeliveryKpiSource implements DeliveryKpiSourcePort {
         retiringAt: date(r.retiring_at),
         retiredAt: date(r.retired_at),
         stopped: r.stopped === true,
+      }));
+    return {
+      rows: facts,
+      truncated: rows.length > input.maxRows,
+      asOf: this.clock(),
+    };
+  }
+
+  async closingAttempts(input: {
+    readonly scope: DeliveryScope;
+    readonly maxRows: number;
+    readonly signal: AbortSignal;
+  }) {
+    const s = this.sql;
+    const rows = await cancellable(
+      s`
+        SELECT a.id, a.release_id, r.node_id, r.env, r.workload, a.attempt,
+          a.external_name, a.provider, a.updated_at, a.created_at, a.error
+        FROM node_workload_attempts a
+        JOIN node_workload_releases r ON r.id = a.release_id
+        WHERE a.phase = 'closing'
+          ${this.scopeSql("r", { nodeId: input.scope.nodeId, env: input.scope.env })}
+        ORDER BY a.updated_at ASC, a.id ASC
+        LIMIT ${input.maxRows + 1}
+      `,
+      input.signal
+    );
+    const facts: DeliveryClosingAttemptFacts[] = rows
+      .slice(0, input.maxRows)
+      .map((r) => ({
+        attemptId: String(r.id),
+        releaseId: String(r.release_id),
+        nodeId: String(r.node_id),
+        env: String(r.env),
+        workload: String(r.workload),
+        attempt: Number(r.attempt),
+        externalName:
+          r.external_name == null ? undefined : String(r.external_name),
+        provider: r.provider == null ? undefined : String(r.provider),
+        updatedAt: new Date(r.updated_at as string | Date),
+        createdAt: new Date(r.created_at as string | Date),
+        error: r.error == null ? undefined : String(r.error),
       }));
     return {
       rows: facts,
