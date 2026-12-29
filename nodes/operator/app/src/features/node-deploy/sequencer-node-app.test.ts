@@ -56,7 +56,7 @@ import {
   NodeDeploySequencer,
   type SequencerConfig,
 } from "./sequencer";
-import { toPayerSpec } from "./spec";
+import { publicHostOf, toPayerSpec } from "./spec";
 import { TEST_ENV_ENV, testEnvSpec } from "./test-env";
 import {
   canaryApp,
@@ -4176,6 +4176,101 @@ describe("multi-host aliases in sequencer (task.5555)", () => {
     expect(h.payer.createRequests).toHaveLength(0);
     expect(JSON.stringify(h.log.lines)).toContain(
       "APP_ALIAS_HOSTS is reserved"
+    );
+  });
+
+  it("resolves route bindings into the payer env from the same hosts the edge routes (task.5560)", async () => {
+    const h = polyHarness();
+    const k = h.key(POLY_ID, "poly");
+    await h.store.recordRelease({
+      ...k,
+      sourceSha: SHA_1,
+      spec: polySpec([ALIAS], {
+        routeBindings: [
+          { env: "PUBLIC_HOST", output: "host" },
+          { env: "ALIAS_HOSTS", output: "aliasHosts" },
+          { env: "APP_ALIAS_HOSTS", output: "aliasHosts" },
+        ],
+      }),
+      createdBy: "user:test",
+    });
+    await h.seq.step(k);
+    expect(h.payer.createRequests).toHaveLength(1);
+    const env = h.payer.createRequests[0]?.spec.services[0]?.env;
+    expect(env?.PUBLIC_HOST).toBe(PRIMARY);
+    expect(env?.ALIAS_HOSTS).toBe(ALIAS);
+    expect(env?.APP_ALIAS_HOSTS).toBe(ALIAS);
+    expect(env?.APP_BASE_URL).toBe(`https://${PRIMARY}`);
+  });
+
+  it("a te<6 letters> test env copied from an app with route bindings gets its own host and no alias key", async () => {
+    const h = polyHarness({ environment: TEST_ENV_ENV });
+    const k: WorkloadKey = {
+      nodeId: POLY_ID,
+      env: TEST_ENV_ENV,
+      workload: "teabcdef",
+    };
+    const teSpec = testEnvSpec(
+      polySpec(["poly-us-test.cognidao.org"], {
+        expose: {
+          http: {
+            host: "poly-test.cognidao.org",
+            aliasHosts: ["poly-us-test.cognidao.org"],
+          },
+        },
+        routeBindings: [
+          { env: "PUBLIC_HOST", output: "host" },
+          { env: "ALIAS_HOSTS", output: "aliasHosts" },
+        ],
+      }),
+      { key: "teabcdef", slug: "poly", binding: WORKLOAD_ZONE }
+    );
+    await h.store.recordRelease({
+      ...k,
+      sourceSha: SHA_1,
+      spec: teSpec,
+      createdBy: "user:test",
+    });
+    await h.seq.step(k);
+    expect(h.payer.createRequests).toHaveLength(1);
+    const env = h.payer.createRequests[0]?.spec.services[0]?.env;
+    expect(env?.PUBLIC_HOST).toBe(publicHostOf(teSpec));
+    expect(env).not.toHaveProperty("ALIAS_HOSTS");
+    expect(env).not.toHaveProperty("APP_ALIAS_HOSTS");
+  });
+
+  it("refuses a route binding onto an operator-owned key before any paid create", async () => {
+    const h = polyHarness();
+    const k = h.key(POLY_ID, "poly");
+    await h.store.recordRelease({
+      ...k,
+      sourceSha: SHA_1,
+      spec: polySpec(undefined, {
+        routeBindings: [{ env: "DOMAIN", output: "host" }],
+      }),
+      createdBy: "user:test",
+    });
+    expect(await h.seq.step(k)).toBe("waiting_dependency");
+    expect(h.payer.createRequests).toHaveLength(0);
+    expect(JSON.stringify(h.log.lines)).toContain("route binding refused");
+  });
+
+  it("a lane without the node-app runtime waits instead of dropping its route bindings", async () => {
+    const h = polyHarness();
+    const k = h.key(OPERATOR_NODE_ID, "canary");
+    await h.store.recordRelease({
+      ...k,
+      sourceSha: SHA_1,
+      spec: canaryApp({
+        expose: { http: { host: PUBLIC_HOST } },
+        routeBindings: [{ env: "PUBLIC_HOST", output: "host" }],
+      }),
+      createdBy: "user:test",
+    });
+    expect(await h.seq.step(k)).toBe("waiting_dependency");
+    expect(h.payer.createRequests).toHaveLength(0);
+    expect(JSON.stringify(h.log.lines)).toContain(
+      "route bindings need the node-app runtime"
     );
   });
 });

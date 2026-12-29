@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0
 // SPDX-FileCopyrightText: 2026 Cogni-DAO
 
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: Score `${resources...}` placeholders are literal manifest text
+
 import { readdirSync, readFileSync } from "node:fs";
 import { COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS } from "@cogni/repo-spec";
 import { describe, expect, it } from "vitest";
@@ -21,11 +23,13 @@ import {
   nodeAppEnv,
   nodeAppSecretKeys,
   nodeAppSubstrateBinding,
+  routeBindingRefusal,
   runtimeOwnedEnvKeys,
   workerEnv,
 } from "./node-app-env";
 import { toPayerSpec } from "./spec";
 import { SUBSTRATE_PORT_SET, SUBSTRATE_PORTS } from "./substrate-ports";
+import { TEST_ENV_LABEL_ENV } from "./test-env";
 import { canaryApp } from "./testing";
 
 const SHA = "a".repeat(40);
@@ -1219,5 +1223,149 @@ describe("alias hosts env injection (APP_ALIAS_HOSTS, CD2)", () => {
       SAFE_FLAG: "1",
       RELEASE_SHA: SHA,
     });
+  });
+});
+
+describe("route bindings ${resources.<route>.host|aliasHosts} (task.5560, CD2)", () => {
+  const hosts = {
+    production: [
+      "poly.cognidao.org",
+      ["poly-us.cognidao.org", "poly-eu.cognidao.org"],
+    ],
+    preview: ["poly-preview.cognidao.org", ["poly-us-preview.cognidao.org"]],
+    "candidate-a": ["poly-test.cognidao.org", ["poly-us-test.cognidao.org"]],
+  } as const;
+  const routeBindings = [
+    { env: "PUBLIC_HOST", output: "host" },
+    { env: "ALIAS_HOSTS", output: "aliasHosts" },
+  ] as const;
+
+  it("resolves host and aliasHosts from the same hosts the payer routes, in every env", () => {
+    for (const [env, [publicHost, aliasHosts]] of Object.entries(hosts)) {
+      const e = nodeAppEnv({
+        ...base,
+        env,
+        publicHost,
+        aliasHosts,
+        routeBindings,
+        secrets: profileBucket(),
+      });
+      expect(e.PUBLIC_HOST).toBe(publicHost);
+      expect(e.ALIAS_HOSTS).toBe(aliasHosts.join(","));
+      expect(e.APP_BASE_URL).toBe(`https://${publicHost}`);
+      // Deprecated implicit fallback (task.5561 removes it): still present while no binding names it.
+      expect(e.APP_ALIAS_HOSTS).toBe(aliasHosts.join(","));
+    }
+  });
+
+  it("a te<6 letters> test env (no aliases) gets its own host and omits the aliasHosts key", () => {
+    const e = nodeAppEnv({
+      ...base,
+      env: "candidate-a",
+      publicHost: "poly-teabcdef-test.cognidao.org",
+      routeBindings: [
+        ...routeBindings,
+        { env: "APP_ALIAS_HOSTS", output: "aliasHosts" },
+      ],
+      testEnv: true,
+      secrets: profileBucket(),
+    });
+    expect(e.PUBLIC_HOST).toBe("poly-teabcdef-test.cognidao.org");
+    expect(e).not.toHaveProperty("ALIAS_HOSTS");
+    expect(e).not.toHaveProperty("APP_ALIAS_HOSTS");
+  });
+
+  it("an APP_ALIAS_HOSTS route binding replaces the deprecated fallback with the same value", () => {
+    const aliasHosts = ["poly-us.cognidao.org"];
+    const bound = nodeAppEnv({
+      ...base,
+      aliasHosts,
+      routeBindings: [{ env: "APP_ALIAS_HOSTS", output: "aliasHosts" }],
+      secrets: profileBucket(),
+    });
+    const implicit = nodeAppEnv({
+      ...base,
+      aliasHosts,
+      secrets: profileBucket(),
+    });
+    expect(bound).toEqual(implicit);
+  });
+
+  it("drops a forged bucket value for a bound key, and a single-host app without bindings is unchanged", () => {
+    const stock = nodeAppEnv({ ...base, secrets: profileBucket() });
+    expect(
+      nodeAppEnv({ ...base, routeBindings: [], secrets: profileBucket() })
+    ).toEqual(stock);
+    const e = nodeAppEnv({
+      ...base,
+      aliasHosts: [],
+      routeBindings: [{ env: "ALIAS_HOSTS", output: "aliasHosts" }],
+      secrets: { ...profileBucket(), ALIAS_HOSTS: "evil.example" },
+    });
+    expect(e).not.toHaveProperty("ALIAS_HOSTS");
+  });
+
+  it("refuses a binding onto an operator-owned, secret, test-env or state-bound key, or a duplicate", () => {
+    for (const env of [
+      "DOMAIN",
+      "NEXTAUTH_URL",
+      "APP_BASE_URL",
+      "MIGRATION_DIVERGENCE",
+      "MIGRATION_RESET_REQUEST_ID",
+      "COGNI_EXCLUSIVE_EPOCH",
+      "COGNI_EXCLUSIVE_MODE",
+      "METRICS_TOKEN",
+      "PROMETHEUS_READ_PASSWORD",
+      "COGNI_WORKLOAD_TOKEN",
+      "LOKI_PUSH_PASSWORD",
+      "RELEASE_SHA",
+      "DATABASE_URL",
+      "COGNI_TEST_ENV",
+      TEST_ENV_LABEL_ENV,
+    ]) {
+      expect(
+        routeBindingRefusal({ env, output: "host" }, PROFILE_KEYS)
+      ).toBeDefined();
+      expect(() =>
+        nodeAppEnv({
+          ...base,
+          routeBindings: [{ env, output: "host" }],
+          secrets: profileBucket(),
+        })
+      ).toThrow(/route binding refused/);
+    }
+    expect(
+      routeBindingRefusal(
+        { env: "APP_ALIAS_HOSTS", output: "host" },
+        PROFILE_KEYS
+      )
+    ).toBeDefined();
+    expect(
+      routeBindingRefusal(
+        { env: "APP_ALIAS_HOSTS", output: "aliasHosts" },
+        PROFILE_KEYS
+      )
+    ).toBeUndefined();
+    expect(
+      routeBindingRefusal({ env: "PUBLIC_HOST", output: "host" }, PROFILE_KEYS)
+    ).toBeUndefined();
+    expect(() =>
+      nodeAppEnv({
+        ...base,
+        routeBindings: [
+          { env: "PUBLIC_HOST", output: "host" },
+          { env: "PUBLIC_HOST", output: "host" },
+        ],
+        secrets: profileBucket(),
+      })
+    ).toThrow(/route binding refused/);
+    expect(() =>
+      nodeAppEnv({
+        ...base,
+        routeBindings: [{ env: "SHOP_DB", output: "host" }],
+        boundEnvNames: ["SHOP_DB"],
+        secrets: profileBucket(),
+      })
+    ).toThrow(/route binding refused/);
   });
 });

@@ -1373,11 +1373,18 @@ export class NodeDeploySequencer {
     | undefined
   > {
     const rt = this.d.runtime;
+    // ROUTE_BINDINGS (task.5560): only the node-app env resolves route bindings; a lane without it waits, never drops them.
+    const unresolvedRouteBindings = release.spec.routeBindings?.length
+      ? new DependencyNotReady(
+          "route bindings need the node-app runtime; this lane has none"
+        )
+      : undefined;
     if (!rt) {
       if (release.spec.companions?.length)
         throw new DependencyNotReady(
           "private companions require scoped runtime secrets"
         );
+      if (unresolvedRouteBindings) throw unresolvedRouteBindings;
       return undefined;
     }
     const w = release.spec;
@@ -1386,7 +1393,10 @@ export class NodeDeploySequencer {
       throw new DependencyNotReady(
         `node ${key.nodeId} is not in this operator image's catalog; its runtime env and placement cannot be resolved`
       );
-    if (entry.slug === OPERATOR_NODE_SLUG) return undefined;
+    if (entry.slug === OPERATOR_NODE_SLUG) {
+      if (unresolvedRouteBindings) throw unresolvedRouteBindings;
+      return undefined;
+    }
     const publicHost = publicHostOf(w);
     if (!publicHost)
       throw new DependencyNotReady(
@@ -1407,6 +1417,7 @@ export class NodeDeploySequencer {
       ...(declaredCountries ?? policy.requiredCountryCodes),
     ];
     if (w.runtimeProfile === "worker") {
+      if (unresolvedRouteBindings) throw unresolvedRouteBindings;
       // WORKER_GETS_ITS_OWN_SECRETS_ONLY (task.5272): no node-app profile, no substrate, no database.
       let workerBucket: Readonly<Record<string, string>>;
       try {
@@ -1498,6 +1509,7 @@ export class NodeDeploySequencer {
           sourceSha: release.sourceSha,
           publicHost,
           aliasHosts: aliasHostsOf(w),
+          routeBindings: w.routeBindings,
           operatorDomain: rt.operatorDomain,
           port: w.port,
           // story.5036: an explicit reset request is the release itself; the migrator resets once per id.

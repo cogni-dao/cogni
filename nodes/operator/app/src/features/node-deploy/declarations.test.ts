@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0
 // SPDX-FileCopyrightText: 2026 Cogni-DAO
 
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: Score `${resources...}` placeholders are literal manifest text
+
 /**
  * Module: `@features/node-deploy/declarations.test`
  * Purpose: Prove that the operator's REAL checked-in canary workload manifest
@@ -1424,7 +1426,6 @@ describe("multi-host alias declarations (task.5555)", () => {
         resources: Record<string, unknown>;
       };
       m.containers.app.variables = {
-        // biome-ignore lint/suspicious/noTemplateCurlyInString: Score resource placeholder
         [APP_ALIAS_HOST_KEY]: "${resources.db.url}",
       };
       m.resources.db = { type: "postgres", class: "dedicated", id: "poly-db" };
@@ -1501,5 +1502,134 @@ describe("multi-host alias declarations (task.5555)", () => {
         ),
       })
     );
+  });
+
+  describe("route outputs as route bindings (task.5560)", () => {
+    const withVariables = (
+      variables: Record<string, string>,
+      aliasHosts?: string[]
+    ) => {
+      const m = parse(
+        manifest("poly", "poly.cognidao.org", aliasHosts).text
+      ) as { containers: { app: { variables?: Record<string, string> } } };
+      m.containers.app.variables = variables;
+      return { path: ".cogni/workloads/poly.yaml", text: stringify(m) };
+    };
+    const resolve = (
+      manifests: { path: string; text: string }[],
+      env = "production",
+      repoSpecText = specText()
+    ) =>
+      resolveWorkloadDeclaration({
+        workloadZone: WORKLOAD_ZONE,
+        nodeSlug: "poly",
+        catalogSlugs: ["poly"],
+        repoSpecText,
+        manifests,
+        nodeId: POLY_ID,
+        env,
+        workload: manifests[0]?.path.includes("sandbox") ? "sandbox" : "poly",
+      });
+
+    it("lowers ${resources.web.host|aliasHosts} to routeBindings with env-derived hosts, in every env", () => {
+      for (const env of ["production", "preview", "candidate-a"]) {
+        const w = resolve(
+          [
+            withVariables(
+              {
+                PUBLIC_HOST: "${resources.web.host}",
+                [APP_ALIAS_HOST_KEY]: "${resources.web.aliasHosts}",
+              },
+              ["poly-us.cognidao.org"]
+            ),
+          ],
+          env
+        );
+        expect(w.routeBindings).toEqual([
+          { env: "PUBLIC_HOST", output: "host" },
+          { env: APP_ALIAS_HOST_KEY, output: "aliasHosts" },
+        ]);
+        expect(w.env).not.toHaveProperty(APP_ALIAS_HOST_KEY);
+        expect(w.env).not.toHaveProperty("PUBLIC_HOST");
+        expect(w.expose).toEqual({
+          http: {
+            host: hostForEnv("poly.cognidao.org", env),
+            aliasHosts: [hostForEnv("poly-us.cognidao.org", env)],
+          },
+        });
+      }
+      const plain = resolve([manifest("poly", "poly.cognidao.org")]);
+      expect("routeBindings" in plain).toBe(false);
+    });
+
+    it("refuses aliasHosts on a single-host route and a literal APP_ALIAS_HOSTS", () => {
+      expect(() =>
+        resolve([withVariables({ ALIAS_HOSTS: "${resources.web.aliasHosts}" })])
+      ).toThrow(expect.objectContaining({ code: "workload_manifest_refused" }));
+      expect(() =>
+        resolve([
+          withVariables({ [APP_ALIAS_HOST_KEY]: "poly-us.cognidao.org" }, [
+            "poly-us.cognidao.org",
+          ]),
+        ])
+      ).toThrow(
+        expect.objectContaining({
+          code: "workload_manifest_refused",
+          message: expect.stringContaining(APP_ALIAS_HOST_KEY),
+        })
+      );
+    });
+
+    it("refuses a route binding onto an operator-owned, secret or test-env key", () => {
+      for (const key of [
+        "DOMAIN",
+        "MIGRATION_DIVERGENCE",
+        "COGNI_EXCLUSIVE_EPOCH",
+        "METRICS_TOKEN",
+        "RELEASE_SHA",
+        "DATABASE_URL",
+        "AUTH_SECRET",
+        "COGNI_TEST_ENV",
+      ])
+        expect(() =>
+          resolve([withVariables({ [key]: "${resources.web.host}" })])
+        ).toThrow(
+          expect.objectContaining({
+            code: "workload_manifest_refused",
+            message: expect.stringContaining(key),
+          })
+        );
+      expect(() =>
+        resolve([
+          withVariables({ [APP_ALIAS_HOST_KEY]: "${resources.web.host}" }, [
+            "poly-us.cognidao.org",
+          ]),
+        ])
+      ).toThrow(expect.objectContaining({ code: "workload_manifest_refused" }));
+    });
+
+    it("refuses route bindings on a worker workload", () => {
+      const m = parse(
+        manifest("sandbox", "poly-sandbox.cognidao.org").text
+      ) as {
+        containers: { app: { variables?: Record<string, string> } };
+      };
+      m.containers.app.variables = { PUBLIC_HOST: "${resources.web.host}" };
+      expect(() =>
+        resolve(
+          [
+            manifest("poly", "poly.cognidao.org"),
+            { path: ".cogni/workloads/sandbox.yaml", text: stringify(m) },
+          ].reverse(),
+          "production",
+          specText(true)
+        )
+      ).toThrow(
+        expect.objectContaining({
+          code: "workload_manifest_refused",
+          message: expect.stringContaining("route outputs"),
+        })
+      );
+    });
   });
 });

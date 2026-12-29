@@ -51,6 +51,8 @@
  *     are allowed only while none has companions; no two workloads share a host. This is the ONE place the
  *     rule is enforced: the release selection (artifact-selection.ts) only prunes to the workload's own
  *     frozen services and adds no second guard. A node whose app is plain skips the check.
+ *   - ROUTE_BINDINGS (task.5560): `routeBindings` exist only on the node app and never target an operator-owned,
+ *     declared secret or sibling-bound key (`routeBindingRefusal`); `APP_ALIAS_HOSTS` only as the `aliasHosts` output.
  *   - HOST_FOLLOWS_ENV: a manifest names its PRODUCTION host; other environments get the
  *     `-test` (candidate-a) / `-preview` / `-dev` sibling of its first label, so one manifest serves
  *     every environment without a per-env copy.
@@ -94,6 +96,7 @@ import {
 import {
   APP_ALIAS_HOST_KEY,
   isWorkerSecretKey,
+  routeBindingRefusal,
   runtimeOwnedEnvKeys,
 } from "./node-app-env";
 import {
@@ -300,6 +303,30 @@ export function resolveWorkloadDeclaration(input: {
         "workload_manifest_refused",
         `${APP_ALIAS_HOST_KEY} is reserved for the operator's alias host identity`
       );
+    // ROUTE_BINDINGS (task.5560): a route output binds only on the node app, never onto an operator-owned,
+    // secret or sibling-bound key (literal env and state bindings are disjoint by lowering + schema).
+    if (workload.routeBindings?.length) {
+      if (workload.kind !== "app" || isWorkerService(spec, workload.name))
+        throw new DeclarationError(
+          "workload_manifest_refused",
+          "only the node's app workload may bind route outputs"
+        );
+      const secretKeys = appSecretKeys(spec, catalog);
+      const siblingKeys = new Set(
+        extractNodeServices(spec).flatMap((s) =>
+          s.visibility === "public" ? Object.keys(s.bindings) : []
+        )
+      );
+      for (const b of workload.routeBindings) {
+        const refusal =
+          routeBindingRefusal(b, secretKeys) ??
+          (siblingKeys.has(b.env)
+            ? `${b.env} is a sibling binding; a route binding needs its own env name`
+            : undefined);
+        if (refusal)
+          throw new DeclarationError("workload_manifest_refused", refusal);
+      }
+    }
     if (!hasCompanionsOrQualification(workload)) continue;
     const services = extractNodeServices(spec);
     const main = services.find((s) => s.visibility === "public");
