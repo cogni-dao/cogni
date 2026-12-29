@@ -1135,92 +1135,45 @@ describe("exclusive handover env isolation (task.5519)", () => {
   });
 });
 
-describe("alias hosts env injection (APP_ALIAS_HOSTS, CD2)", () => {
-  it("omits APP_ALIAS_HOSTS when aliasHosts is absent or empty, keeping single-host apps byte-identical", () => {
+describe("no implicit alias-host env (task.5561, CD2)", () => {
+  it("a manifest with aliasHosts and no route binding gets no APP_ALIAS_HOSTS; its env equals a single-host app's", () => {
     const stock = nodeAppEnv({ ...base, secrets: profileBucket() });
-    const empty = nodeAppEnv({
-      ...base,
-      aliasHosts: [],
-      secrets: profileBucket(),
-    });
-    expect(stock).not.toHaveProperty("APP_ALIAS_HOSTS");
-    expect(empty).toEqual(stock);
+    for (const aliasHosts of [
+      [],
+      ["poly-us.cognidao.org"],
+      ["poly-us-test.cognidao.org", "poly-eu-test.cognidao.org"],
+    ]) {
+      const e = nodeAppEnv({ ...base, aliasHosts, secrets: profileBucket() });
+      expect(e).not.toHaveProperty("APP_ALIAS_HOSTS");
+      expect(e).toEqual(stock);
+    }
   });
 
-  it("emits comma-separated APP_ALIAS_HOSTS alongside APP_BASE_URL and NEXTAUTH_URL when non-empty", () => {
-    const without = nodeAppEnv({ ...base, secrets: profileBucket() });
-    const single = nodeAppEnv({
-      ...base,
-      aliasHosts: ["poly-us.cognidao.org"],
-      secrets: profileBucket(),
-    });
-    expect(single.APP_ALIAS_HOSTS).toBe("poly-us.cognidao.org");
-    expect(single.APP_BASE_URL).toBe("https://poly.cognidao.org");
-    expect(single.NEXTAUTH_URL).toBe("https://poly.cognidao.org");
-    expect(Object.keys(single).filter((k) => !(k in without))).toEqual([
-      "APP_ALIAS_HOSTS",
-    ]);
-
-    const multi = nodeAppEnv({
-      ...base,
-      env: "candidate-a",
-      aliasHosts: ["poly-us-test.cognidao.org", "poly-eu-test.cognidao.org"],
-      secrets: profileBucket(),
-    });
-    expect(multi.APP_ALIAS_HOSTS).toBe(
-      "poly-us-test.cognidao.org,poly-eu-test.cognidao.org"
-    );
+  it("never delivers an undeclared OpenBao bucket APP_ALIAS_HOSTS (DECLARED_KEYS_ONLY)", () => {
+    const forged = { ...profileBucket(), APP_ALIAS_HOSTS: "evil.example" };
+    for (const aliasHosts of [[], ["poly-us.cognidao.org"]]) {
+      const e = nodeAppEnv({ ...base, aliasHosts, secrets: forged });
+      expect(e).not.toHaveProperty("APP_ALIAS_HOSTS");
+    }
   });
 
-  it("strips forged OpenBao bucket APP_ALIAS_HOSTS when absent/empty and overwrites it when declared", () => {
-    const forgedKeys = [...PROFILE_KEYS, "APP_ALIAS_HOSTS"];
-    const forgedSecrets = {
-      ...profileBucket(),
-      APP_ALIAS_HOSTS: "evil.example",
-    };
-    const absent = nodeAppEnv({
-      ...base,
-      secretKeys: forgedKeys,
-      secrets: forgedSecrets,
-    });
-    expect(absent).not.toHaveProperty("APP_ALIAS_HOSTS");
-
-    const empty = nodeAppEnv({
-      ...base,
-      aliasHosts: [],
-      secretKeys: forgedKeys,
-      secrets: forgedSecrets,
-    });
-    expect(empty).not.toHaveProperty("APP_ALIAS_HOSTS");
-
-    const declared = nodeAppEnv({
-      ...base,
-      aliasHosts: ["poly-us.cognidao.org"],
-      secretKeys: forgedKeys,
-      secrets: forgedSecrets,
-    });
-    expect(declared.APP_ALIAS_HOSTS).toBe("poly-us.cognidao.org");
-  });
-
-  it("reserves APP_ALIAS_HOSTS unconditionally for apps and not for workers", () => {
+  it("reserves no alias-host key for apps or workers", () => {
     expect(
       runtimeOwnedEnvKeys("app", PROFILE_KEYS).has("APP_ALIAS_HOSTS")
-    ).toBe(true);
+    ).toBe(false);
     expect(runtimeOwnedEnvKeys("worker", []).has("APP_ALIAS_HOSTS")).toBe(
       false
     );
   });
 
-  it("toPayerSpec strips declared w.env.APP_ALIAS_HOSTS when nodeApp is true", () => {
+  it("toPayerSpec keeps a node app's own plain APP_ALIAS_HOSTS like any declared variable", () => {
     const spec = canaryApp({
-      env: {
-        SAFE_FLAG: "1",
-        APP_ALIAS_HOSTS: "evil.example",
-      },
+      env: { SAFE_FLAG: "1", APP_ALIAS_HOSTS: "poly-us.cognidao.org" },
     });
     const payer = toPayerSpec(spec, { RELEASE_SHA: SHA }, { nodeApp: true });
     expect(payer.services[0]?.env).toEqual({
       SAFE_FLAG: "1",
+      APP_ALIAS_HOSTS: "poly-us.cognidao.org",
       RELEASE_SHA: SHA,
     });
   });
@@ -1253,8 +1206,8 @@ describe("route bindings ${resources.<route>.host|aliasHosts} (task.5560, CD2)",
       expect(e.PUBLIC_HOST).toBe(publicHost);
       expect(e.ALIAS_HOSTS).toBe(aliasHosts.join(","));
       expect(e.APP_BASE_URL).toBe(`https://${publicHost}`);
-      // Deprecated implicit fallback (task.5561 removes it): still present while no binding names it.
-      expect(e.APP_ALIAS_HOSTS).toBe(aliasHosts.join(","));
+      // No implicit alias env (task.5561): only the bound names carry the aliases.
+      expect(e).not.toHaveProperty("APP_ALIAS_HOSTS");
     }
   });
 
@@ -1275,20 +1228,25 @@ describe("route bindings ${resources.<route>.host|aliasHosts} (task.5560, CD2)",
     expect(e).not.toHaveProperty("APP_ALIAS_HOSTS");
   });
 
-  it("an APP_ALIAS_HOSTS route binding replaces the deprecated fallback with the same value", () => {
-    const aliasHosts = ["poly-us.cognidao.org"];
+  it("an APP_ALIAS_HOSTS route binding gives the comma-joined aliases and nothing else", () => {
+    const aliasHosts = ["poly-us.cognidao.org", "poly-eu.cognidao.org"];
     const bound = nodeAppEnv({
       ...base,
       aliasHosts,
       routeBindings: [{ env: "APP_ALIAS_HOSTS", output: "aliasHosts" }],
-      secrets: profileBucket(),
+      secrets: { ...profileBucket(), APP_ALIAS_HOSTS: "evil.example" },
     });
-    const implicit = nodeAppEnv({
+    const unbound = nodeAppEnv({
       ...base,
       aliasHosts,
       secrets: profileBucket(),
     });
-    expect(bound).toEqual(implicit);
+    expect(bound.APP_ALIAS_HOSTS).toBe(
+      "poly-us.cognidao.org,poly-eu.cognidao.org"
+    );
+    expect(unbound).not.toHaveProperty("APP_ALIAS_HOSTS");
+    const { APP_ALIAS_HOSTS: _bound, ...rest } = bound;
+    expect(rest).toEqual(unbound);
   });
 
   it("drops a forged bucket value for a bound key, and a single-host app without bindings is unchanged", () => {
@@ -1339,7 +1297,7 @@ describe("route bindings ${resources.<route>.host|aliasHosts} (task.5560, CD2)",
         { env: "APP_ALIAS_HOSTS", output: "host" },
         PROFILE_KEYS
       )
-    ).toBeDefined();
+    ).toBeUndefined();
     expect(
       routeBindingRefusal(
         { env: "APP_ALIAS_HOSTS", output: "aliasHosts" },

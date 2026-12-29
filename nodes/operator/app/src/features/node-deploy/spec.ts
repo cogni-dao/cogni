@@ -37,7 +37,6 @@ import {
   MESH_COMPANION_NAMES,
   type MeshCompanionService,
 } from "./mesh-attempt";
-import { APP_ALIAS_HOST_KEY } from "./node-app-env";
 
 /**
  * The node's "app workload with companions or a qualification" test (bug.5666): a manifest with private
@@ -92,7 +91,6 @@ export function toPayerSpec(
 ): PayerSpec {
   const hosts = publicHostsOf(w);
   const declaredEnv = withoutExclusiveOwned(w.env);
-  if (options.nodeApp) delete declaredEnv[APP_ALIAS_HOST_KEY];
   const env = { ...declaredEnv, ...injectedEnv };
   const start = options.nodeApp
     ? databaseConsumerCommand({

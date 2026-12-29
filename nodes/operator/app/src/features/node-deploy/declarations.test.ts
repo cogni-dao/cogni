@@ -34,12 +34,10 @@ import {
   REFUSAL,
   resolveWorkloadDeclaration,
 } from "./declarations";
-import {
-  APP_ALIAS_HOST_KEY,
-  isWorkerSecretKey,
-  NODE_APP_MIGRATION_KEY,
-} from "./node-app-env";
+import { isWorkerSecretKey, NODE_APP_MIGRATION_KEY } from "./node-app-env";
 import { canaryApp, WORKLOAD_ZONE } from "./testing";
+
+const ALIAS_KEY = "APP_ALIAS_HOSTS";
 
 const NODE_ID = "4ff8eac1-4eba-4ed0-931b-b1fe4f64713d";
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -1382,43 +1380,44 @@ describe("multi-host alias declarations (task.5555)", () => {
     }
   });
 
-  it("refuses APP_ALIAS_HOSTS in app manifest variables, state bindings, and sibling bindings (NO_SOURCE_ECHO)", () => {
+  it("treats APP_ALIAS_HOSTS as an ordinary node-owned name; the general sibling rule still applies (task.5561)", () => {
     const withAppEnv = (aliasHosts: string[] | undefined, envValue: string) => {
       const m = parse(
         manifest("poly", "poly.cognidao.org", aliasHosts).text
       ) as {
         containers: { app: { variables?: Record<string, string> } };
       };
-      m.containers.app.variables = { [APP_ALIAS_HOST_KEY]: envValue };
+      m.containers.app.variables = { [ALIAS_KEY]: envValue };
       return {
         path: ".cogni/workloads/poly.yaml",
         text: stringify(m),
       };
     };
+    const resolvePoly = (manifests: { path: string; text: string }[]) =>
+      resolveWorkloadDeclaration({
+        workloadZone: WORKLOAD_ZONE,
+        nodeSlug: "poly",
+        catalogSlugs: ["poly"],
+        repoSpecText: specText(),
+        manifests,
+        nodeId: POLY_ID,
+        env: "production",
+        workload: "poly",
+      });
 
-    const sentinel = "forged-alias-sentinel.example";
+    // A single-host or multi-host app may set its own plain value; it is not a route binding.
     for (const aliases of [undefined, ["poly-us.cognidao.org"]]) {
-      try {
-        resolveWorkloadDeclaration({
-          workloadZone: WORKLOAD_ZONE,
-          nodeSlug: "poly",
-          catalogSlugs: ["poly"],
-          repoSpecText: specText(),
-          manifests: [withAppEnv(aliases, sentinel)],
-          nodeId: POLY_ID,
-          env: "production",
-          workload: "poly",
-        });
-        expect.unreachable("must refuse APP_ALIAS_HOSTS variable");
-      } catch (error) {
-        expect(error).toBeInstanceOf(DeclarationError);
-        expect((error as DeclarationError).code).toBe(
-          "workload_manifest_refused"
-        );
-        expect((error as Error).message).toContain(APP_ALIAS_HOST_KEY);
-        expect((error as Error).message).not.toContain(sentinel);
-      }
+      const w = resolvePoly([withAppEnv(aliases, "poly-us.cognidao.org")]);
+      expect(w.env[ALIAS_KEY]).toBe("poly-us.cognidao.org");
+      expect("routeBindings" in w).toBe(false);
     }
+
+    // aliasHosts without a ${resources.<route>.aliasHosts} binding: no route binding, no implicit key.
+    const unbound = resolvePoly([
+      manifest("poly", "poly.cognidao.org", ["poly-us.cognidao.org"]),
+    ]);
+    expect(unbound.env).not.toHaveProperty(ALIAS_KEY);
+    expect("routeBindings" in unbound).toBe(false);
 
     const withDbBinding = () => {
       const m = parse(manifest("poly", "poly.cognidao.org").text) as {
@@ -1426,7 +1425,7 @@ describe("multi-host alias declarations (task.5555)", () => {
         resources: Record<string, unknown>;
       };
       m.containers.app.variables = {
-        [APP_ALIAS_HOST_KEY]: "${resources.db.url}",
+        [ALIAS_KEY]: "${resources.db.url}",
       };
       m.resources.db = { type: "postgres", class: "dedicated", id: "poly-db" };
       return {
@@ -1434,23 +1433,8 @@ describe("multi-host alias declarations (task.5555)", () => {
         text: stringify(m),
       };
     };
-    expect(() =>
-      resolveWorkloadDeclaration({
-        workloadZone: WORKLOAD_ZONE,
-        nodeSlug: "poly",
-        catalogSlugs: ["poly"],
-        repoSpecText: specText(),
-        manifests: [withDbBinding()],
-        nodeId: POLY_ID,
-        env: "production",
-        workload: "poly",
-      })
-    ).toThrow(
-      expect.objectContaining({
-        code: "workload_manifest_refused",
-        message: expect.stringContaining(APP_ALIAS_HOST_KEY),
-      })
-    );
+    const dbBound = resolvePoly([withDbBinding()]);
+    expect(dbBound.bindings.some((b) => b.env === ALIAS_KEY)).toBe(true);
 
     const siblingRepo = parse(specText(true)) as {
       deployment: {
@@ -1459,9 +1443,6 @@ describe("multi-host alias declarations (task.5555)", () => {
     };
     const appService = siblingRepo.deployment.services[0];
     if (!appService) expect.unreachable("missing app service");
-    appService.bindings = {
-      [APP_ALIAS_HOST_KEY]: "sandbox",
-    };
     const qualified = parse(manifest("poly", "poly.cognidao.org").text) as {
       metadata: { annotations: Record<string, string> };
       containers: Record<string, unknown>;
@@ -1479,8 +1460,9 @@ describe("multi-host alias declarations (task.5555)", () => {
       resources: { limits: { cpu: "500m", memory: "512Mi" } },
       readinessProbe: { httpGet: { path: "/readyz", port: 8080 } },
     };
-    expect(() =>
-      resolveWorkloadDeclaration({
+    const resolveSibling = (key: string) => {
+      appService.bindings = { [key]: "sandbox" };
+      return resolveWorkloadDeclaration({
         workloadZone: WORKLOAD_ZONE,
         nodeSlug: "poly",
         catalogSlugs: ["poly"],
@@ -1493,8 +1475,11 @@ describe("multi-host alias declarations (task.5555)", () => {
         workload: "poly",
         pendingImage: `ghcr.io/cogni-dao/poly:sha-${"a".repeat(40)}`,
         sourceRepository: "cogni-dao/poly",
-      })
-    ).toThrow(
+      });
+    };
+    // A node-owned sibling binding named APP_ALIAS_HOSTS is accepted; an operator-owned key still refuses.
+    expect(() => resolveSibling(ALIAS_KEY)).not.toThrow();
+    expect(() => resolveSibling("NEXTAUTH_URL")).toThrow(
       expect.objectContaining({
         code: "workload_manifest_refused",
         message: expect.stringContaining(
@@ -1538,7 +1523,7 @@ describe("multi-host alias declarations (task.5555)", () => {
             withVariables(
               {
                 PUBLIC_HOST: "${resources.web.host}",
-                [APP_ALIAS_HOST_KEY]: "${resources.web.aliasHosts}",
+                [ALIAS_KEY]: "${resources.web.aliasHosts}",
               },
               ["poly-us.cognidao.org"]
             ),
@@ -1547,9 +1532,9 @@ describe("multi-host alias declarations (task.5555)", () => {
         );
         expect(w.routeBindings).toEqual([
           { env: "PUBLIC_HOST", output: "host" },
-          { env: APP_ALIAS_HOST_KEY, output: "aliasHosts" },
+          { env: ALIAS_KEY, output: "aliasHosts" },
         ]);
-        expect(w.env).not.toHaveProperty(APP_ALIAS_HOST_KEY);
+        expect(w.env).not.toHaveProperty(ALIAS_KEY);
         expect(w.env).not.toHaveProperty("PUBLIC_HOST");
         expect(w.expose).toEqual({
           http: {
@@ -1562,22 +1547,13 @@ describe("multi-host alias declarations (task.5555)", () => {
       expect("routeBindings" in plain).toBe(false);
     });
 
-    it("refuses aliasHosts on a single-host route and a literal APP_ALIAS_HOSTS", () => {
+    it("refuses aliasHosts on a single-host route", () => {
       expect(() =>
         resolve([withVariables({ ALIAS_HOSTS: "${resources.web.aliasHosts}" })])
       ).toThrow(expect.objectContaining({ code: "workload_manifest_refused" }));
       expect(() =>
-        resolve([
-          withVariables({ [APP_ALIAS_HOST_KEY]: "poly-us.cognidao.org" }, [
-            "poly-us.cognidao.org",
-          ]),
-        ])
-      ).toThrow(
-        expect.objectContaining({
-          code: "workload_manifest_refused",
-          message: expect.stringContaining(APP_ALIAS_HOST_KEY),
-        })
-      );
+        resolve([withVariables({ [ALIAS_KEY]: "${resources.web.aliasHosts}" })])
+      ).toThrow(expect.objectContaining({ code: "workload_manifest_refused" }));
     });
 
     it("refuses a route binding onto an operator-owned, secret or test-env key", () => {
@@ -1599,13 +1575,14 @@ describe("multi-host alias declarations (task.5555)", () => {
             message: expect.stringContaining(key),
           })
         );
-      expect(() =>
+      // APP_ALIAS_HOSTS is node-owned (task.5561): any route output may bind it.
+      expect(
         resolve([
-          withVariables({ [APP_ALIAS_HOST_KEY]: "${resources.web.host}" }, [
+          withVariables({ [ALIAS_KEY]: "${resources.web.host}" }, [
             "poly-us.cognidao.org",
           ]),
-        ])
-      ).toThrow(expect.objectContaining({ code: "workload_manifest_refused" }));
+        ]).routeBindings
+      ).toEqual([{ env: ALIAS_KEY, output: "host" }]);
     });
 
     it("refuses route bindings on a worker workload", () => {
