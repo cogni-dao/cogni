@@ -7,7 +7,8 @@
  *   `deploy.serving-drift@1` (lanes not serving what was shipped), `deploy.first-try@1` (share of finished
  *   releases that activated on attempt 1; bug.5617), `deploy.release-success@1` (share that EVENTUALLY
  *   activated, plus the raw finished count: the guardrail beside first-try) and `deploy.lead-time@1`
- *   (p50/p90 minutes from release POST to first activation). Registered through `@cogni-dao/metrics`
+ *   (p50/p90 minutes from release POST to first activation), `deploy.drain-time@1`, and
+ *   `deploy.closing-stuck@1` (attempts stuck in phase `closing` past `stuckMinutes`; task.5563). Registered through `@cogni-dao/metrics`
  *   `createGoalMetrics({ nodeCalculators })`.
  * Scope: Pure classification and the calculator objects. Reads go through `DeliveryKpiSourcePort`;
  *   this module does no IO itself.
@@ -70,6 +71,12 @@ export const RELEASE_SUCCESS_ID = "deploy.release-success@1";
 export const FIRST_TRY_ID = "deploy.first-try@1";
 export const LEAD_TIME_ID = "deploy.lead-time@1";
 export const DRAIN_TIME_ID = "deploy.drain-time@1";
+export const CLOSING_STUCK_ID = "deploy.closing-stuck@1";
+
+/** Most closing attempts one read returns; more is a truncated (unknown) reading. */
+export const MAX_CLOSING_ATTEMPTS = 500;
+/** Evidence refs list at most this many stuck closing attempts. */
+const MAX_CLOSING_EVIDENCE = 5;
 
 /** Most releases one window read returns; more is a truncated (unknown) reading. */
 export const MAX_WINDOW_RELEASES = 5000;
@@ -788,5 +795,75 @@ export function createDeliveryCalculators(
     },
   };
 
-  return [servingDrift, releaseSuccess, leadTime, firstTry, drainTime];
+  // ---- KPI 5: stuck closing attempts (task.5563) --------------------------------------------
+  const closingParams = z.strictObject({
+    ...scopeShape,
+    stuckMinutes: z.number().int().min(1).max(1440).default(5),
+  });
+  const closingStuck: MetricCalculator = {
+    id: CLOSING_STUCK_ID,
+    unit: "attempts",
+    display: "progress",
+    paramsSchema: closingParams,
+    budget: {
+      timeoutMs: 8000,
+      maxSourceCalls: 1,
+      maxRows: MAX_CLOSING_ATTEMPTS,
+      maxResponseBytes: 524_288,
+    },
+    async compute(params, ctx) {
+      const p = closingParams.parse(params);
+      const scope = scopeOf(p);
+      const read = await ctx.read((signal, budget) =>
+        source.closingAttempts({
+          scope,
+          maxRows: budget.maxRows,
+          signal,
+        })
+      );
+      const watermarks = [
+        { source: "node_workload_attempts", asOf: read.asOf.toISOString() },
+      ];
+      if (read.truncated)
+        return unknownSample(
+          "attempts",
+          "incomplete_or_invalid_source",
+          watermarks,
+          [
+            scopeRef(scope),
+            `deploy:closing>${MAX_CLOSING_ATTEMPTS}`,
+            "deploy:truncated=true",
+          ]
+        );
+      const thresholdMs = p.stuckMinutes * 60_000;
+      const stuck = read.rows.filter(
+        (row) => read.asOf.getTime() - row.updatedAt.getTime() >= thresholdMs
+      );
+      return {
+        value: stuck.length,
+        unit: "attempts",
+        complete: true,
+        sourceWatermarks: watermarks,
+        evidenceRefs: [
+          scopeRef(scope),
+          `deploy:closing=${read.rows.length},stuck=${stuck.length},threshold_min=${p.stuckMinutes}`,
+          ...stuck
+            .slice(0, MAX_CLOSING_EVIDENCE)
+            .map(
+              (row) =>
+                `attempt:${row.nodeId}/${row.env}/${row.workload}:${row.externalName ?? row.attemptId}`
+            ),
+        ],
+      };
+    },
+  };
+
+  return [
+    servingDrift,
+    releaseSuccess,
+    leadTime,
+    firstTry,
+    drainTime,
+    closingStuck,
+  ];
 }

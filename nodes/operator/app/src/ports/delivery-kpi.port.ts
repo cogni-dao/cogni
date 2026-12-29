@@ -101,6 +101,21 @@ export interface DeliveryDrainFacts {
   readonly stopped: boolean;
 }
 
+/** One attempt row currently in phase `closing` for `deploy.closing-stuck@1` (task.5563). */
+export interface DeliveryClosingAttemptFacts {
+  readonly attemptId: string;
+  readonly releaseId: string;
+  readonly nodeId: string;
+  readonly env: string;
+  readonly workload: string;
+  readonly attempt: number;
+  readonly externalName: string | undefined;
+  readonly provider: string | undefined;
+  readonly updatedAt: Date;
+  readonly createdAt: Date;
+  readonly error: string | undefined;
+}
+
 export type DeliveryProbeResult =
   | {
       readonly kind: "response";
@@ -147,6 +162,16 @@ export interface DeliveryKpiSourcePort {
     readonly signal: AbortSignal;
   }): Promise<{
     readonly rows: readonly DeliveryDrainFacts[];
+    readonly truncated: boolean;
+    readonly asOf: Date;
+  }>;
+  /** Attempts currently in phase `closing` for `deploy.closing-stuck@1` (task.5563). */
+  closingAttempts(input: {
+    readonly scope: DeliveryScope;
+    readonly maxRows: number;
+    readonly signal: AbortSignal;
+  }): Promise<{
+    readonly rows: readonly DeliveryClosingAttemptFacts[];
     readonly truncated: boolean;
     readonly asOf: Date;
   }>;

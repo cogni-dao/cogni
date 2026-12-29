@@ -23,12 +23,18 @@ import type {
   DeliveryProbeResult,
   DeliveryReleaseFacts,
 } from "@/ports";
+import type {
+  DeliveryClosingAttemptFacts,
+  DeliveryScope,
+} from "@/ports/delivery-kpi.port";
 import {
+  CLOSING_STUCK_ID,
   classifyRelease,
   createDeliveryCalculators,
   DRAIN_TIME_ID,
   FIRST_TRY_ID,
   LEAD_TIME_ID,
+  MAX_CLOSING_ATTEMPTS,
   percentile,
   RELEASE_SUCCESS_ID,
   SERVING_DRIFT_ID,
@@ -98,15 +104,40 @@ function drain(over: Partial<DeliveryDrainFacts> = {}): DeliveryDrainFacts {
   };
 }
 
+function closingAttempt(
+  over: Partial<DeliveryClosingAttemptFacts> = {}
+): DeliveryClosingAttemptFacts {
+  return {
+    attemptId: over.attemptId ?? crypto.randomUUID(),
+    releaseId: over.releaseId ?? crypto.randomUUID(),
+    nodeId: NODE,
+    env: "production",
+    workload: "app",
+    attempt: 1,
+    externalName: "1234567",
+    provider: "akash1provider",
+    updatedAt: at(10 * MIN),
+    createdAt: at(20 * MIN),
+    error: undefined,
+    ...over,
+  };
+}
+
 function source(input: {
   releases?: DeliveryReleaseFacts[];
   lanes?: DeliveryLaneFacts[];
   drains?: DeliveryDrainFacts[];
+  closing?: DeliveryClosingAttemptFacts[];
   probe?: (host: string, path: string) => DeliveryProbeResult;
-}): DeliveryKpiSourcePort & { probes: string[] } {
+}): DeliveryKpiSourcePort & {
+  probes: string[];
+  closingScopes: DeliveryScope[];
+} {
   const probes: string[] = [];
+  const closingScopes: DeliveryScope[] = [];
   return {
     probes,
+    closingScopes,
     releases: async ({ maxRows }) => ({
       rows: (input.releases ?? []).slice(0, maxRows),
       truncated: (input.releases ?? []).length > maxRows,
@@ -117,6 +148,14 @@ function source(input: {
       truncated: (input.drains ?? []).length > maxRows,
       asOf: new Date(NOW),
     }),
+    closingAttempts: async ({ scope, maxRows }) => {
+      closingScopes.push(scope);
+      return {
+        rows: (input.closing ?? []).slice(0, maxRows),
+        truncated: (input.closing ?? []).length > maxRows,
+        asOf: new Date(NOW),
+      };
+    },
     servingLanes: async ({ maxRows }) => ({
       lanes: (input.lanes ?? []).slice(0, maxRows),
       truncated: (input.lanes ?? []).length > maxRows,
@@ -872,5 +911,136 @@ describe(DRAIN_TIME_ID, () => {
       complete: false,
       reason: "incomplete_or_invalid_source",
     });
+  });
+});
+
+describe(CLOSING_STUCK_ID, () => {
+  it("reports complete value 0 (not zero_denominator) when no closing attempts exist", async () => {
+    const src = source({ closing: [] });
+    const s = await run(src, CLOSING_STUCK_ID, {});
+    expect(s).toMatchObject({ complete: true, unit: "attempts", value: 0 });
+    expect(s.evidenceRefs).toEqual([
+      "scope:node=*,env=*",
+      "deploy:closing=0,stuck=0,threshold_min=5",
+    ]);
+    expect(src.closingScopes).toEqual([{}]);
+  });
+
+  it("reports complete value 0 when closing attempts are below threshold", async () => {
+    const s = await run(
+      source({
+        closing: [
+          closingAttempt({ updatedAt: at(4 * MIN + 59_000) }),
+          closingAttempt({ updatedAt: at(0) }),
+        ],
+      }),
+      CLOSING_STUCK_ID,
+      {}
+    );
+    expect(s).toMatchObject({ complete: true, unit: "attempts", value: 0 });
+    expect(s.evidenceRefs).toEqual([
+      "scope:node=*,env=*",
+      "deploy:closing=2,stuck=0,threshold_min=5",
+    ]);
+  });
+
+  it("counts attempts at or above stuckMinutes and caps attempt evidence refs at 5", async () => {
+    const stuckRows = [
+      closingAttempt({
+        attemptId: "a1",
+        externalName: "1001",
+        updatedAt: at(10 * MIN),
+      }),
+      closingAttempt({
+        attemptId: "a2",
+        externalName: undefined,
+        updatedAt: at(9 * MIN),
+      }),
+      closingAttempt({
+        attemptId: "a3",
+        externalName: "1003",
+        updatedAt: at(8 * MIN),
+      }),
+      closingAttempt({
+        attemptId: "a4",
+        externalName: "1004",
+        updatedAt: at(7 * MIN),
+      }),
+      closingAttempt({
+        attemptId: "a5",
+        externalName: "1005",
+        updatedAt: at(6 * MIN),
+      }),
+      closingAttempt({
+        attemptId: "a6",
+        externalName: "1006",
+        updatedAt: at(5 * MIN),
+      }),
+    ];
+    const freshRow = closingAttempt({
+      attemptId: "fresh",
+      externalName: "2000",
+      updatedAt: at(5 * MIN - 1),
+    });
+    const src = source({ closing: [...stuckRows, freshRow] });
+    const s = await run(src, CLOSING_STUCK_ID, {
+      nodeId: NODE,
+      env: "production",
+    });
+    expect(s).toMatchObject({ complete: true, unit: "attempts", value: 6 });
+    expect(src.closingScopes).toEqual([{ nodeId: NODE, env: "production" }]);
+    expect(s.evidenceRefs).toEqual([
+      `scope:node=${NODE},env=production`,
+      "deploy:closing=7,stuck=6,threshold_min=5",
+      `attempt:${NODE}/production/app:1001`,
+      `attempt:${NODE}/production/app:a2`,
+      `attempt:${NODE}/production/app:1003`,
+      `attempt:${NODE}/production/app:1004`,
+      `attempt:${NODE}/production/app:1005`,
+    ]);
+  });
+
+  it("returns unknown (incomplete_or_invalid_source) on truncated read", async () => {
+    const src = source({
+      closing: Array.from({ length: MAX_CLOSING_ATTEMPTS + 1 }, () =>
+        closingAttempt({})
+      ),
+    });
+    const s = await run(src, CLOSING_STUCK_ID, { env: "candidate-a" });
+    expect(s).toMatchObject({
+      complete: false,
+      unit: "attempts",
+      reason: "incomplete_or_invalid_source",
+    });
+    expect(s.evidenceRefs).toEqual([
+      "scope:node=*,env=candidate-a",
+      `deploy:closing>${MAX_CLOSING_ATTEMPTS}`,
+      "deploy:truncated=true",
+    ]);
+  });
+
+  it("enforces strict params and custom stuckMinutes", async () => {
+    const calc = createDeliveryCalculators(source({}), {
+      controlHost: CONTROL,
+      now: () => NOW,
+    }).find((c) => c.id === CLOSING_STUCK_ID) as MetricCalculator;
+    expect(calc.budget).toEqual({
+      timeoutMs: 8000,
+      maxSourceCalls: 1,
+      maxRows: 500,
+      maxResponseBytes: 524_288,
+    });
+    expect(() => calc.paramsSchema.parse({ stuckMinutes: 0 })).toThrow();
+    expect(() => calc.paramsSchema.parse({ stuckMinutes: 1441 })).toThrow();
+    expect(() => calc.paramsSchema.parse({ extra: true })).toThrow();
+    const s = await run(
+      source({ closing: [closingAttempt({ updatedAt: at(10 * MIN) })] }),
+      CLOSING_STUCK_ID,
+      { stuckMinutes: 15 }
+    );
+    expect(s).toMatchObject({ complete: true, value: 0 });
+    expect(s.evidenceRefs).toContain(
+      "deploy:closing=1,stuck=0,threshold_min=15"
+    );
   });
 });
