@@ -483,6 +483,15 @@ services:
     # unchanged — the sql.unsafe/escapeValue path is wire-protocol-level).
     image: ghcr.io/cogni-dao/cogni-template@sha256:f892b365ad6fc6c683da839260f20c4015615c105176a3c21c015ca90d2b70a3
     restart: unless-stopped
+    # bug.5702: unlike postgres (which manages its own buffers and uses soft
+    # mem_reservation + oom_score_adj -900), Doltgres is a Go process whose
+    # runaway queries pushed shared prod to 8.6 GiB RSS / 5.7% VM free RAM.
+    # Enforce hard per-env caps from configs/doltgres-limits.yaml: memswap_limit
+    # matches mem_limit (0 swap thrash) and GOMEMLIMIT (~75%) lets Go GC reclaim
+    # before cgroup OOM. Safe defaults match candidate-a when env vars are unset.
+    mem_limit: ${DOLTGRES_MEM_LIMIT:-3g}
+    memswap_limit: ${DOLTGRES_MEMSWAP_LIMIT:-3g}
+    cpus: ${DOLTGRES_CPUS:-2.0}
     labels:
       # bug.5105: stateful stores are never autohealed. autoheal restarting a
       # database mid-recovery means recovery never finishes — that loop took the
@@ -492,6 +501,7 @@ services:
       - internal
     environment:
       DOLTGRES_PASSWORD: ${DOLTGRES_PASSWORD:-doltgres}
+      GOMEMLIMIT: ${DOLTGRES_GOMEMLIMIT:-2304MiB}
       # DoltHub mirror creds — read by the entrypoint wrapper below. Optional:
       # when unset, the server starts normally and dolt_push fails with
       # "no credentials" if attempted. See https://cognidao.org/knowledge/dolthub-mirror-bootstrap.

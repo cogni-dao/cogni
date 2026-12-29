@@ -1,0 +1,20 @@
+# bug.5702 - shared Doltgres container resource caps per env (15.6 GiB shared VMs).
+# Read by scripts/ci/deploy-infra.sh (DEPLOY_ENVIRONMENT key, fail-closed).
+# memswap_limit == mem_limit disables swap thrash; gomemlimit == 75% of mem_limit
+# lets Go GC reclaim before cgroup OOM. Checked by tests/ci-invariants/doltgres-resource-limits.spec.ts.
+env_limits:
+  candidate-a:
+    mem_limit: 3g
+    memswap_limit: 3g
+    gomemlimit: 2304MiB
+    cpus: "2.0"
+  preview:
+    mem_limit: 2g
+    memswap_limit: 2g
+    gomemlimit: 1536MiB
+    cpus: "2.0"
+  production:
+    mem_limit: 4g
+    memswap_limit: 4g
+    gomemlimit: 3GiB
+    cpus: "2.5"
