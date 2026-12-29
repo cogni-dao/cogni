@@ -607,6 +607,49 @@ POSTGRES_MAX_CONNECTIONS="$(yq -r ".env_max_connections.\"${DEPLOY_ENVIRONMENT}\
 # Only a value that differs from the image default adds the compose override (and the .env key);
 # an env at 100 keeps its resolved postgres config unchanged.
 if [[ "$POSTGRES_MAX_CONNECTIONS" == 100 ]]; then POSTGRES_MAX_CONNECTIONS=""; fi
+# bug.5702 - shared Doltgres container resource caps declared per env in git
+# (infra/compose/runtime/configs/doltgres-limits.yaml env_limits); fail-closed on
+# missing or invalid values. tests/ci-invariants/doltgres-resource-limits.spec.ts checks parity.
+resolve_doltgres_limits() {
+  local env_name="$1"
+  local cfg_file="$2"
+  local mem_limit memswap_limit gomemlimit cpus
+  local mem_mib swap_mib gomem_mib
+  [[ -f "$cfg_file" ]] || { log_error "doltgres limits config missing: ${cfg_file}"; return 1; }
+  mem_limit="$(yq -er ".env_limits.\"${env_name}\".mem_limit" "$cfg_file")" || { log_error "missing env_limits.${env_name}.mem_limit"; return 1; }
+  memswap_limit="$(yq -er ".env_limits.\"${env_name}\".memswap_limit" "$cfg_file")" || { log_error "missing env_limits.${env_name}.memswap_limit"; return 1; }
+  gomemlimit="$(yq -er ".env_limits.\"${env_name}\".gomemlimit" "$cfg_file")" || { log_error "missing env_limits.${env_name}.gomemlimit"; return 1; }
+  cpus="$(yq -er ".env_limits.\"${env_name}\".cpus" "$cfg_file")" || { log_error "missing env_limits.${env_name}.cpus"; return 1; }
+  if [[ "$mem_limit" =~ ^([1-9][0-9]*)([mMgG])$ ]]; then
+    if [[ "${BASH_REMATCH[2]}" == [gG] ]]; then mem_mib=$((BASH_REMATCH[1] * 1024)); else mem_mib="${BASH_REMATCH[1]}"; fi
+  else
+    log_error "invalid doltgres mem_limit '${mem_limit}' (expected <int>m|g)"; return 1
+  fi
+  if [[ "$memswap_limit" =~ ^([1-9][0-9]*)([mMgG])$ ]]; then
+    if [[ "${BASH_REMATCH[2]}" == [gG] ]]; then swap_mib=$((BASH_REMATCH[1] * 1024)); else swap_mib="${BASH_REMATCH[1]}"; fi
+  else
+    log_error "invalid doltgres memswap_limit '${memswap_limit}' (expected <int>m|g)"; return 1
+  fi
+  (( mem_mib > 0 && mem_mib <= 4096 )) || { log_error "doltgres mem_limit out of bounds (<=4096 MiB): ${mem_limit}"; return 1; }
+  (( swap_mib == mem_mib )) || { log_error "doltgres memswap_limit (${memswap_limit}) must equal mem_limit (${mem_limit})"; return 1; }
+  if [[ "$gomemlimit" =~ ^([1-9][0-9]*)(MiB|GiB)$ ]]; then
+    if [[ "${BASH_REMATCH[2]}" == "GiB" ]]; then gomem_mib=$((BASH_REMATCH[1] * 1024)); else gomem_mib="${BASH_REMATCH[1]}"; fi
+  else
+    log_error "invalid doltgres gomemlimit '${gomemlimit}' (expected <int>MiB|GiB)"; return 1
+  fi
+  if (( gomem_mib >= mem_mib || gomem_mib * 100 < mem_mib * 65 || gomem_mib * 100 > mem_mib * 85 )); then
+    log_error "doltgres gomemlimit (${gomemlimit}) must be 65%-85% of mem_limit (${mem_limit})"; return 1
+  fi
+  [[ "$cpus" =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v c="$cpus" 'BEGIN { exit !(c > 0 && c <= 8) }' \
+    || { log_error "invalid doltgres cpus '${cpus}' (expected (0, 8])"; return 1; }
+  DOLTGRES_MEM_LIMIT="$mem_limit"
+  DOLTGRES_MEMSWAP_LIMIT="$memswap_limit"
+  DOLTGRES_GOMEMLIMIT="$gomemlimit"
+  DOLTGRES_CPUS="$cpus"
+  export DOLTGRES_MEM_LIMIT DOLTGRES_MEMSWAP_LIMIT DOLTGRES_GOMEMLIMIT DOLTGRES_CPUS
+}
+resolve_doltgres_limits "$DEPLOY_ENVIRONMENT" "$REPO_ROOT/infra/compose/runtime/configs/doltgres-limits.yaml" \
+  || log_fatal "Invalid doltgres resource limits for ${DEPLOY_ENVIRONMENT}; refusing infra reconcile"
 
 # G-tier derived inventory: database names are a pure function of the catalog
 # node list. Do not trust the GitHub env secret here; it can lag a new node and
@@ -1533,6 +1576,10 @@ printf '%s=%s\n' COGNI_DEFAULT_NODE_ID "${COGNI_DEFAULT_NODE_ID:?COGNI_DEFAULT_N
 # Multi-node DB provisioning
 append_env_if_set "$RUNTIME_ENV" COGNI_NODE_DBS "${COGNI_NODE_DBS-}"
 append_env_if_set "$RUNTIME_ENV" POSTGRES_MAX_CONNECTIONS "${POSTGRES_MAX_CONNECTIONS-}"
+append_env_if_set "$RUNTIME_ENV" DOLTGRES_MEM_LIMIT "${DOLTGRES_MEM_LIMIT-}"
+append_env_if_set "$RUNTIME_ENV" DOLTGRES_MEMSWAP_LIMIT "${DOLTGRES_MEMSWAP_LIMIT-}"
+append_env_if_set "$RUNTIME_ENV" DOLTGRES_GOMEMLIMIT "${DOLTGRES_GOMEMLIMIT-}"
+append_env_if_set "$RUNTIME_ENV" DOLTGRES_CPUS "${DOLTGRES_CPUS-}"
 # Database backup settings. Compose and backup.sh own the defaults; forward
 # explicit overrides into runtime .env when provided.
 append_env_if_set "$RUNTIME_ENV" DB_BACKUP_INTERVAL_SECONDS "${DB_BACKUP_INTERVAL_SECONDS:-}"
@@ -1754,6 +1801,13 @@ $RUNTIME_COMPOSE --profile bootstrap run --rm openfga-migrate
 if doltgres_in_compose; then
   log_info "[$(date -u +%H:%M:%S)] Bringing up doltgres..."
   $RUNTIME_COMPOSE up -d doltgres
+  _dg_cid="$($RUNTIME_COMPOSE ps -q doltgres)"
+  if [[ -n "$_dg_cid" ]]; then
+    _dg_limits="$(docker inspect --format 'Memory={{.HostConfig.Memory}} MemorySwap={{.HostConfig.MemorySwap}} NanoCpus={{.HostConfig.NanoCpus}}' "$_dg_cid")"
+    _dg_gomem="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$_dg_cid" | grep '^GOMEMLIMIT=' || true)"
+    log_info "Doltgres active container limits: ${_dg_limits} ${_dg_gomem:-GOMEMLIMIT=unset}"
+  fi
+  unset _dg_cid _dg_limits _dg_gomem
 
   log_info "[$(date -u +%H:%M:%S)] Provisioning Doltgres DBs + roles..."
   # --no-deps is load-bearing: `compose run` otherwise RECREATES the doltgres dependency
@@ -2989,7 +3043,7 @@ REMOTE_ENV_VARS=(
   PRIVY_APP_ID PRIVY_APP_SECRET PRIVY_SIGNING_KEY PRIVY_USER_WALLETS_APP_ID
   PRIVY_USER_WALLETS_APP_SECRET PRIVY_USER_WALLETS_SIGNING_KEY
   POLY_WALLET_AEAD_KEY_HEX POLY_WALLET_AEAD_KEY_ID POLY_CLOB_GEO_BLOCK_TOKEN
-  CONNECTIONS_ENCRYPTION_KEY COGNI_NODE_DBS NODE_APP_TARGETS NODE_DB_PROVISION_CONFIG POSTGRES_MAX_CONNECTIONS EDGE_ENV_LINES
+  CONNECTIONS_ENCRYPTION_KEY COGNI_NODE_DBS NODE_APP_TARGETS NODE_DB_PROVISION_CONFIG POSTGRES_MAX_CONNECTIONS DOLTGRES_MEM_LIMIT DOLTGRES_MEMSWAP_LIMIT DOLTGRES_GOMEMLIMIT DOLTGRES_CPUS EDGE_ENV_LINES
   DB_BACKUP_INTERVAL_SECONDS DB_BACKUP_RETENTION_DAYS DB_BACKUP_MIN_FREE_MB
   DB_BACKUP_MIN_KEEP DB_BACKUP_OBSERVABILITY_GRACE_SECONDS
   LITELLM_NODE_ENDPOINTS COGNI_DEFAULT_NODE_ID ACTIONS_AUTOMATION_BOT_PAT
