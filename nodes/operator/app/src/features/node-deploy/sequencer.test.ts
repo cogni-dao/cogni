@@ -3055,3 +3055,72 @@ describe("exclusive singleton handover (task.5519)", () => {
     expect([...h.dns.records.values()][0]?.content).toBe(blueIngress);
   });
 });
+
+describe("task.5562: close confirmation avoids redundant DELETEs and logs diagnostics", () => {
+  it("skips re-sending payer.delete when observe reports closed while chain lags, and reports observeState/chainState on close_unconfirmed", async () => {
+    const h = harness({ closeConfirmMs: 5_000 });
+    await stateUp(h);
+    h.payer.onLease = (l) => {
+      l.serveSha = "f".repeat(40);
+    };
+    const seenChainOpts: (boolean | undefined)[] = [];
+    const origDeploymentState = h.chain.deploymentState.bind(h.chain);
+    h.chain.deploymentState = async (externalName, options) => {
+      seenChainOpts.push(options?.expectClosed);
+      return origDeploymentState(externalName, options);
+    };
+    // Delete closes on payer immediately, while chain truth lags as "active".
+    h.chain.override.set("1002", "active");
+    await deployApp(h, SHA_1);
+    const attempt = (await h.store.attemptsFor(APP))[0];
+    expect(attempt?.phase).toBe("closing");
+    expect(attempt?.externalName).toBe("1002");
+    expect(h.payer.byDseq("1002").state).toBe("closed");
+    expect(h.payer.deleteRequests).toHaveLength(1);
+    expect(seenChainOpts).toEqual([true]);
+
+    // Advance past closeConfirmMs: observe is already closed, so DELETE must NOT be re-sent,
+    // checkClose runs once, throttle lastAt advances, and close_unconfirmed carries diagnostics.
+    const observeBefore = h.payer.observeCalls;
+    h.clock.advance(h.config.closeConfirmMs);
+    expect(await h.seq.step(APP)).toBe("close_pending");
+    expect(h.payer.deleteRequests).toHaveLength(1);
+    expect(h.payer.observeCalls - observeBefore).toBe(1);
+    const alertLine = h.log.lines.find(
+      (l) =>
+        l.msg === "node_deploy_alert" &&
+        l.fields.outcome === "close_unconfirmed"
+    );
+    expect(alertLine?.fields.observeState).toBe("closed");
+    expect(alertLine?.fields.chainState).toBe("active");
+    expect(alertLine?.fields.closeError).toBeUndefined();
+
+    // Once chain catches up, next tick confirms closed with no extra DELETE.
+    h.chain.override.set("1002", "closed");
+    expect(await h.seq.step(APP)).toBe("driven");
+    expect(h.payer.deleteRequests).toHaveLength(1);
+  });
+
+  it("includes closeError when observe throws before close_unconfirmed", async () => {
+    const h = harness({ closeConfirmMs: 5_000 });
+    await stateUp(h);
+    h.payer.onLease = (l) => {
+      l.serveSha = "f".repeat(40);
+    };
+    h.payer.failDelete = true;
+    await deployApp(h, SHA_1);
+    expect((await h.store.attemptsFor(APP))[0]?.phase).toBe("closing");
+
+    h.payer.observeThrows = true;
+    h.clock.advance(h.config.closeConfirmMs);
+    expect(await h.seq.step(APP)).toBe("close_pending");
+    const alertLine = h.log.lines.find(
+      (l) =>
+        l.msg === "node_deploy_alert" &&
+        l.fields.outcome === "close_unconfirmed"
+    );
+    expect(alertLine?.fields.observeState).toBe("error");
+    expect(alertLine?.fields.chainState).toBe("skipped");
+    expect(String(alertLine?.fields.closeError)).toContain("observe down");
+  });
+});
