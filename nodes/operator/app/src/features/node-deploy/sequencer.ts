@@ -179,6 +179,7 @@ import {
 import { type MeshPlane, meshSecretName } from "./mesh-plane";
 import type { NodeSubstrateGrant } from "./mesh-policy";
 import {
+  APP_ALIAS_HOST_KEY,
   exclusiveRuntimeEnv,
   MIGRATION_OWNED_KEYS,
   type NodeAppWorkloadSelection,
@@ -1301,6 +1302,10 @@ export class NodeDeploySequencer {
       throw new DependencyNotReady(
         "DOMAIN is reserved for the operator issuer"
       );
+    if (nodeApp && w.bindings.some((b) => b.env === APP_ALIAS_HOST_KEY))
+      throw new DependencyNotReady(
+        `${APP_ALIAS_HOST_KEY} is reserved for the operator's alias host identity`
+      );
     // story.5036: a state binding is applied after nodeAppEnv, so it must not name a migrator key either.
     const ownedBinding = nodeApp
       ? w.bindings.find((b) => MIGRATION_OWNED_KEYS.has(b.env))
@@ -1492,6 +1497,7 @@ export class NodeDeploySequencer {
           nodeId: key.nodeId,
           sourceSha: release.sourceSha,
           publicHost,
+          aliasHosts: aliasHostsOf(w),
           operatorDomain: rt.operatorDomain,
           port: w.port,
           // story.5036: an explicit reset request is the release itself; the migrator resets once per id.
