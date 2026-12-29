@@ -124,7 +124,7 @@ describe("fleet.substrate-routes@1", () => {
     expect(queries[0]?.query).toBe(substrateRoutesQuery("production"));
     expect(queries[0]?.query).toContain('job="node-lanes",env="production"');
     expect(queries[0]?.query).toContain(
-      'route=~"work\\\\.items\\\\..*|knowledge\\\\..*"'
+      'route=~"work\\\\.items\\\\..*|knowledge\\\\..*|edo\\\\..*"'
     );
     expect(queries[0]?.query).not.toContain("cognition");
   });

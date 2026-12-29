@@ -6,7 +6,7 @@
  * Purpose: GET /api/v1/edo/chain/:id — walk the citation DAG anchored at one entry.
  * Scope: Bearer + session auth. Returns `{ root, chain }` per `EdoCapability.getChain`.
  * Invariants: VALIDATE_IO, AUTH_VIA_GETSESSIONUSER.
- *   Query params: ?direction=out|in|both (default both), ?maxDepth=1..10 (default 5).
+ *   Query params: ?direction=out|in|both (default both), ?maxDepth=1..5 (default 2).
  * Side-effects: IO (HTTP response, Doltgres reads via container.edoCapability)
  * Links: https://node-template.cognidao.org/knowledge/knowledge-recall-path § Chain Read API
  * @public
