@@ -3178,8 +3178,10 @@ export class NodeDeploySequencer {
   }
 
   /**
-   * Send the close (`delete`, at most once per `closeConfirmMs`), then ONE confirm read: observe AND
-   * chain truth (when wired) say closed (STEP_NEVER_WAITS). `false` = not confirmed yet: the caller
+   * Observe before re-sending `delete` (at most once per `closeConfirmMs`): skips `delete` when
+   * observe already reports `closed`/`not_found`, and confirms closure when observe AND chain truth
+   * (when wired, `expectClosed: true`) agree (STEP_NEVER_WAITS). On a retry `delete` that succeeds,
+   * re-checks once so same-tick confirmation is preserved. `false` = not confirmed yet: the caller
    * retries on a later tick and alerts only once `closeOverdue`.
    */
   private async closeAndConfirm(a: AttemptRow): Promise<boolean> {
@@ -3860,24 +3862,30 @@ export class NodeDeploySequencer {
         this.vmAddresses = addresses;
         return addresses;
       }
-      this.d.log.warn(
+      await this.meshEvent(
+        "warn",
+        "node_mesh_substrate_dns_failed",
+        undefined,
+        undefined,
         {
-          component: "node-deploy-sequencer",
+          outcome: "empty",
           host,
           retainedCount: this.vmAddresses?.length ?? 0,
-        },
-        "node_mesh_substrate_dns_failed"
+        }
       );
       return this.vmAddresses ?? [];
     } catch (error) {
-      this.d.log.warn(
+      await this.meshEvent(
+        "warn",
+        "node_mesh_substrate_dns_failed",
+        undefined,
+        undefined,
         {
-          component: "node-deploy-sequencer",
+          outcome: "error",
           host,
           retainedCount: this.vmAddresses?.length ?? 0,
           error: errText(error),
-        },
-        "node_mesh_substrate_dns_failed"
+        }
       );
       return this.vmAddresses ?? [];
     }

@@ -41,8 +41,9 @@ describe("AkashChainTruth", () => {
     const { warns, log } = makeLog();
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
-      called.push(new URL(url).host);
-      if (url.startsWith("https://lcd1.example")) {
+      const parsed = new URL(url);
+      called.push(parsed.host);
+      if (parsed.origin === "https://lcd1.example") {
         return jsonResponse({ error: "boom" }, 503);
       }
       return jsonResponse({
@@ -74,8 +75,9 @@ describe("AkashChainTruth", () => {
     const called: string[] = [];
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
-      called.push(new URL(url).host);
-      if (url.startsWith("https://lcd1.example")) {
+      const parsed = new URL(url);
+      called.push(parsed.host);
+      if (parsed.origin === "https://lcd1.example") {
         return jsonResponse({ leases: [{ lease: { state: "active" } }] });
       }
       return jsonResponse({ leases: [{ lease: { state: "closed" } }] });
@@ -95,7 +97,7 @@ describe("AkashChainTruth", () => {
   it("returns active immediately when expectClosed is true and remaining LCDs fail", async () => {
     const { warns, log } = makeLog();
     const fetchImpl: typeof fetch = async (input) => {
-      if (String(input).startsWith("https://lcd1.example")) {
+      if (new URL(String(input)).origin === "https://lcd1.example") {
         return jsonResponse({ leases: [{ lease: { state: "active" } }] });
       }
       throw new Error("socket reset");
@@ -117,8 +119,9 @@ describe("AkashChainTruth", () => {
     const called: string[] = [];
     const fetchImpl: typeof fetch = async (input) => {
       const url = String(input);
-      called.push(new URL(url).host);
-      if (url.startsWith("https://lcd1.example")) {
+      const parsed = new URL(url);
+      called.push(parsed.host);
+      if (parsed.origin === "https://lcd1.example") {
         return jsonResponse({ leases: [{ lease: { state: "active" } }] });
       }
       return jsonResponse({ leases: [{ lease: { state: "closed" } }] });
@@ -203,7 +206,9 @@ describe("AkashChainTruth", () => {
 
   it("supports legacy single baseUrl compatibility", async () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
-      expect(String(input)).toContain("https://legacy.example/akash/market/");
+      const parsed = new URL(String(input));
+      expect(parsed.origin).toBe("https://legacy.example");
+      expect(parsed.pathname.startsWith("/akash/market/")).toBe(true);
       return jsonResponse({
         leases: [{ lease: { state: "insufficient_funds" } }],
       });

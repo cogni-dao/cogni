@@ -19,6 +19,7 @@ import type {
   AttemptRow,
   AttemptStep,
   ChainTruthPort,
+  ChainTruthReadOptions,
   DesiredRow,
   DnsOnlyRecordInput,
   DnsRecord,
@@ -53,7 +54,6 @@ import {
 } from "@/ports";
 import { resolveWorkloadZoneBinding } from "@/shared/node-registry/fleet-ownership";
 
-import type { ChainTruthReadOptions } from "../../ports/node-deploy.port";
 import { SUBSTRATE_PORTS } from "./substrate-ports";
 
 export const WORKLOAD_ZONE = resolveWorkloadZoneBinding({

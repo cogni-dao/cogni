@@ -1446,6 +1446,9 @@ describe("task.5562: substrateAddresses DNS retention and pre-attempt mesh valid
     expect(dnsWarns[0]?.level).toBe("warn");
     expect(dnsWarns[0]?.fields).toMatchObject({
       component: "node-deploy-sequencer",
+      env: "production",
+      step: "mesh_substrate_dns_failed",
+      outcome: "error",
       host: SUBSTRATE,
       retainedCount: 1,
     });
@@ -1453,6 +1456,9 @@ describe("task.5562: substrateAddresses DNS retention and pre-attempt mesh valid
     expect(dnsWarns[1]?.level).toBe("warn");
     expect(dnsWarns[1]?.fields).toMatchObject({
       component: "node-deploy-sequencer",
+      env: "production",
+      step: "mesh_substrate_dns_failed",
+      outcome: "empty",
       host: SUBSTRATE,
       retainedCount: 1,
     });

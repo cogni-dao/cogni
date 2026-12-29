@@ -18,8 +18,7 @@
  * @internal
  */
 
-import type { ChainTruthPort } from "@/ports";
-import type { ChainTruthReadOptions } from "../../../ports/node-deploy.port";
+import type { ChainTruthPort, ChainTruthReadOptions } from "@/ports";
 
 export const DEFAULT_AKASH_REST_URLS = [
   "https://api.akashnet.net",
@@ -49,7 +48,7 @@ function hostOf(url: string): string {
   try {
     return new URL(url).host;
   } catch {
-    return url;
+    return "invalid_url";
   }
 }
 
