@@ -210,13 +210,13 @@ groups:
         noDataState: OK
         execErrState: Alerting
 
-      # A lease close stayed unconfirmed past closeConfirmMs (task.5563): the attempt remains in phase
-      # `closing` while the sequencer retries delete/observe/chain confirmation. A short provider or chain
-      # lag clears by itself; a sustained alert means a lease close is stalled and may hold the lane or
-      # keep burning escrow until confirmed closed. Re-logged every 10m while unconfirmed, so a 15m window
-      # keeps the rule firing until the close confirms.
+      # A lease close or self-hold stayed unconfirmed (task.5563). Emitted across failed `closing`
+      # attempts, `retiring` drains (after effectiveRetainMs + closeAlertMs), `active` replacements,
+      # stopped apps, retained `destroy` calls, and `self_hold_wait_exceeded` waits. Re-logged every
+      # 10m while active, so a 15m window keeps the rule firing until the condition clears. Note:
+      # `deploy.closing-stuck@1` tracks attempts in `phase = 'closing'` only (not retiring/active/self-hold).
       - uid: node-deploy-close-unconfirmed
-        title: Node deploy close UNCONFIRMED — lease close stalled
+        title: Node deploy close UNCONFIRMED — lease close or wait stalled
         condition: THRESHOLD
         for: 0s
         data:
@@ -237,7 +237,7 @@ groups:
                 - evaluator: { type: gt, params: [0] }
               refId: THRESHOLD
         annotations:
-          summary: "Node {{ $labels.nodeId }} workload {{ $labels.workload }} ({{ $labels.env }}): a lease close has not confirmed closed past the close-confirm window. Check observeState, chainState, and closeError on the node_deploy_alert line, inspect GET /api/v1/deploy/workloads for attempts stuck in phase 'closing', and check the live deploy-closing-stuck KPI."
+          summary: "Node {{ $labels.nodeId }} workload {{ $labels.workload }} ({{ $labels.env }}): close_unconfirmed alert fired (covering closing, retiring, active, stopped, destroy, and self_hold_wait_exceeded paths). Inspect dseq, releaseId, attempt, reason/why, and elapsedMs on node_deploy_alert (plus node_deploy_close_delete_failed.error, and observeState/chainState/closeError on close-confirmation alerts once task.5562 ships). Check GET /api/v1/deploy/workloads and deploy.closing-stuck@1 (phase='closing' only)."
         labels: { severity: warning, plane: node-deploy }
         noDataState: OK
         execErrState: Alerting

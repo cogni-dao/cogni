@@ -17,16 +17,14 @@ import type {
 } from "@cogni-dao/metrics/contracts";
 import { describe, expect, it } from "vitest";
 import type {
+  DeliveryClosingAttemptFacts,
   DeliveryDrainFacts,
   DeliveryKpiSourcePort,
   DeliveryLaneFacts,
   DeliveryProbeResult,
   DeliveryReleaseFacts,
-} from "@/ports";
-import type {
-  DeliveryClosingAttemptFacts,
   DeliveryScope,
-} from "@/ports/delivery-kpi.port";
+} from "@/ports";
 import {
   CLOSING_STUCK_ID,
   classifyRelease,

@@ -28,6 +28,7 @@
 
 import type { PendingQuery, Row, Sql } from "postgres";
 import type {
+  DeliveryClosingAttemptFacts,
   DeliveryDrainFacts,
   DeliveryKpiSourcePort,
   DeliveryLaneFacts,
@@ -35,7 +36,6 @@ import type {
   DeliveryReleaseFacts,
   DeliveryScope,
 } from "@/ports";
-import type { DeliveryClosingAttemptFacts } from "@/ports/delivery-kpi.port";
 
 /**
  * Run a query, cancelling it on abort (postgres.js has no signal option). The client is the one drizzle
