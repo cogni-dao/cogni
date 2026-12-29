@@ -537,6 +537,10 @@ const workloadCompanionSchema = z
   })
   .strict();
 
+/** The outputs a `route` dependency gives (task.5560, hub `service-type-registry`). */
+export const ROUTE_BINDING_OUTPUTS = ["host", "aliasHosts"] as const;
+export type RouteBindingOutput = (typeof ROUTE_BINDING_OUTPUTS)[number];
+
 export const nodeWorkloadSpecSchema = z
   .object({
     /**
@@ -604,6 +608,24 @@ export const nodeWorkloadSpecSchema = z
       )
       .max(16)
       .default([]),
+    /**
+     * Env var -> an output of the workload's own `route` dependency (task.5560): `host` is the release host,
+     * `aliasHosts` the comma-joined release alias hosts. Lowered from a whole `${resources.<route>.host}` /
+     * `${resources.<route>.aliasHosts}` variables value; resolved by the operator from the same hosts the payer
+     * routes (CD2). App only. Absent when the manifest binds no route output, so such a spec is byte-identical.
+     */
+    routeBindings: z
+      .array(
+        z
+          .object({
+            env: serviceEnvKeySchema,
+            output: z.enum(ROUTE_BINDING_OUTPUTS),
+          })
+          .strict()
+      )
+      .min(1)
+      .max(16)
+      .optional(),
     /**
      * Secret KEY NAMES (value-free) the operator delivers to an `app` from the node's own OpenBao
      * bucket: the `cogni-node-app-v1` profile keys plus the catalog entries whose `workloads` names the
@@ -754,6 +776,31 @@ export const nodeWorkloadSpecSchema = z
         code: "custom",
         path: ["placement"],
         message: "only an app workload carries a placement set",
+      });
+    const routeBindings = w.routeBindings ?? [];
+    if (
+      routeBindings.length > 0 &&
+      (w.kind !== "app" || w.runtimeProfile === "worker")
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["routeBindings"],
+        message: "only a node app workload can bind route outputs",
+      });
+    const routeEnvs = routeBindings.map((b) => b.env);
+    if (
+      new Set(routeEnvs).size !== routeEnvs.length ||
+      routeEnvs.some(
+        (env) =>
+          Object.keys(w.env).includes(env) ||
+          w.bindings.some((b) => b.env === env)
+      )
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["routeBindings"],
+        message:
+          "a route binding env must be unique and differ from every env and state binding",
       });
     if (w.kind === "state" && w.bindings.length > 0)
       ctx.addIssue({

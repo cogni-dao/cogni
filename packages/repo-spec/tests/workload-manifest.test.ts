@@ -1289,3 +1289,119 @@ describe("route aliasHosts (task.5555)", () => {
     ).toBe(false);
   });
 });
+
+describe("route outputs ${resources.<route>.host|aliasHosts} (task.5560)", () => {
+  const withAliases = (d: Doc) => {
+    d.resources.web.params.aliasHosts = ["node-deploy-canary-us.cognidao.org"];
+  };
+
+  it("lowers host and aliasHosts outputs to routeBindings, never to literal env", () => {
+    const d = canaryDoc();
+    withAliases(d);
+    app(d).variables.PUBLIC_HOST = "${resources.web.host}";
+    app(d).variables.ALIAS_HOSTS = "${resources.web.aliasHosts}";
+    app(d).variables.APP_ALIAS_HOSTS = "${resources.web.aliasHosts}";
+    const [, lowered] = lowerWorkloadManifest(
+      parseWorkloadManifest(stringify(d))
+    );
+    expect(lowered?.routeBindings).toEqual([
+      { env: "PUBLIC_HOST", output: "host" },
+      { env: "ALIAS_HOSTS", output: "aliasHosts" },
+      { env: "APP_ALIAS_HOSTS", output: "aliasHosts" },
+    ]);
+    expect(lowered?.bindings).toEqual([
+      { env: "DATABASE_URL", workload: "canary-db" },
+    ]);
+    expect(JSON.stringify(lowered?.env)).not.toContain("${resources");
+    // The stored spec round-trips through the deploy-spec schema unchanged.
+    expect(nodeWorkloadSpecSchema.parse(lowered)).toEqual(lowered);
+  });
+
+  it("a host output needs no aliases", () => {
+    expect(
+      refusals((d) => {
+        app(d).variables.PUBLIC_HOST = "${resources.web.host}";
+      })
+    ).toEqual([]);
+  });
+
+  it("refuses aliasHosts on a single-host route, an unknown route output, and a route placeholder in a companion", () => {
+    expect(
+      refusals((d) => {
+        app(d).variables.ALIAS_HOSTS = "${resources.web.aliasHosts}";
+      })
+    ).toEqual(["unsupported_placeholder"]);
+    for (const output of ["url", "port", "path", "hosts", "constructor"])
+      expect(
+        refusals((d) => {
+          withAliases(d);
+          app(d).variables.X = `\${resources.web.${output}}`;
+        })
+      ).toEqual(["unsupported_placeholder"]);
+    expect(
+      refusals((d) => {
+        app(d).variables.X = "${resources.db.host}";
+      })
+    ).toEqual(["unsupported_placeholder"]);
+    expect(
+      refusals((d) => {
+        app(d).variables.X = "${resources.constructor.host}";
+      })
+    ).toEqual(["unsupported_placeholder"]);
+    expect(
+      refusals((d) => {
+        app(d).variables.X = "https://${resources.web.host}";
+      })
+    ).toEqual(["placeholder_not_whole_value"]);
+    expect(
+      refusals((d) => {
+        app(d).command = ["sh", "-c", "echo ${resources.web.host}"];
+      })
+    ).toContain("placeholder_not_whole_value");
+  });
+
+  it("a manifest without route placeholders lowers with no routeBindings key (golden unchanged)", () => {
+    const [, lowered] = lowerWorkloadManifest(parseWorkloadManifest(CANARY));
+    expect(lowered && "routeBindings" in lowered).toBe(false);
+  });
+
+  it("the deploy-spec schema refuses routeBindings on a state or worker, duplicates, and an env already set or state-bound", () => {
+    const d = canaryDoc();
+    app(d).variables.PUBLIC_HOST = "${resources.web.host}";
+    const [state, lowered] = lowerWorkloadManifest(
+      parseWorkloadManifest(stringify(d))
+    );
+    const rb = [{ env: "PUBLIC_HOST", output: "host" as const }];
+    expect(
+      nodeWorkloadSpecSchema.safeParse({ ...lowered, runtimeProfile: "worker" })
+        .success
+    ).toBe(false);
+    expect(
+      nodeWorkloadSpecSchema.safeParse({ ...state, routeBindings: rb }).success
+    ).toBe(false);
+    expect(
+      nodeWorkloadSpecSchema.safeParse({
+        ...lowered,
+        routeBindings: [...rb, ...rb],
+      }).success
+    ).toBe(false);
+    expect(
+      nodeWorkloadSpecSchema.safeParse({
+        ...lowered,
+        env: { ...lowered?.env, PUBLIC_HOST: "x" },
+      }).success
+    ).toBe(false);
+    expect(
+      nodeWorkloadSpecSchema.safeParse({
+        ...lowered,
+        routeBindings: [{ env: "DATABASE_URL", output: "host" }],
+      }).success
+    ).toBe(false);
+    expect(
+      nodeWorkloadSpecSchema.safeParse({
+        ...lowered,
+        routeBindings: [{ env: "X", output: "url" }],
+      }).success
+    ).toBe(false);
+  });
+});

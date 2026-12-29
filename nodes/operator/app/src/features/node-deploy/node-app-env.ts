@@ -16,8 +16,14 @@
  *     topology (only with a substrate host), secrets, COGNI_NODE_ID, database pool maxes, Loki push
  *     (opt-in), the derived METRICS_TOKEN (bug.5641, opt-in) with the node's own-series metrics read credentials
  *     PROMETHEUS_QUERY_URL/READ_USERNAME/READ_PASSWORD (story.5169, opt-in), then the identity block (NODE_NAME, COGNI_REPO_PATH, AUTH_TRUST_HOST, NEXTAUTH_URL,
- *     APP_BASE_URL, optional APP_ALIAS_HOSTS) which wins over everything above. `APP_ALIAS_HOSTS` is emitted only when
- *     `aliasHosts` is non-empty and stays reserved unconditionally for apps. `node-app-env.test.ts` pins this key by key.
+ *     APP_BASE_URL, optional APP_ALIAS_HOSTS) which wins over everything above, then the node's route bindings.
+ *     `APP_ALIAS_HOSTS` is emitted only when `aliasHosts` is non-empty and stays reserved for apps unless the node
+ *     binds it to its route's `aliasHosts` output. `node-app-env.test.ts` pins this key by key.
+ *   - ROUTE_BINDINGS (task.5560): a node binds its route's `host` / `aliasHosts` output to its own env name
+ *     (`${resources.<route>.host|aliasHosts}` -> `routeBindings`). The value comes from the SAME `publicHost` and
+ *     `aliasHosts` the payer routes (CD2). An empty `aliasHosts` output omits the key. A bucket value for a bound
+ *     key is dropped first. `routeBindingRefusal` is the ONE rule for which keys a route binding may target; the
+ *     declaration check and this function both apply it.
  *   - MIGRATION_DSN (task.5408): DATABASE_MIGRATION_URL is read from the bucket for every node app, unless
  *     its DATABASE_URL is bound to its own state lease; then the binding supplies it (bindings.ts
  *     OWN_STATE_MIGRATES_ITSELF). The start wrapper migrates with it and unsets it.
@@ -74,6 +80,7 @@ import {
 
 export { EXCLUSIVE_OWNED_KEYS };
 
+import { TEST_ENV_MARKER_ENV } from "@/ports";
 import { isOffClusterWorkloadSecretKey } from "@/shared/secrets/node-secrets-reserved.data";
 
 import {
@@ -110,6 +117,12 @@ export interface NodeAppWorkloadSelection {
   readonly domain: string;
 }
 
+/** One `routeBindings` entry of a node app release (task.5560). */
+export interface NodeAppRouteBinding {
+  readonly env: string;
+  readonly output: "host" | "aliasHosts";
+}
+
 export interface NodeAppEnvInput {
   /** Deployment environment (`candidate-a` | `preview` | `production`). */
   readonly env: string;
@@ -125,6 +138,11 @@ export interface NodeAppEnvInput {
    * Emitted as comma-separated `APP_ALIAS_HOSTS` only when non-empty, so single-host apps stay byte-identical.
    */
   readonly aliasHosts?: readonly string[] | undefined;
+  /**
+   * The release's route bindings (`NodeWorkloadSpec.routeBindings`, task.5560): env name -> `host` (`publicHost`)
+   * or `aliasHosts` (`aliasHosts` comma-joined; omitted when empty). Absent = none.
+   */
+  readonly routeBindings?: readonly NodeAppRouteBinding[] | undefined;
   /** Trusted public operator issuer host for this workload lane. */
   readonly operatorDomain: string;
   /** The container port. */
@@ -339,7 +357,10 @@ const APP_IDENTITY_FIELDS = {
   NEXTAUTH_URL: (i: NodeAppEnvInput) => `https://${i.publicHost}`,
   APP_BASE_URL: (i: NodeAppEnvInput) => `https://${i.publicHost}`,
 };
-/** Operator-owned env-derived alias hosts of a primary app workload (CD2). Reserved unconditionally for apps. */
+/**
+ * Operator-owned env-derived alias hosts of a primary app workload (CD2). Reserved for apps: a node may name it only as
+ * a route binding to its route's `aliasHosts` output (task.5560).
+ */
 export const APP_ALIAS_HOST_KEY = "APP_ALIAS_HOSTS";
 const APP_ALIAS_FIELDS = {
   APP_ALIAS_HOSTS: (aliasHosts: readonly string[]) => aliasHosts.join(","),
@@ -396,6 +417,39 @@ const appSecretDestination = (key: string): string =>
 /** Sequencer-owned release identity has the same owner as the rest of the runtime namespace. */
 export function releaseIdentityEnv(sourceSha: string): Record<string, string> {
   return fieldValues(RELEASE_FIELDS, sourceSha);
+}
+
+/**
+ * Keys the operator writes into a test env's declared env (story.5159). `COGNI_TEST_ENV_LABEL` is
+ * `test-env.ts` TEST_ENV_LABEL_ENV (spelled here to avoid an import cycle; a test pins the two equal).
+ */
+const TEST_ENV_OWNED_KEYS: readonly string[] = [
+  TEST_ENV_MARKER_ENV,
+  "COGNI_TEST_ENV_LABEL",
+];
+
+/**
+ * ROUTE_BINDINGS (task.5560): why a node app's route binding may not target `binding.env`, or undefined when it may.
+ * Refused: every runtime-owned key (`runtimeOwnedEnvKeys("app", secretKeys)`: identity, migrator, exclusive, metrics,
+ * selection, Loki, release and declared secret keys; absent keys = the profile keys), the test-env markers, and `APP_ALIAS_HOSTS` bound to anything
+ * but `aliasHosts`. The message names the key only, never a value.
+ */
+export function routeBindingRefusal(
+  binding: NodeAppRouteBinding,
+  secretKeys: readonly string[] | undefined
+): string | undefined {
+  if (binding.env === APP_ALIAS_HOST_KEY)
+    return binding.output === "aliasHosts"
+      ? undefined
+      : `${APP_ALIAS_HOST_KEY} may bind only \${resources.<route>.aliasHosts}`;
+  if (
+    runtimeOwnedEnvKeys("app", nodeAppSecretKeys(secretKeys)).has(
+      binding.env
+    ) ||
+    TEST_ENV_OWNED_KEYS.includes(binding.env)
+  )
+    return `${binding.env} is operator-owned; a route binding may not target it`;
+  return undefined;
 }
 
 /** Reject only keys the consumer's runtime can overwrite; keep ordinary declared-env precedence. */
@@ -619,10 +673,36 @@ export function nodeAppEnv(input: NodeAppEnvInput): Record<string, string> {
   if (!input.operatorDomain)
     throw new Error("operator issuer domain is required");
   Object.assign(e, fieldValues(APP_IDENTITY_FIELDS, input));
+  const routeBindings = input.routeBindings ?? [];
+  const aliasHosts = input.aliasHosts ?? [];
   // Operator-owned alias hosts (CD2): strip any forged bucket value, then emit only when declared aliases exist.
   for (const key of Object.keys(APP_ALIAS_FIELDS)) delete e[key];
-  if (input.aliasHosts && input.aliasHosts.length > 0)
-    Object.assign(e, fieldValues(APP_ALIAS_FIELDS, input.aliasHosts));
+  /**
+   * @deprecated task.5558 implicit `APP_ALIAS_HOSTS`, kept so a live release that does not yet bind
+   * `${resources.<route>.aliasHosts}` keeps its aliases across a lease recycle. Remove in Track 4 once every node
+   * binds the route output.
+   */
+  if (
+    aliasHosts.length > 0 &&
+    !routeBindings.some((b) => b.env === APP_ALIAS_HOST_KEY)
+  )
+    Object.assign(e, fieldValues(APP_ALIAS_FIELDS, aliasHosts));
+  // ROUTE_BINDINGS (task.5560): the node's own names for its route outputs. Refuse an owned target (the declaration
+  // check refused it first), drop any bucket value, then write the value from the same hosts the payer routes (CD2).
+  const bound = new Set(input.boundEnvNames ?? []);
+  const seen = new Set<string>();
+  for (const b of routeBindings) {
+    const refusal =
+      routeBindingRefusal(b, input.secretKeys) ??
+      (bound.has(b.env) || seen.has(b.env)
+        ? `${b.env} is bound twice; a route binding needs its own env name`
+        : undefined);
+    if (refusal) throw new Error(`route binding refused: ${refusal}`);
+    seen.add(b.env);
+    delete e[b.env];
+    const value = b.output === "host" ? input.publicHost : aliasHosts.join(",");
+    if (value) e[b.env] = value;
+  }
   // Exclusive handover keys are strictly operator-owned: strip any forged bucket value, then inject
   // only when the attempt belongs to an `exclusive: true` workload.
   for (const key of EXCLUSIVE_OWNED_KEYS) delete e[key];

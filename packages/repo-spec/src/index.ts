@@ -171,6 +171,8 @@ export {
   RETIRED_SECRET_REFS_MESSAGE,
   type RepoSpec,
   type ReviewConfig as ReviewConfigSpec,
+  ROUTE_BINDING_OUTPUTS,
+  type RouteBindingOutput,
   type Rule,
   repoSpecSchema,
   reviewConfigSchema,

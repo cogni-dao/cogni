@@ -23,8 +23,8 @@
  *     `exclusive: true` on `app`/worker specs (CD6). `COGNI_EXCLUSIVE_EPOCH` and `COGNI_EXCLUSIVE_MODE` are
  *     operator-owned and reserved across `containers.*.variables`. Qualification uses the bounded path/timeout annotations.
  *   - NO_LITERAL_SECRETS: one scanner covers variables, command and args; it never echoes the value.
- *   - OPERATOR_OWNS_URLS: a dependency output is used only as a whole `variables` value,
- *     `${resources.<key>.url}`; a manifest never builds a URL from parts.
+ *   - OPERATOR_OWNS_URLS: an output is only a whole routed `variables` value: postgres `url`; route `host`,
+ *     `aliasHosts` (needs `params.aliasHosts`) lowered to `routeBindings`, omitted when empty (task.5560).
  *   - DATA_HAS_AN_ID: a data-bearing dependency (`postgres`, `knowledge`, `volume`) names an explicit
  *     `id`. Ids are unique across the node's manifests and differ from every workload name and every
  *     container key (a state and a program share the `service` log label, task.5490).
@@ -51,6 +51,8 @@ import {
   MAX_WORKLOAD_ALIAS_HOSTS,
   type NodeWorkloadSpec,
   nodeWorkloadSpecSchema,
+  ROUTE_BINDING_OUTPUTS,
+  type RouteBindingOutput,
 } from "./schema.js";
 import { SCORE_V1B1_SCHEMA_TEXT } from "./vendor/score-v1b1.schema.js";
 
@@ -507,8 +509,36 @@ function placeholderIssue(
     code: "unsupported_placeholder",
     path,
     message:
-      "only ${resources.<key>.url} placeholders are supported; write $VAR instead of ${VAR} in shell text",
+      "only ${resources.<postgres>.url}, ${resources.<route>.host} and ${resources.<route>.aliasHosts} placeholders are supported; write $VAR instead of ${VAR} in shell text",
   };
+}
+
+const isRouteBindingOutput = (output: string): output is RouteBindingOutput =>
+  (ROUTE_BINDING_OUTPUTS as readonly string[]).includes(output);
+
+/** A route that declares at least one alias host (the only route that gives the `aliasHosts` output). */
+const declaresAliasHosts = (r: ScoreResource): boolean =>
+  Array.isArray(r.params?.aliasHosts) && r.params.aliasHosts.length > 0;
+
+/**
+ * Why a whole `${resources.<key>.<output>}` variables value is refused, or undefined when it is supported:
+ * `url` of a declared postgres dependency, or `host` / `aliasHosts` of the route (task.5560).
+ */
+function resourceOutputRefusal(
+  resources: Readonly<Record<string, ScoreResource>>,
+  key: string,
+  output: string
+): string | undefined {
+  const target = hasKey(resources, key) ? resources[key] : undefined;
+  if (target?.type === "postgres" && output === "url") return undefined;
+  if (target?.type === "route") {
+    if (!isRouteBindingOutput(output))
+      return "a route gives only ${resources.<route>.host} and ${resources.<route>.aliasHosts}";
+    if (output === "aliasHosts" && !declaresAliasHosts(target))
+      return "${resources.<route>.aliasHosts} needs the route to declare params.aliasHosts";
+    return undefined;
+  }
+  return "only ${resources.<key>.url} of a declared postgres dependency, or ${resources.<route>.host|aliasHosts} of the route, is supported";
 }
 
 /** Own-key test that never reads the prototype chain (a container key such as `constructor` is a key too). */
@@ -724,14 +754,13 @@ function checkPolicy(m: ScoreWorkload): WorkloadManifestIssue[] {
       }
       const whole = WHOLE_RESOURCE_PLACEHOLDER_RE.exec(value);
       if (whole) {
-        const target = resources[whole[1] ?? ""];
-        if (!target || target.type !== "postgres" || whole[2] !== "url")
-          add({
-            code: "unsupported_placeholder",
-            path,
-            message:
-              "only ${resources.<key>.url} of a declared postgres dependency is supported",
-          });
+        const refusal = resourceOutputRefusal(
+          resources,
+          whole[1] ?? "",
+          whole[2] ?? ""
+        );
+        if (refusal)
+          add({ code: "unsupported_placeholder", path, message: refusal });
         continue;
       }
       const p = placeholderIssue(path, value);
@@ -1062,10 +1091,26 @@ function lowerValidated(
 
   const env: Record<string, string> = {};
   const bindings: { env: string; workload: string }[] = [];
+  const routeBindings: { env: string; output: RouteBindingOutput }[] = [];
   for (const [key, value] of Object.entries(c.variables ?? {})) {
     const whole = WHOLE_RESOURCE_PLACEHOLDER_RE.exec(value);
-    const target = whole ? m.resources?.[whole[1] ?? ""] : undefined;
-    if (target?.id) bindings.push({ env: key, workload: target.id });
+    const target =
+      whole && hasKey(m.resources ?? {}, whole[1] ?? "")
+        ? m.resources?.[whole[1] ?? ""]
+        : undefined;
+    const output = whole?.[2] ?? "";
+    if (target?.type === "route" && isRouteBindingOutput(output))
+      routeBindings.push({ env: key, output });
+    else if (target?.id) bindings.push({ env: key, workload: target.id });
+    else if (whole)
+      // Pass 2 refuses this first; a placeholder is never lowered as literal env text.
+      throw new WorkloadManifestError([
+        {
+          code: "unsupported_placeholder",
+          path: `containers.${containerName}.variables.${key}`,
+          message: "this ${resources...} placeholder has no supported output",
+        },
+      ]);
     else env[key] = value;
   }
 
@@ -1130,6 +1175,8 @@ function lowerValidated(
       storage === undefined ? DEFAULT_STORAGE_MI : quantityToMi(storage),
     env,
     bindings,
+    // task.5560: absent unless the manifest binds a route output, so every other spec is byte-identical.
+    ...(routeBindings.length > 0 ? { routeBindings } : {}),
     ...(countries
       ? { placement: { requiredCountryCodes: [...countries] } }
       : {}),
