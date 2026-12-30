@@ -111,4 +111,27 @@ describe("HtmlRenderer", () => {
     expect(unsafe?.hasAttribute("href")).toBe(false);
     expect(unsafe?.hasAttribute("target")).toBe(false);
   });
+
+  it("isolates normalization errors inside HtmlFrameErrorBoundary", async () => {
+    mockUseTheme.mockReturnValue({ resolvedTheme: "light" });
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    const parseSpy = vi
+      .spyOn(DOMParser.prototype, "parseFromString")
+      .mockImplementation(() => {
+        throw new Error("malformed html");
+      });
+
+    try {
+      render(<HtmlRenderer html="<p>broken</p>" title="Broken Visual" />);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(
+        "Couldn't render HTML preview for Broken Visual"
+      );
+    } finally {
+      parseSpy.mockRestore();
+      consoleError.mockRestore();
+    }
+  });
 });

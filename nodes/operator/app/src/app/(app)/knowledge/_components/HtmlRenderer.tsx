@@ -110,6 +110,37 @@ export function normalizeHtmlNavigation(
   return htmlElement ? `${doctype}${htmlElement.outerHTML}` : documentHtml;
 }
 
+function HtmlFrame({
+  html,
+  title,
+  theme,
+  mounted,
+}: {
+  readonly html: string;
+  readonly title: string;
+  readonly theme: RenderTheme;
+  readonly mounted: boolean;
+}): ReactElement {
+  const srcDoc = mounted
+    ? normalizeHtmlNavigation(
+        buildHtmlShell(html, title, theme),
+        window.location.href
+      )
+    : "";
+
+  return (
+    <iframe
+      key={mounted ? theme : "pending"}
+      title={title}
+      srcDoc={srcDoc}
+      sandbox="allow-top-navigation-by-user-activation"
+      referrerPolicy="no-referrer"
+      aria-busy={!mounted}
+      className="h-[var(--height-artifact-canvas)] w-full rounded-md border border-border bg-background"
+    />
+  );
+}
+
 export function HtmlRenderer({ html, title }: HtmlRendererProps): ReactElement {
   const { resolvedTheme, theme: themePref, systemTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
@@ -120,24 +151,10 @@ export function HtmlRenderer({ html, title }: HtmlRendererProps): ReactElement {
     (themePref === "system" ? systemTheme : themePref) ??
     systemTheme;
   const theme: RenderTheme = effective === "dark" ? "dark" : "light";
-  const srcDoc = mounted
-    ? normalizeHtmlNavigation(
-        buildHtmlShell(html, title, theme),
-        window.location.href
-      )
-    : "";
 
   return (
     <HtmlFrameErrorBoundary title={title}>
-      <iframe
-        key={mounted ? theme : "pending"}
-        title={title}
-        srcDoc={srcDoc}
-        sandbox="allow-top-navigation-by-user-activation"
-        referrerPolicy="no-referrer"
-        aria-busy={!mounted}
-        className="h-[var(--height-artifact-canvas)] w-full rounded-md border border-border bg-background"
-      />
+      <HtmlFrame html={html} title={title} theme={theme} mounted={mounted} />
     </HtmlFrameErrorBoundary>
   );
 }

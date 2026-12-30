@@ -628,7 +628,7 @@ function InboxPanel({
               type="button"
               aria-pressed={inboxState === state}
               onClick={() => onInboxStateChange(state)}
-              className={`inline-flex min-h-8 items-center rounded px-2.5 text-xs capitalize transition-colors focus-visible:outline-none focus-visible:ring-[var(--ring-width-sm)] focus-visible:ring-ring ${
+              className={`inline-flex min-h-8 items-center rounded px-2.5 text-xs capitalize transition-colors focus-visible:outline-none focus-visible:ring focus-visible:ring-ring ${
                 inboxState === state
                   ? "bg-background font-medium text-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground"
