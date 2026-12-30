@@ -110,12 +110,14 @@ payments_out:
 
 # PR review on/off + model selection. The operator reads THIS block from the
 # target repo, so each node controls its own review with no operator-side hardcode.
-#   enabled: false → operator skips review entirely (no Check Run, no comment).
+#   enabled: false → operator skips review entirely (NODE_REVIEW_OPT_OUT: no Check Run,
+#                    no comment, no tokens). Disabled on operator while code review is
+#                    enforced via work-item artifacts and work.merge-readiness.v1.
 #   model: any platform (LiteLLM-resolvable) model id; omit to use the operator default
 #          (deepseek-v4-flash — served, fleet default_free, reliable tool calls; story.5102).
 # A review runs ONLY when a developer calls POST /api/v1/vcs/review — no PR event starts one.
 review:
-  enabled: true
+  enabled: false
 
 # Gates run in the order they appear below.
 gates:
