@@ -23,7 +23,10 @@ const state = vi.hoisted(() => ({
   nodeId: "4ff8eac1-4eba-4ed0-931b-b1fe4f64713d",
   authorization: undefined as { check: ReturnType<typeof vi.fn> } | undefined,
   knowledgeStorePort: undefined as
-    | { searchKnowledge: ReturnType<typeof vi.fn> }
+    | {
+        searchKnowledge: ReturnType<typeof vi.fn>;
+        listDomains?: ReturnType<typeof vi.fn>;
+      }
     | undefined,
   createWorkItem: vi.fn(),
   patchWorkItem: vi.fn(),
@@ -98,17 +101,23 @@ function stubPorts(): NodeMcpPorts {
       knowledge_index: ok,
       knowledge_search: ok,
       knowledge_read: ok,
+      knowledge_citations: ok,
       skill_list: ok,
       skill_read: ok,
       work_item_list: ok,
       work_item_read: ok,
       goal_list: ok,
+      knowledge_contribution_list: ok,
+      knowledge_contribution_read: ok,
     },
     writes: {
       work_item_create: ok,
       work_item_update: ok,
       work_item_artifact_record: ok,
       knowledge_contribution_create: ok,
+      knowledge_contribution_commit: ok,
+      knowledge_contribution_close: ok,
+      knowledge_contribution_merge: ok,
     },
   };
 }
@@ -139,6 +148,7 @@ describe("operator node-mcp adoption", () => {
   it("spreads NODE_MCP_EVENTS into EVENT_NAMES", () => {
     expect(EVENT_NAMES.MCP_REQUEST).toBe(NODE_MCP_EVENTS.MCP_REQUEST);
     expect(EVENT_NAMES.MCP_TOOL_CALL).toBe(NODE_MCP_EVENTS.MCP_TOOL_CALL);
+    expect(EVENT_NAMES.KNOWLEDGE_SEARCH).toBe(NODE_MCP_EVENTS.KNOWLEDGE_SEARCH);
   });
 
   it("advertises endpoints.mcp and full mcp discovery block in agent.json", async () => {
@@ -232,7 +242,7 @@ describe("operator node-mcp adoption", () => {
     });
   });
 
-  it("enforces ORIGIN_CHECK ignoring spoofed X-Forwarded-Host and serves 14 tools for APP_BASE_URL", async () => {
+  it("enforces ORIGIN_CHECK ignoring spoofed X-Forwarded-Host and serves 20 tools for APP_BASE_URL", async () => {
     const handle = createNodeMcpServer({
       serverInfo: { name: "operator-mcp", version: "dev" },
       allowedOrigins: ["https://cognidao.org"],
@@ -376,6 +386,7 @@ describe("operator node-mcp adoption", () => {
     expect(noStore.status).toBe(503);
 
     state.knowledgeStorePort = {
+      listDomains: vi.fn().mockResolvedValue(["build-agents"]),
       searchKnowledge: vi.fn().mockResolvedValue([
         {
           id: "a",

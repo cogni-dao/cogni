@@ -3,11 +3,11 @@
 
 /**
  * Module: `@app/api/v1/mcp/_ports`
- * Purpose: Operator MCP ports delegating the 10 read tools to existing GET routes (or `knowledgeStorePort.searchKnowledge`) and the 4 write tools to existing write handlers.
+ * Purpose: Operator MCP ports delegating the 13 read tools to existing GET routes (or `createKnowledgeSearchPort`) and the 7 write tools to existing write handlers.
  * Scope: Delegation only. Preserves auth and forwarded headers cleanly, preserves operator's existing work-item/artifact terminal log events, and never truncates bodies.
  * Invariants:
- *   - BOUNDED_MCP_READS: route-backed reads call each route's own GET handler (`MCP_READ_ROUTES`); `knowledge_search` validates `limit` `1..20` (default `20`), probes `limit + 1` for `hasMore`, and omits `content`.
- *   - HEADER_FIDELITY: `innerHeaders` deletes outer POST/MCP headers, keeps `authorization` iff present (so cookie callers remain `"session"` in `agent/me`, `countAgentRead`, and `handleCreate`), and keeps `cookie`, `host`, `x-forwarded-host`, `x-forwarded-proto` (for `cognition` `NO_INTERNAL_BIND_ADDR`).
+ *   - BOUNDED_MCP_READS: route-backed reads call each route's own GET handler (`MCP_READ_ROUTES`); `knowledge_search` validates `limit` `1..20` (default `20`), supports cross-domain BM25F search, and omits `content`.
+ *   - HEADER_FIDELITY: `innerHeaders` (`stripOuterMcpHeaders`) deletes outer POST/MCP headers, keeps `authorization` iff present (so cookie callers remain `"session"` in `agent/me`, `countAgentRead`, and `handleCreate`), and keeps `cookie`, `host`, `x-forwarded-host`, `x-forwarded-proto` (for `cognition` `NO_INTERNAL_BIND_ADDR`).
  *   - DIRECT_CALLER_ATTRIBUTION: write ports pass `attribution.actorUserId` and `sessionUser`; tool arguments never name the actor.
  *   - PRESERVED_TERMINAL_EVENTS: `workItemsWriteErrorResponse` runs with `work.items.create`/`work.items.patch` routeIds and `respond` runs with `work.items.artifacts.create`.
  * Side-effects: IO (in-process route handlers, Doltgres reads/writes through existing facades)
@@ -16,7 +16,6 @@
  */
 
 import {
-  KnowledgeIndexQuerySchema,
   workItemsCreateOperation,
   workItemsPatchOperation,
 } from "@cogni/node-contracts";
@@ -27,16 +26,21 @@ import {
   routeAttribution,
 } from "@cogni/work-items";
 import {
+  attachDidYouMean,
+  createKnowledgeSearchPort,
   isSkillEntry,
+  KnowledgeSearchArgsSchema,
   MCP_READ_ROUTES,
   type NodeMcpReadPort,
   type NodeMcpToolResult,
   narrowToSkills,
+  normalizeContributionAuthzError,
+  normalizeKnowledgeId,
   projectCognitionEnvelope,
   type RouteBackedReadToolName,
+  stripOuterMcpHeaders,
 } from "@cogni-dao/node-mcp";
 import { NextRequest, type NextResponse } from "next/server";
-import { z } from "zod";
 import {
   createWorkItem,
   patchWorkItem,
@@ -45,9 +49,19 @@ import { getContainer } from "@/bootstrap/container";
 import type { NodeMcpPorts } from "@/mcp/server";
 import type { RequestContext } from "@/shared/observability";
 import { GET as agentMe } from "../agent/me/route";
+import { GET as citationsLinks } from "../citations/[id]/route";
 import { GET as cognition } from "../cognition/route";
 import { GET as knowledgeGet } from "../knowledge/[id]/route";
-import { handleCreate as createContribution } from "../knowledge/contributions/_handlers";
+import {
+  handleAppendCommit as appendContributionCommit,
+  handleClose as closeContribution,
+  handleCreate as createContribution,
+  handleDiff as diffContribution,
+  handleGetById as getContributionById,
+  handleListCommits as listContributionCommits,
+  handleMerge as mergeContribution,
+} from "../knowledge/contributions/_handlers";
+import { GET as contributionsList } from "../knowledge/contributions/route";
 import { GET as knowledgeIndex } from "../knowledge/index/route";
 import { GET as goals } from "../metrics/goals/route";
 import { workItemsWriteErrorResponse } from "../work/items/_errors";
@@ -66,44 +80,41 @@ const READ_ROUTE_HANDLERS: Readonly<Record<RouteBackedReadToolName, RouteGet>> =
     node_cognition_read: cognition as RouteGet,
     knowledge_index: knowledgeIndex as RouteGet,
     knowledge_read: knowledgeGet as RouteGet,
+    knowledge_citations: citationsLinks as RouteGet,
     skill_list: cognition as RouteGet,
     skill_read: knowledgeGet as RouteGet,
     work_item_list: workSummaries as RouteGet,
     work_item_read: workItemGet as RouteGet,
     goal_list: goals as RouteGet,
+    knowledge_contribution_list: contributionsList as RouteGet,
   };
 
-const OUTER_ONLY_HEADERS = [
-  "content-type",
-  "content-length",
-  "content-encoding",
-  "transfer-encoding",
-  "if-none-match",
-  "if-modified-since",
-  "mcp-protocol-version",
-  "mcp-session-id",
-] as const;
-
 /** Preserve `authorization` iff present plus `cookie`, `host`, `x-forwarded-host`, `x-forwarded-proto`; drop outer POST/MCP headers. */
-export function innerHeaders(
-  request: Request,
-  json: "accept" | "content-type"
-): Headers {
-  const headers = new Headers(request.headers);
-  for (const header of OUTER_ONLY_HEADERS) headers.delete(header);
-  if (!request.headers.has("authorization")) headers.delete("authorization");
-  headers.set(json, "application/json");
-  return headers;
-}
+export const innerHeaders = stripOuterMcpHeaders;
 
 async function readThroughRoute(
   name: RouteBackedReadToolName,
   args: Record<string, unknown>,
   request: Request
 ): Promise<NodeMcpToolResult> {
-  const url = new URL(MCP_READ_ROUTES[name](args), request.url);
+  const isKnowledgeRead =
+    name === "knowledge_read" ||
+    name === "skill_read" ||
+    name === "knowledge_citations";
+  const id =
+    typeof args.id === "string"
+      ? isKnowledgeRead
+        ? normalizeKnowledgeId(args.id)
+        : args.id
+      : undefined;
+  const routePath =
+    name === "knowledge_read"
+      ? `/api/v1/knowledge/${encodeURIComponent(id ?? "")}?include=links`
+      : name === "skill_read"
+        ? `/api/v1/knowledge/${encodeURIComponent(id ?? "")}`
+        : MCP_READ_ROUTES[name](args);
+  const url = new URL(routePath, request.url);
   const headers = innerHeaders(request, "accept");
-  const id = typeof args.id === "string" ? args.id : undefined;
   const response = await READ_ROUTE_HANDLERS[name](
     new NextRequest(url, { method: "GET", headers, signal: request.signal }),
     id === undefined ? undefined : { params: Promise.resolve({ id }) }
@@ -118,43 +129,26 @@ const viaRoute =
   (args, { request }) =>
     readThroughRoute(name, args, request);
 
-/** Validate `knowledge_search` args to match `core__knowledge_search` `HARD_BOUNDS` (`1..20`, default `20`). */
-export const KnowledgeSearchArgsSchema = z.object({
-  domain: KnowledgeIndexQuerySchema.shape.domain.unwrap(),
-  query: z.string().min(1).max(320),
-  limit: z.number().int().min(1).max(20).optional().default(20),
+export { KnowledgeSearchArgsSchema };
+
+const getKnowledgeStore = () => getContainer().knowledgeStorePort;
+
+export const knowledgeSearch: NodeMcpReadPort = createKnowledgeSearchPort({
+  getStore: getKnowledgeStore,
 });
 
-export const knowledgeSearch: NodeMcpReadPort = async (args) => {
-  const parsed = KnowledgeSearchArgsSchema.safeParse({
-    domain: args.domain,
-    query: args.query,
-    limit: args.limit,
+function contributionPostRequest(
+  request: Request,
+  path: string,
+  body: unknown
+): Request {
+  return new Request(new URL(path, request.url), {
+    method: "POST",
+    headers: innerHeaders(request, "content-type"),
+    body: JSON.stringify(body),
+    signal: request.signal,
   });
-  if (!parsed.success) {
-    return {
-      status: 400,
-      body: { error: "invalid query", issues: parsed.error.issues },
-    };
-  }
-  const port = getContainer().knowledgeStorePort;
-  if (!port) {
-    return {
-      status: 503,
-      body: { error: "knowledge store not configured", retryable: true },
-    };
-  }
-  const { domain, query, limit } = parsed.data;
-  const rows = await port.searchKnowledge(domain, query, { limit: limit + 1 });
-  const items = rows.slice(0, limit).map((r) => ({
-    id: r.id,
-    domain: r.domain,
-    entryType: r.entryType ?? "finding",
-    title: r.title,
-    useWhen: r.useWhen ?? null,
-  }));
-  return { status: 200, body: { items, hasMore: rows.length > limit } };
-};
+}
 
 async function responseToResult(
   response: NextResponse
@@ -184,8 +178,18 @@ export function nodeMcpPorts(
           : result;
       },
       knowledge_index: viaRoute("knowledge_index"),
-      knowledge_search: knowledgeSearch,
-      knowledge_read: viaRoute("knowledge_read"),
+      knowledge_search: createKnowledgeSearchPort({
+        getStore: getKnowledgeStore,
+        log: ctx.log,
+        reqId: ctx.reqId,
+      }),
+      knowledge_read: async (args, { request }) => {
+        const result = await readThroughRoute("knowledge_read", args, request);
+        return result.status === 404
+          ? attachDidYouMean(result, args.id, getKnowledgeStore)
+          : result;
+      },
+      knowledge_citations: viaRoute("knowledge_citations"),
       skill_list: async (args, { request }) => {
         const result = await readThroughRoute("skill_list", args, request);
         return result.status === 200
@@ -193,21 +197,60 @@ export function nodeMcpPorts(
           : result;
       },
       skill_read: async (args, { request }) => {
+        const normalizedId =
+          typeof args.id === "string" ? normalizeKnowledgeId(args.id) : args.id;
         const result = await readThroughRoute("skill_read", args, request);
-        return result.status === 200 && !isSkillEntry(result.body)
-          ? {
-              status: 404,
-              body: {
-                error: "not_a_skill",
-                id: args.id,
-                action: "List skills with skill_list.",
-              },
-            }
+        if (result.status === 200 && !isSkillEntry(result.body)) {
+          return {
+            status: 404,
+            body: {
+              error: "not_a_skill",
+              id: normalizedId,
+              action: "List skills with skill_list.",
+            },
+          };
+        }
+        return result.status === 404
+          ? attachDidYouMean(result, args.id, getKnowledgeStore)
           : result;
       },
       work_item_list: viaRoute("work_item_list"),
       work_item_read: viaRoute("work_item_read"),
       goal_list: viaRoute("goal_list"),
+      knowledge_contribution_list: viaRoute("knowledge_contribution_list"),
+      knowledge_contribution_read: async (args) => {
+        const contributionId = String(args.id ?? "");
+        const include = Array.isArray(args.include) ? args.include : [];
+        const baseRes = await getContributionById(contributionId, sessionUser);
+        const baseBody = await baseRes.json().catch(() => null);
+        if (baseRes.status !== 200) {
+          return { status: baseRes.status, body: baseBody };
+        }
+        const out: Record<string, unknown> =
+          baseBody && typeof baseBody === "object" && !Array.isArray(baseBody)
+            ? { ...(baseBody as Record<string, unknown>) }
+            : { contribution: baseBody };
+        if (include.includes("diff")) {
+          const diffRes = await diffContribution(contributionId, sessionUser);
+          const diffBody = await diffRes.json().catch(() => null);
+          if (diffRes.status !== 200) {
+            return { status: diffRes.status, body: diffBody };
+          }
+          out.diff = diffBody;
+        }
+        if (include.includes("commits")) {
+          const commitsRes = await listContributionCommits(
+            contributionId,
+            sessionUser
+          );
+          const commitsBody = await commitsRes.json().catch(() => null);
+          if (commitsRes.status !== 200) {
+            return { status: commitsRes.status, body: commitsBody };
+          }
+          out.commits = commitsBody;
+        }
+        return { status: 200, body: out };
+      },
     },
     writes: {
       work_item_create: async (args, { attribution }) => {
@@ -296,17 +339,64 @@ export function nodeMcpPorts(
         );
       },
       knowledge_contribution_create: async (args, { request }) => {
-        const headers = innerHeaders(request, "content-type");
-        const inner = new Request(
-          new URL("/api/v1/knowledge/contributions", request.url),
-          {
-            method: "POST",
-            headers,
-            body: JSON.stringify(args),
-            signal: request.signal,
-          }
+        return responseToResult(
+          await createContribution(
+            contributionPostRequest(
+              request,
+              "/api/v1/knowledge/contributions",
+              args
+            ),
+            sessionUser
+          )
         );
-        return responseToResult(await createContribution(inner, sessionUser));
+      },
+      knowledge_contribution_commit: async ({ id, ...body }, { request }) => {
+        const contributionId = String(id ?? "");
+        return responseToResult(
+          await appendContributionCommit(
+            contributionPostRequest(
+              request,
+              `/api/v1/knowledge/contributions/${encodeURIComponent(contributionId)}/commits`,
+              body
+            ),
+            contributionId,
+            sessionUser
+          )
+        );
+      },
+      knowledge_contribution_close: async ({ id, ...body }, { request }) => {
+        const contributionId = String(id ?? "");
+        const response = await closeContribution(
+          contributionPostRequest(
+            request,
+            `/api/v1/knowledge/contributions/${encodeURIComponent(contributionId)}/close`,
+            body
+          ),
+          contributionId,
+          sessionUser
+        );
+        return normalizeContributionAuthzError(
+          response.status,
+          await response.json().catch(() => null),
+          "knowledge.contributions.close"
+        );
+      },
+      knowledge_contribution_merge: async ({ id, ...body }, { request }) => {
+        const contributionId = String(id ?? "");
+        const response = await mergeContribution(
+          contributionPostRequest(
+            request,
+            `/api/v1/knowledge/contributions/${encodeURIComponent(contributionId)}/merge`,
+            body
+          ),
+          contributionId,
+          sessionUser
+        );
+        return normalizeContributionAuthzError(
+          response.status,
+          await response.json().catch(() => null),
+          "knowledge.contributions.merge"
+        );
       },
     },
   };
