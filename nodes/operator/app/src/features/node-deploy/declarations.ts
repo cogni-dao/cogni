@@ -52,7 +52,7 @@
  *     rule is enforced: the release selection (artifact-selection.ts) only prunes to the workload's own
  *     frozen services and adds no second guard. A node whose app is plain skips the check.
  *   - ROUTE_BINDINGS (task.5560): `routeBindings` exist only on the node app and never target an operator-owned,
- *     declared secret or sibling-bound key (`routeBindingRefusal`); `APP_ALIAS_HOSTS` only as the `aliasHosts` output.
+ *     declared secret or sibling-bound key (`routeBindingRefusal`). No alias-host env name is reserved (task.5561).
  *   - HOST_FOLLOWS_ENV: a manifest names its PRODUCTION host; other environments get the
  *     `-test` (candidate-a) / `-preview` / `-dev` sibling of its first label, so one manifest serves
  *     every environment without a per-env copy.
@@ -94,7 +94,6 @@ import {
   siblingLabel,
 } from "./edge";
 import {
-  APP_ALIAS_HOST_KEY,
   isWorkerSecretKey,
   routeBindingRefusal,
   runtimeOwnedEnvKeys,
@@ -293,16 +292,6 @@ export function resolveWorkloadDeclaration(input: {
         }
       }
     }
-    if (
-      workload.kind === "app" &&
-      !isWorkerService(spec, workload.name) &&
-      (APP_ALIAS_HOST_KEY in workload.env ||
-        workload.bindings.some((b) => b.env === APP_ALIAS_HOST_KEY))
-    )
-      throw new DeclarationError(
-        "workload_manifest_refused",
-        `${APP_ALIAS_HOST_KEY} is reserved for the operator's alias host identity`
-      );
     // ROUTE_BINDINGS (task.5560): a route output binds only on the node app, never onto an operator-owned,
     // secret or sibling-bound key (literal env and state bindings are disjoint by lowering + schema).
     if (workload.routeBindings?.length) {
