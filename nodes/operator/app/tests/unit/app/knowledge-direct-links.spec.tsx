@@ -306,9 +306,6 @@ describe("knowledge selection surfaces", () => {
       }
     );
     const fetchMock = vi.fn(async (input: string) => {
-      if (input === "/api/v1/knowledge/contributions?state=open&limit=100") {
-        return Response.json({ contributions: [] });
-      }
       if (input === "/api/v1/citations/root") {
         return Response.json({
           links: [0, 1, 2, 3, 4].map(link),
@@ -328,7 +325,7 @@ describe("knowledge selection surfaces", () => {
         initialGraph={{ nodes: [selected], edges: [], domains: ["meta"] }}
       />
     );
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledTimes(0);
     expect(screen.queryByText("Only the selected atom body")).toBeNull();
     fireEvent.click(
       screen.getByRole("button", {
@@ -345,13 +342,11 @@ describe("knowledge selection surfaces", () => {
       screen.queryByRole("link", { name: "outgoing supports atom-5" })
     ).toBeNull();
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      "/api/v1/knowledge/contributions?state=open&limit=100",
       "/api/v1/citations/root",
     ]);
     fireEvent.click(screen.getByRole("button", { name: "More links" }));
     await screen.findByRole("link", { name: "outgoing supports atom-5" });
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      "/api/v1/knowledge/contributions?state=open&limit=100",
       "/api/v1/citations/root",
       "/api/v1/citations/root?cursor=edge-4",
     ]);

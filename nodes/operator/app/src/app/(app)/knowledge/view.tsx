@@ -155,38 +155,78 @@ export function KnowledgeDashboardView({
     initialData: initialDomains,
   });
 
+  const rawState = searchParams.get("state");
+  const inboxState: "open" | "merged" | "closed" | "all" =
+    rawState === "merged" || rawState === "closed" || rawState === "all"
+      ? rawState
+      : "open";
+
+  const setInboxStateUrl = useCallback(
+    (next: "open" | "merged" | "closed" | "all") => {
+      if (next === inboxState) return;
+      const params = new URLSearchParams(searchParams.toString());
+      params.set("mode", "inbox");
+      if (next === "open") params.delete("state");
+      else params.set("state", next);
+      router.push(`/knowledge?${params.toString()}`, { scroll: false });
+    },
+    [inboxState, router, searchParams]
+  );
+
   const contributionsQuery = useQuery({
-    queryKey: ["knowledge", "contributions", "open"],
-    queryFn: () => fetchContributions("open"),
+    queryKey: ["knowledge", "contributions", inboxState],
+    queryFn: () => fetchContributions(inboxState),
+    enabled: mode === "inbox",
     staleTime: 15_000,
   });
 
-  const openCount = contributionsQuery.data?.contributions.length ?? 0;
+  const openCount =
+    inboxState === "open"
+      ? (contributionsQuery.data?.contributions.length ?? 0)
+      : 0;
+  const openCountLoaded =
+    inboxState === "open" && contributionsQuery.data !== undefined;
 
-  // A failed merge used to be swallowed — the button flipped back with zero
-  // feedback and the contribution stayed open (bug.5120). Surface it INLINE on
-  // the failed row (which id + why), not as a detached page banner, so the
-  // reviewer can hand a fix off to the authoring AI agent right there.
-  const [mergeError, setMergeError] = useState<{
+  // A failed merge or reject used to be swallowed — surface it INLINE on the
+  // failed row and inside the open detail sheet so the reviewer can retry or
+  // hand a fix off to the authoring agent right there.
+  const [actionError, setActionError] = useState<{
     id: string;
+    kind: "merge" | "reject";
     reason: string;
   } | null>(null);
+  const [selectedContribution, setSelectedContribution] =
+    useState<ContributionRecord | null>(null);
 
   const mergeMutation = useMutation({
     mutationFn: (id: string) => mergeContribution(id),
-    onMutate: () => setMergeError(null),
-    onSuccess: () => {
+    onMutate: () => setActionError(null),
+    onSuccess: (_data, id) => {
+      setSelectedContribution((prev) =>
+        prev?.contributionId === id ? null : prev
+      );
       queryClient.invalidateQueries({ queryKey: ["knowledge"] });
     },
-    onError: (error, id) => setMergeError({ id, reason: errorMessage(error) }),
+    onError: (error, id) =>
+      setActionError({ id, kind: "merge", reason: errorMessage(error) }),
   });
 
   const closeMutation = useMutation({
     mutationFn: (vars: { id: string; reason: string }) =>
       closeContribution(vars.id, vars.reason),
-    onSuccess: () => {
+    onMutate: () => setActionError(null),
+    onSuccess: (_data, vars) => {
+      setSelectedContribution((prev) =>
+        prev?.contributionId === vars.id ? null : prev
+      );
       queryClient.invalidateQueries({ queryKey: ["knowledge"] });
     },
+    onError: (error, vars) =>
+      setActionError({
+        id: vars.id,
+        kind: "reject",
+        reason: errorMessage(error),
+      }),
   });
 
   const [addDomainOpen, setAddDomainOpen] = useState(false);
@@ -259,7 +299,9 @@ export function KnowledgeDashboardView({
               onClick={() => setModeUrl("inbox")}
               label="Inbox"
               icon={<GitMerge className="size-3.5" />}
-              {...(openCount > 0 ? { badge: openCount } : {})}
+              {...(mode === "inbox" && openCountLoaded && openCount > 0
+                ? { badge: openCount }
+                : {})}
             />
           </div>
         </div>
@@ -301,10 +343,13 @@ export function KnowledgeDashboardView({
       {mode === "inbox" && (
         <InboxPanel
           rows={contributionsQuery.data?.contributions ?? []}
+          inboxState={inboxState}
+          onInboxStateChange={setInboxStateUrl}
+          selected={selectedContribution}
+          onSelectedChange={setSelectedContribution}
           isLoading={contributionsQuery.isLoading}
           error={contributionsQuery.error}
-          mergeErrorId={mergeError?.id ?? null}
-          mergeErrorReason={mergeError?.reason ?? null}
+          actionError={actionError}
           busyId={
             mergeMutation.isPending ? (mergeMutation.variables ?? null) : null
           }
@@ -314,7 +359,9 @@ export function KnowledgeDashboardView({
               : null
           }
           onMerge={(r) => mergeMutation.mutate(r.contributionId)}
-          onReject={(id, reason) => closeMutation.mutate({ id, reason })}
+          onReject={(id, reason) =>
+            closeMutation.mutateAsync({ id, reason }).then(() => undefined)
+          }
         />
       )}
 
@@ -479,26 +526,45 @@ function ChainsEmptyState() {
   );
 }
 
+const INBOX_STATES: readonly ("open" | "merged" | "closed" | "all")[] = [
+  "open",
+  "merged",
+  "closed",
+  "all",
+];
+
 function InboxPanel({
   rows,
+  inboxState,
+  onInboxStateChange,
+  selected,
+  onSelectedChange,
   isLoading,
   error,
   busyId,
   rejectBusyId,
-  mergeErrorId,
-  mergeErrorReason,
+  actionError,
   onMerge,
   onReject,
 }: {
   readonly rows: ContributionRecord[];
+  readonly inboxState: "open" | "merged" | "closed" | "all";
+  readonly onInboxStateChange: (
+    next: "open" | "merged" | "closed" | "all"
+  ) => void;
+  readonly selected: ContributionRecord | null;
+  readonly onSelectedChange: (next: ContributionRecord | null) => void;
   readonly isLoading: boolean;
   readonly error: unknown;
   readonly busyId: string | null;
   readonly rejectBusyId: string | null;
-  readonly mergeErrorId: string | null;
-  readonly mergeErrorReason: string | null;
+  readonly actionError: {
+    readonly id: string;
+    readonly kind: "merge" | "reject";
+    readonly reason: string;
+  } | null;
   readonly onMerge: (row: ContributionRecord) => void;
-  readonly onReject: (id: string, reason: string) => void;
+  readonly onReject: (id: string, reason: string) => Promise<void>;
 }) {
   const [sorting, setSorting] = useState<SortingState>([
     { id: "createdAt", desc: true },
@@ -506,18 +572,18 @@ function InboxPanel({
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
   const [globalFilter, setGlobalFilter] = useState("");
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({});
-  const [selected, setSelected] = useState<ContributionRecord | null>(null);
 
   const columns = useMemo(
     () =>
       buildContributionColumns({
         onMerge,
-        onReject: (r) => setSelected(r),
+        onReject: (r) => onSelectedChange(r),
         busyId,
-        mergeErrorId,
-        mergeErrorReason,
+        mergeErrorId: actionError?.kind === "merge" ? actionError.id : null,
+        mergeErrorReason:
+          actionError?.kind === "merge" ? actionError.reason : null,
       }),
-    [onMerge, busyId, mergeErrorId, mergeErrorReason]
+    [onMerge, onSelectedChange, busyId, actionError]
   );
 
   const table = useReactTable({
@@ -546,8 +612,33 @@ function InboxPanel({
     },
   });
 
+  const detailError =
+    selected && actionError?.id === selected.contributionId
+      ? { kind: actionError.kind, message: actionError.reason }
+      : null;
+
   return (
     <>
+      <div className="flex flex-wrap items-center gap-2">
+        <fieldset className="inline-flex flex-wrap items-center rounded-md border border-border/60 bg-muted/40 p-0.5">
+          <legend className="sr-only">Filter contributions by state</legend>
+          {INBOX_STATES.map((state) => (
+            <button
+              key={state}
+              type="button"
+              aria-pressed={inboxState === state}
+              onClick={() => onInboxStateChange(state)}
+              className={`inline-flex min-h-8 items-center rounded px-2.5 text-xs capitalize transition-colors focus-visible:outline-none focus-visible:ring focus-visible:ring-ring ${
+                inboxState === state
+                  ? "bg-background font-medium text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {state}
+            </button>
+          ))}
+        </fieldset>
+      </div>
       <Toolbar
         globalFilter={globalFilter}
         onGlobalFilterChange={setGlobalFilter}
@@ -561,14 +652,14 @@ function InboxPanel({
           Failed to load contributions.
         </p>
       ) : rows.length === 0 && !isLoading ? (
-        <InboxEmptyState />
+        <InboxEmptyState state={inboxState} />
       ) : (
         <DataGrid
           table={table}
           recordCount={rows.length}
           isLoading={isLoading}
           loadingMode="skeleton"
-          onRowClick={(row) => setSelected(row)}
+          onRowClick={(row) => onSelectedChange(row)}
           tableLayout={{
             headerSticky: true,
             headerBackground: true,
@@ -591,17 +682,12 @@ function InboxPanel({
         rejectBusy={
           rejectBusyId !== null && selected?.contributionId === rejectBusyId
         }
+        actionError={detailError}
         onOpenChange={(o) => {
-          if (!o) setSelected(null);
+          if (!o) onSelectedChange(null);
         }}
-        onMerge={(r) => {
-          onMerge(r);
-          setSelected(null);
-        }}
-        onReject={(r, reason) => {
-          onReject(r.contributionId, reason);
-          setSelected(null);
-        }}
+        onMerge={(r) => onMerge(r)}
+        onReject={(r, reason) => onReject(r.contributionId, reason)}
       />
     </>
   );
@@ -672,16 +758,22 @@ function BrowseEmptyState() {
   );
 }
 
-function InboxEmptyState() {
+function InboxEmptyState({
+  state,
+}: {
+  readonly state: "open" | "merged" | "closed" | "all";
+}) {
   return (
     <div className="flex flex-col items-center gap-2 rounded-lg border border-border/60 bg-muted/20 px-6 py-16 text-center">
       <GitMerge className="size-8 text-muted-foreground/60" />
-      <p className="font-medium text-sm">Inbox empty.</p>
+      <p className="font-medium text-sm">
+        {state === "open" ? "Inbox empty." : `No ${state} contributions.`}
+      </p>
       <p className="max-w-md text-muted-foreground text-xs leading-relaxed">
-        No external-agent contributions are waiting. Agents POST to{" "}
-        <code className="font-mono">/api/v1/knowledge/contributions</code> with
-        a Bearer token; the contributions land here for any signed-in user to
-        review and merge.
+        No contributions match this filter. Contributors write through{" "}
+        <code className="font-mono">/api/v1/knowledge/contributions</code> or
+        MCP <code className="font-mono">knowledge_contribution_create</code>.
+        Inboxes land here for review and RBAC-authorized merge.
       </p>
     </div>
   );

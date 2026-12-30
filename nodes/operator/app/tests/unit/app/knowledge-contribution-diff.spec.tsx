@@ -16,7 +16,13 @@ import type {
   ContributionCitationDiffEntry,
   ContributionDiffEntry,
 } from "@cogni/node-contracts";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ContributionDiff } from "@/app/(app)/knowledge/_components/ContributionDiff";
@@ -64,6 +70,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+async function expandAll() {
+  fireEvent.click(await screen.findByRole("button", { name: "Expand all" }));
+}
+
 describe("inbox atom retrieval triggers", () => {
   it.each([
     "design",
@@ -77,8 +87,10 @@ describe("inbox atom retrieval triggers", () => {
         after: atom("  reviewing deployment guidance  ", entryType),
       },
     ]);
-    const title = await screen.findByText("Delivery guidance");
-    expect(title.nextElementSibling?.textContent).toBe(
+    await expandAll();
+    const article = screen.getByRole("article");
+    expect(article.textContent).toContain("Delivery guidance");
+    expect(article.textContent).toContain(
       "Use when: reviewing deployment guidance"
     );
     if (entryType === "html") {
@@ -114,14 +126,14 @@ describe("inbox atom retrieval triggers", () => {
         after: null,
       },
     ]);
-    const titles = await screen.findAllByText("Delivery guidance");
-    expect(titles[0]?.nextElementSibling?.textContent).toBe(
-      "Use when: updated trigger"
-    );
-    expect(
-      screen.getByText("Removed guidance").nextElementSibling?.textContent
-    ).toBe("Use when: removed trigger");
-    expect(screen.queryByText("obsolete trigger")).toBeNull();
+    await expandAll();
+    const articles = screen.getAllByRole("article");
+    expect(articles[0]?.textContent).toContain("Delivery guidance");
+    expect(articles[0]?.textContent).toContain("Use when:");
+    expect(articles[0]?.textContent).toContain("obsolete trigger");
+    expect(articles[0]?.textContent).toContain("updated trigger");
+    expect(articles[1]?.textContent).toContain("Removed guidance");
+    expect(articles[1]?.textContent).toContain("Use when: removed trigger");
   });
 
   it.each([
@@ -138,6 +150,7 @@ describe("inbox atom retrieval triggers", () => {
         after: atom(useWhen),
       },
     ]);
+    await expandAll();
     await screen.findByText("Guidance body");
     expect(screen.queryByText("Use when:")).toBeNull();
   });
@@ -157,6 +170,7 @@ describe("inbox atom retrieval triggers", () => {
         },
       ]
     );
+    await expandAll();
     expect(await screen.findByText("link +")).toBeTruthy();
     expect(screen.getByText("supports")).toBeTruthy();
     expect(screen.queryByText("Use when:")).toBeNull();

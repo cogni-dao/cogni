@@ -170,6 +170,9 @@ export const EVENT_NAMES = {
   SCHEDULE_HISTORY_READ: "schedules.history_read",
   KNOWLEDGE_MERGE_CHECK_COMPLETE: "knowledge.merge_check.complete",
   KNOWLEDGE_CONTRIBUTION_DIFF_COMPLETE: "knowledge.contribution_diff.complete",
+  KNOWLEDGE_CONTRIBUTIONS_DIFF_PARITY: "knowledge.contributions.diff_parity",
+  KNOWLEDGE_CONTRIBUTIONS_DIFF_PARITY_FAILED:
+    "knowledge.contributions.diff_parity_failed",
   AI_THREAD_READ: "ai.thread_read",
 
   // Governance Domain

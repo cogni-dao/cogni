@@ -3,12 +3,10 @@
 
 /**
  * Module: `@app/(app)/knowledge/_components/ContributionDiff`
- * Purpose: Fetches and renders the dolt_diff for one contribution: one card per entry
- *   (its added/removed/modified change and the links it makes), plus entries that only
- *   change links. Shared by the slide-over `ContributionDetail` and the routable
- *   `/knowledge/contributions/[contributionId]` page.
- * Scope: Local lazy fetch of the diff; pure render otherwise. Entries and link edges are
- *   grouped by `@cogni/knowledge-base-ui`; links open entries in the side sheet.
+ * Purpose: Fetches and renders the dolt_diff for one contribution: the per-row
+ *   added/removed/modified entries and every changed citation edge. Shared by the
+ *   slide-over `ContributionDetail` and the routable `/knowledge/contributions/[contributionId]` page.
+ * Scope: Local lazy fetch of the diff; pure render otherwise.
  * Side-effects: IO (GET .../diff).
  * @internal
  */
@@ -16,8 +14,8 @@
 "use client";
 
 import {
-  CitationEdgeList,
-  groupContributionChanges,
+  ContributionDiffView,
+  type ParityReportLike,
 } from "@cogni/knowledge-base-ui";
 import type {
   ContributionCitationDiffEntry,
@@ -29,7 +27,6 @@ import { type ReactElement, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components";
 import { PeekLink } from "../../_components/EntityPeek";
 import { HtmlRenderer } from "./HtmlRenderer";
-import { KnowledgeUseWhen } from "./KnowledgeUseWhen";
 
 /** True when any diff row is an `html` entry (callers widen the layout). */
 export function diffHasHtmlEntry(
@@ -44,38 +41,12 @@ export function diffHasHtmlEntry(
 
 /**
  * Permalink for a citation endpoint: a work item or a knowledge entry.
- * Twin of the href rule in `api/v1/citations/[id]/route.ts`.
+ * Twin of the href rule in `bootstrap/capabilities/citation-links.ts` (workItemPermalink), which the citations route and the work item envelope share.
  */
 function citationHref(id: string): string {
   return isWorkItemEndpointId(id)
     ? `/work/items/${encodeURIComponent(id)}`
     : `/knowledge/${encodeURIComponent(id)}`;
-}
-
-/** A confidence value as "60%", or "—" when that side has none. */
-function percent(value: unknown): string {
-  return value == null ? "—" : `${String(value)}%`;
-}
-
-/** Before and after confidence of a modified row, when both sides carry it and it moved. */
-function confidenceMove(d: ContributionDiffEntry | null) {
-  if (d?.changeType !== "modified") return null;
-  const from = d.before?.confidencePct;
-  const to = d.after?.confidencePct;
-  return from !== undefined && to !== undefined && from !== to
-    ? { from, to }
-    : null;
-}
-
-/** Fields whose value differs between the two sides of a modified row. */
-function changedFields(d: ContributionDiffEntry): string[] {
-  const before = d.before ?? {};
-  const after = d.after ?? {};
-  return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(
-    (field) =>
-      field !== "confidencePct" &&
-      JSON.stringify(before[field]) !== JSON.stringify(after[field])
-  );
 }
 
 export function ContributionDiff({
@@ -90,6 +61,7 @@ export function ContributionDiff({
   const [citations, setCitations] = useState<ContributionCitationDiffEntry[]>(
     []
   );
+  const [parity, setParity] = useState<ParityReportLike | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
   const onLoadedRef = useRef(onLoaded);
   onLoadedRef.current = onLoaded;
@@ -97,6 +69,7 @@ export function ContributionDiff({
   useEffect(() => {
     setDiff(null);
     setCitations([]);
+    setParity(null);
     setDiffError(null);
     let cancelled = false;
     fetch(
@@ -108,11 +81,13 @@ export function ContributionDiff({
         return r.json() as Promise<{
           entries: ContributionDiffEntry[];
           citations?: ContributionCitationDiffEntry[];
+          parity?: ParityReportLike;
         }>;
       })
       .then((j) => {
         if (!cancelled) {
           setCitations(j.citations ?? []);
+          setParity(j.parity ?? null);
           setDiff(j.entries);
           onLoadedRef.current?.(j.entries);
         }
@@ -126,110 +101,17 @@ export function ContributionDiff({
     };
   }, [contributionId]);
 
-  if (diffError) return <p className="text-destructive text-xs">{diffError}</p>;
-  if (!diff)
-    return <p className="text-muted-foreground text-xs">Loading diff…</p>;
-  if (diff.length === 0 && citations.length === 0)
-    return (
-      <p className="text-muted-foreground text-xs">No changes detected.</p>
-    );
-
-  // One card per entry: its authored change and the links it makes. Each edge
-  // appears once, under its citing entry (`citations` is the separate edge diff).
-  const changes = groupContributionChanges(diff, citations);
-
   return (
-    <div className="flex flex-col gap-2">
-      {changes.map((change) => {
-        const d = change.entry;
-        const row = (d?.after ?? d?.before ?? null) as {
-          id?: string;
-          title?: string;
-          useWhen?: string | null;
-          content?: string;
-          entryType?: string;
-          domain?: string;
-        } | null;
-        const isHtml = row?.entryType === "html";
-        const confidence = confidenceMove(d);
-        const changed = d?.changeType === "modified" ? changedFields(d) : [];
-        return (
-          <div
-            key={change.rowId}
-            className="rounded-md border border-border/50 bg-muted/30 px-3 py-2"
-          >
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              {d && change.authored && (
-                <span
-                  className={`inline-flex rounded-md px-1.5 py-0.5 font-mono text-xs uppercase tracking-wider ${
-                    d.changeType === "added"
-                      ? "bg-success/15 text-success"
-                      : d.changeType === "removed"
-                        ? "bg-destructive/15 text-destructive"
-                        : "bg-warning/15 text-warning"
-                  }`}
-                >
-                  {d.changeType}
-                </span>
-              )}
-              <PeekLink
-                href={citationHref(change.rowId)}
-                entityId={change.rowId}
-                className="font-mono text-muted-foreground hover:text-foreground hover:underline"
-              >
-                {change.rowId}
-              </PeekLink>
-              {row?.domain && (
-                <span className="inline-flex rounded-md bg-primary/10 px-1.5 py-0.5 font-mono text-primary text-xs">
-                  {row.domain}
-                </span>
-              )}
-              {row?.entryType && (
-                <span className="font-mono text-muted-foreground/70 text-xs">
-                  {row.entryType}
-                </span>
-              )}
-              {confidence && (
-                <span className="text-muted-foreground tabular-nums">
-                  confidence {percent(confidence.from)} →{" "}
-                  {percent(confidence.to)}
-                </span>
-              )}
-            </div>
-            {changed.length > 0 && (
-              <p className="mt-1 text-muted-foreground text-xs">
-                Changed: {changed.join(", ")}
-              </p>
-            )}
-            {change.authored && row?.title && (
-              <p className="mt-1 line-clamp-2 font-medium text-sm">
-                {String(row.title)}
-              </p>
-            )}
-            {change.authored && <KnowledgeUseWhen useWhen={row?.useWhen} />}
-            {change.authored && isHtml && row?.content && (
-              <div className="mt-2">
-                <HtmlRenderer
-                  html={row.content}
-                  title={row.title ?? "preview"}
-                />
-              </div>
-            )}
-            {change.authored && !isHtml && row?.content && (
-              <div className="mt-2 max-h-96 overflow-y-auto rounded bg-background/60 px-2 py-1.5">
-                <Markdown content={String(row.content)} />
-              </div>
-            )}
-            <CitationEdgeList
-              edges={change.edges}
-              entryId={change.rowId}
-              hrefFor={citationHref}
-              LinkComponent={PeekLink}
-              className="mt-1"
-            />
-          </div>
-        );
-      })}
-    </div>
+    <ContributionDiffView
+      entries={diff}
+      citations={citations}
+      parity={parity}
+      isLoading={diff === null && diffError === null}
+      error={diffError}
+      hrefFor={citationHref}
+      LinkComponent={PeekLink}
+      renderMarkdown={(content) => <Markdown content={content} />}
+      renderHtml={(html, title) => <HtmlRenderer html={html} title={title} />}
+    />
   );
 }
