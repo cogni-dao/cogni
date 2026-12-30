@@ -76,7 +76,7 @@ import {
   createContributionService,
   createEdoCapability,
   type KnowledgeStorePort,
-  shapeGate,
+  V0_CONTRIBUTION_EDIT_GATES,
 } from "@cogni-dao/knowledge-store";
 import {
   buildDoltgresClient,
@@ -1135,12 +1135,13 @@ function createContainer(): Container {
       // another principal's inbox; the session-role check is open so it is never a second authority.
       canMergeKnowledge: () => true,
       nodeAdmin: createNodeAdminAuthority(() => authorization, getNodeId()),
-      // v0 write-pipeline: shape gate only on the contribution path.
+      // Contribution write pipeline: shape + no_human_quotes edit gates plus
+      // same-hub ToC-to-citations parity enforcement (`toc_parity`).
       // Provenance is stamped by the adapter (`source_type='external'`,
-      // `source_ref='contribution:<id>:<seq>'`), so the provenance gate is
-      // reserved for internal `core__knowledge_write` where the caller
-      // controls those fields.
-      gates: [shapeGate],
+      // `source_ref='contribution:<id>:<seq>'`), so the provenance gate stays
+      // on internal `core__knowledge_write` where callers control those fields.
+      gates: V0_CONTRIBUTION_EDIT_GATES,
+      enforceTocParity: true,
       ...(pushMainOnMerge ? { pushMainOnMerge } : {}),
     });
     log.info(

@@ -107,7 +107,7 @@ const components: Components = {
   pre: ({ node, className, ...rest }) => (
     <pre
       className={cn(
-        "my-3 overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs",
+        "my-3 overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs [&_code]:rounded-none [&_code]:bg-transparent [&_code]:p-0 [&_code]:[font-size:inherit] [&_code]:[line-height:inherit]",
         className
       )}
       {...rest}

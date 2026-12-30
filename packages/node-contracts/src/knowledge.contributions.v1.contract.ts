@@ -17,19 +17,23 @@
  * @internal
  */
 
+import { TocCitationParityReportSchema } from "@cogni-dao/knowledge-store/contracts";
 import {
   ContributionCitationDiffEntrySchema,
   ContributionCommitRecordSchema,
   ContributionDiffEntrySchema,
   ContributionMergePreviewSchema,
+  ContributionMessageSchema,
   ContributionRecordSchema,
   KnowledgeContributionEditSchema,
   WrittenRowConfidenceSchema,
 } from "@cogni-dao/knowledge-store/contribution-schemas";
 import { z } from "zod";
 
+export { ContributionMessageSchema };
+
 export const ContributionsCreateRequestSchema = z.object({
-  message: z.string().min(1).max(512),
+  message: ContributionMessageSchema,
   edits: z.array(KnowledgeContributionEditSchema).min(1).max(50).optional(),
   idempotencyKey: z.string().min(8).max(64).optional(),
 });
@@ -38,7 +42,7 @@ export type ContributionsCreateRequest = z.infer<
 >;
 
 export const ContributionAppendCommitRequestSchema = z.object({
-  message: z.string().min(1).max(512),
+  message: ContributionMessageSchema,
   edits: z.array(KnowledgeContributionEditSchema).min(1).max(50),
 });
 export type ContributionAppendCommitRequest = z.infer<
@@ -136,6 +140,8 @@ export const ContributionDiffResponseSchema = z.object({
   entries: z.array(ContributionDiffEntrySchema),
   /** Each changed citation edge with its citing side's label and tone (bug.0011). */
   citations: z.array(ContributionCitationDiffEntrySchema),
+  /** Bounded same-hub Markdown ToC-to-citations parity report for the diff. */
+  parity: TocCitationParityReportSchema.optional(),
 });
 export type ContributionDiffResponse = z.infer<
   typeof ContributionDiffResponseSchema
