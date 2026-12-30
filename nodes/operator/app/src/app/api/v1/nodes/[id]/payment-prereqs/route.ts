@@ -392,7 +392,7 @@ async function handlePaymentPrereqs(
         .where(
           and(
             eq(nodes.id, node.id),
-            eq(nodes.status, "wallet_ready"),
+            eq(nodes.status, node.status),
             // The target columns must still be NULL: never overwrite a value a concurrent call wrote.
             ...(Object.keys(plan.columns) as (keyof typeof plan.columns)[]).map(
               (column) => isNull(nodes[column])

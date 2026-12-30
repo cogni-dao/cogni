@@ -165,38 +165,6 @@ AI dev steps:
 Never log, commit, or paste secret values.`;
 }
 
-function buildActivationHandoffPrompt(input: {
-  readonly nodeId: string;
-  readonly nodeSlug: string;
-  readonly nodeRepoUrl: string | null;
-  readonly repoSpecUrl: string | null;
-  readonly activationPrUrl: string | null;
-}): string {
-  return `Finish payment activation for this Cogni node.
-
-Node: ${input.nodeSlug}
-Node id: ${input.nodeId}
-Node repo: ${input.nodeRepoUrl ?? "open the node dashboard for the repo link"}
-Repo spec: ${input.repoSpecUrl ?? ".cogni/repo-spec.yaml in the node repo"}
-Activation PR: ${input.activationPrUrl ?? "open the node repo and find the payment activation PR"}
-
-Goal: merge the activation PR, promote the resulting node build to production, and verify the production /version build serves the activated repo-spec.
-
-Read first:
-- https://node-template.cognidao.org/knowledge/set-up-usdc-topups
-- .claude/skills/deploy-node/SKILL.md (POST /api/v1/deploy/workloads)
-- https://cognidao.org/knowledge/dolthub-mirror-bootstrap if DoltHub or knowledge mirror config appears in the diff
-
-Do:
-1. Review the activation PR and confirm .cogni/repo-spec.yaml contains the Split receiving address and operator wallet.
-2. Merge the PR only after checks are green.
-3. Promote/deploy the merged main build to production using the standard operator deploy flow.
-4. Verify production /version and the node payment page.
-5. Report the PR URL, production build SHA, and verification result.
-
-Do not mark payments ready unless repo-spec main and the production build both match the activated payment rail.`;
-}
-
 function ChecklistIcon({ state }: { readonly state: ChecklistState }) {
   if (state === "done") {
     return <CheckCircle className="mt-0.5 size-5 shrink-0 text-primary" />;
@@ -318,11 +286,11 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
   const activationPrUrl =
     activationResult?.prUrl ?? node.paymentActivation?.activationPrUrl ?? null;
   const activationPrIsMerged =
-    node.status === "active" ||
     node.paymentActivation?.repoSpecActive === true ||
     node.paymentActivation?.activationPrState === "merged";
   const activationIsReady =
-    node.status === "active" ||
+    (node.status === "active" &&
+      node.paymentActivation?.repoSpecActive === true) ||
     node.paymentActivation?.productionMatchesSource === true;
   const repoWriteIsDone =
     repoPhase === "DONE" ||
@@ -336,7 +304,7 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
   const canDeploySplit =
     isReady &&
     splitPhase === "IDLE" &&
-    node.status === "wallet_ready" &&
+    (node.status === "wallet_ready" || node.status === "active") &&
     !!walletAddress;
 
   const { operatorAllocation, treasuryAllocation } = calculateSplitAllocations(
@@ -354,18 +322,6 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
         repoSpecUrl: node.repoSpecUrl,
       }),
     [node.id, node.slug, node.nodeRepoUrl, node.repoSpecUrl]
-  );
-
-  const activationHandoffPrompt = useMemo(
-    () =>
-      buildActivationHandoffPrompt({
-        nodeId: node.id,
-        nodeSlug: node.slug,
-        nodeRepoUrl: node.nodeRepoUrl,
-        repoSpecUrl: node.repoSpecUrl,
-        activationPrUrl,
-      }),
-    [activationPrUrl, node.id, node.nodeRepoUrl, node.repoSpecUrl, node.slug]
   );
 
   const readNodeRepoSpec = useCallback(async () => {
@@ -585,7 +541,9 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
   }, [node.id, openActivationPr, splitAddress, splitPhase, txHash]);
 
   useEffect(() => {
+    // task.5504: never auto-open an activation PR for an `active` row on page view; it needs a click.
     if (
+      node.status === "active" ||
       !isReady ||
       !node.splitAddress ||
       repoWriteIsDone ||
@@ -597,6 +555,7 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
     void openActivationPr();
   }, [
     isReady,
+    node.status,
     node.splitAddress,
     openActivationPr,
     repoPhase,
@@ -636,7 +595,7 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
   const productionDetail = activationIsReady
     ? "The live node is serving the activated repo-spec."
     : activationPrIsMerged
-      ? "Waiting for production promotion and /version verification."
+      ? "Deploy production from Deployments above."
       : activationPrIsStarted
         ? "Runs after the activation PR lands."
         : "Runs after the activation PR lands.";
@@ -646,7 +605,7 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
     : activationPrIsMerged
       ? "Repo-spec main has the payment rail."
       : activationPrIsStarted
-        ? "Operator is driving the repo-spec PR."
+        ? "The operator merges it when its checks pass."
         : "Starts automatically after the Split deploy.";
 
   const handleReset = () => {
@@ -781,7 +740,8 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
               </p>
             ) : null}
 
-            {node.status === "published" && !node.operatorWalletAddress ? (
+            {(node.status === "published" || node.status === "active") &&
+            !node.operatorWalletAddress ? (
               <NodeWalletCreate
                 nodeId={node.id}
                 slug={node.slug}
@@ -902,22 +862,22 @@ export function PaymentActivationStep({ node }: WizardStepProps): ReactElement {
                 <p className="font-medium">
                   {activationIsReady
                     ? "Payments are live"
-                    : "Final handoff ready"}
+                    : activationPrIsMerged
+                      ? "Activation PR merged. Deploy production from Deployments above."
+                      : "Activation PR opened. The operator merges it when its checks pass."}
                 </p>
-                {!activationIsReady ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => copyText(activationHandoffPrompt, "handoff")}
-                    className="gap-2"
+                {!activationIsReady &&
+                !activationPrIsMerged &&
+                activationPrUrl ? (
+                  <a
+                    href={activationPrUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-primary hover:underline"
                   >
-                    {copied === "handoff" ? (
-                      <CheckCircle className="size-4" />
-                    ) : (
-                      <Clipboard className="size-4" />
-                    )}
-                    {copied === "handoff" ? "Copied" : "Copy agent handoff"}
-                  </Button>
+                    View PR
+                    <ExternalLink className="size-3.5" />
+                  </a>
                 ) : null}
               </div>
             ) : null}

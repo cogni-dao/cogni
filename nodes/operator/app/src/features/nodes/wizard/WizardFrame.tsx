@@ -35,7 +35,7 @@ export function WizardFrame({
   children,
 }: Props): ReactElement {
   return (
-    <div className="mx-auto w-full max-w-2xl overflow-hidden rounded-xl border border-border bg-card">
+    <div className="w-full overflow-hidden rounded-xl border border-border bg-card">
       <div className="flex items-center justify-between gap-3 px-6 pt-5">
         <h2 className="truncate font-bold text-foreground text-xl">{title}</h2>
         <span className="shrink-0 text-muted-foreground text-sm">

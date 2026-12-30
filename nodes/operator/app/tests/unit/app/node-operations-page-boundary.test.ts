@@ -36,7 +36,8 @@ describe("node operations page boundary", () => {
     const deployments = source(
       "features/nodes/deployments/DeploymentEnvironmentMatrix.tsx"
     );
-    expect(page).toContain('status === "active"');
+    // task.5504: no status-driven either/or; Deployments and the setup step both render.
+    expect(page).not.toContain('status === "active"');
     expect(page).toContain("<NodeOperationsDetail");
     expect(page).toContain("deploymentControls=");
     expect(page).toContain("<NodeWizard");

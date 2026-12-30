@@ -411,9 +411,18 @@ describe("POST /api/v1/nodes/[id]/payment-prereqs", () => {
     expect(dbState.patch).toBeUndefined();
   });
 
+  it("active: records the repo-spec wallet + DAO into null columns, no status change (task.5504)", async () => {
+    dbState.current = baseRow({ status: "active" });
+    const { status, body } = await call();
+    expect(status).toBe(200);
+    expect(body.outcome).toBe("recorded");
+    expect(mockFetchFileText).toHaveBeenCalled();
+    expect(dbState.patch).toBeDefined();
+    expect((dbState.patch as Record<string, unknown>).status).toBeUndefined();
+  });
+
   it.each([
     "payments_ready",
-    "active",
   ])("%s: 200 no change without reading git", async (statusValue) => {
     dbState.current = baseRow({ status: statusValue });
     const { status, body } = await call();

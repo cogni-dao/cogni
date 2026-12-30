@@ -207,9 +207,10 @@ async function handleNodeWallet(
     if (node.operatorWalletAddress) {
       return refuse(409, "already_has_wallet", { source: "registry" });
     }
-    if (node.status !== "published") {
+    if (node.status !== "published" && node.status !== "active") {
       return refuse(409, "invalid_state", {
-        reason: "a node wallet can only be created once the node is published",
+        reason:
+          "a node wallet can only be created once the node is published (or active)",
         currentStatus: node.status,
       });
     }
