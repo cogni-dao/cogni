@@ -12,6 +12,7 @@
  */
 
 export {
+  GOVERNANCE_PRUNE_PAUSE_NOTE,
   type GovernanceScheduleConfig,
   type GovernanceScheduleEntry,
   type GovernanceScheduleSyncDeps,

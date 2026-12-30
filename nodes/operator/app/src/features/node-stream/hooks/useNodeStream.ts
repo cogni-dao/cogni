@@ -102,6 +102,7 @@ export function useNodeStream(opts?: {
       "deploy",
       "snapshot",
       "process_health",
+      "node_event_truncated",
     ] as const;
 
     for (const type of knownTypes) {

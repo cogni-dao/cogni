@@ -61,6 +61,7 @@ export const KnowledgeReadOutputSchema = z.object({
   mode: z.enum(["get", "list"]),
   entries: z.array(KnowledgeReadEntrySchema),
   totalFound: z.number(),
+  truncated: z.boolean().optional(),
 });
 export type KnowledgeReadOutput = z.infer<typeof KnowledgeReadOutputSchema>;
 export type KnowledgeReadRedacted = KnowledgeReadOutput;
@@ -68,6 +69,25 @@ export type KnowledgeReadRedacted = KnowledgeReadOutput;
 // ─── Contract ────────────────────────────────────────────────────────────────
 
 export const KNOWLEDGE_READ_NAME = "core__knowledge_read" as const;
+
+/** BOUNDED_RESULTS: max chars of each list entry's content/title/useWhen (bug.5518). */
+export const KNOWLEDGE_READ_LIST_ENTRY_MAX_CHARS = 2_000;
+
+/** BOUNDED_RESULTS: max cumulative chars across returned list entries (bug.5518). */
+export const KNOWLEDGE_READ_LIST_TOTAL_MAX_CHARS = 32_000;
+
+function truncateBounded(
+  text: string,
+  maxChars: number
+): { value: string; truncated: boolean } {
+  if (text.length <= maxChars) {
+    return { value: text, truncated: false };
+  }
+  if (maxChars <= 1) {
+    return { value: text.slice(0, maxChars), truncated: true };
+  }
+  return { value: `${text.slice(0, maxChars - 1)}…`, truncated: true };
+}
 
 export const knowledgeReadContract: ToolContract<
   typeof KNOWLEDGE_READ_NAME,
@@ -85,7 +105,7 @@ export const knowledgeReadContract: ToolContract<
   inputSchema: KnowledgeReadInputSchema,
   outputSchema: KnowledgeReadOutputSchema,
   redact: (output) => output,
-  allowlist: ["mode", "entries", "totalFound"] as const,
+  allowlist: ["mode", "entries", "totalFound", "truncated"] as const,
 };
 
 // ─── Implementation ──────────────────────────────────────────────────────────
@@ -116,10 +136,63 @@ export function createKnowledgeReadImplementation(
         limit: input.limit ?? 20,
         ...(input.includeEdo ? { includeEdo: true } : {}),
       });
+
+      const boundedEntries = [];
+      let totalChars = 0;
+      let anyTruncated = false;
+
+      for (const entry of entries) {
+        const contentRes = truncateBounded(
+          entry.content,
+          KNOWLEDGE_READ_LIST_ENTRY_MAX_CHARS
+        );
+        const titleRes = truncateBounded(
+          entry.title,
+          KNOWLEDGE_READ_LIST_ENTRY_MAX_CHARS
+        );
+        const useWhenRes =
+          typeof entry.useWhen === "string"
+            ? truncateBounded(
+                entry.useWhen,
+                KNOWLEDGE_READ_LIST_ENTRY_MAX_CHARS
+              )
+            : null;
+
+        const entryChars =
+          contentRes.value.length +
+          titleRes.value.length +
+          (useWhenRes ? useWhenRes.value.length : 0);
+
+        if (
+          boundedEntries.length > 0 &&
+          totalChars + entryChars > KNOWLEDGE_READ_LIST_TOTAL_MAX_CHARS
+        ) {
+          anyTruncated = true;
+          break;
+        }
+
+        if (
+          contentRes.truncated ||
+          titleRes.truncated ||
+          useWhenRes?.truncated
+        ) {
+          anyTruncated = true;
+        }
+
+        boundedEntries.push({
+          ...entry,
+          title: titleRes.value,
+          content: contentRes.value,
+          ...(useWhenRes !== null ? { useWhen: useWhenRes.value } : {}),
+        });
+        totalChars += entryChars;
+      }
+
       return {
         mode: "list" as const,
-        entries: entries.map((e) => ({ ...e })),
+        entries: boundedEntries,
         totalFound: entries.length,
+        ...(anyTruncated ? { truncated: true } : {}),
       };
     },
   };

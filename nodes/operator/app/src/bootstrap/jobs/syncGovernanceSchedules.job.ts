@@ -38,6 +38,7 @@ import {
   governanceScheduleId,
   isLegacyGovernanceScheduleId,
   syncGovernanceSchedules,
+  type UpsertGovernanceScheduleRowParams,
 } from "@cogni/scheduler-core";
 import cronParser from "cron-parser";
 import { and, eq } from "drizzle-orm";
@@ -56,6 +57,103 @@ function computeNextRun(cron: string, timezone: string): Date {
     tz: timezone,
   });
   return interval.next().toDate();
+}
+
+export type GovernanceScheduleDb = Pick<
+  ReturnType<typeof getServiceDb>,
+  "select" | "update" | "insert"
+>;
+
+/**
+ * Upsert a governance schedule DB row while preserving any existing `enabled` flag.
+ * New rows start enabled; disabled rows keep `nextRunAt: null` until explicitly resumed.
+ */
+export async function upsertGovernanceScheduleRow(
+  serviceDb: GovernanceScheduleDb,
+  params: UpsertGovernanceScheduleRowParams
+): Promise<string> {
+  const nextRunAt = computeNextRun(params.cron, params.timezone);
+
+  // Scope lookup to system tenant to avoid cross-tenant collisions
+  const existingRows = await serviceDb
+    .select({ id: schedules.id, enabled: schedules.enabled })
+    .from(schedules)
+    .where(
+      and(
+        eq(schedules.ownerUserId, params.ownerUserId),
+        eq(schedules.temporalScheduleId, params.temporalScheduleId)
+      )
+    )
+    .limit(1);
+  const existing = existingRows[0];
+
+  if (existing) {
+    await serviceDb
+      .update(schedules)
+      .set({
+        executionGrantId: params.executionGrantId,
+        input: params.input,
+        cron: params.cron,
+        timezone: params.timezone,
+        nextRunAt: existing.enabled ? nextRunAt : null,
+        updatedAt: new Date(),
+      })
+      .where(eq(schedules.id, existing.id));
+    return existing.id;
+  }
+
+  const [row] = await serviceDb
+    .insert(schedules)
+    .values({
+      temporalScheduleId: params.temporalScheduleId,
+      ownerUserId: params.ownerUserId,
+      executionGrantId: params.executionGrantId,
+      graphId: params.graphId,
+      input: params.input,
+      cron: params.cron,
+      timezone: params.timezone,
+      enabled: true,
+      nextRunAt,
+    })
+    .returning();
+  if (!row) throw new Error("Insert returned no row");
+  return row.id;
+}
+
+/**
+ * Enable a governance schedule DB row and recompute `nextRunAt` from its stored `{ cron, timezone }`.
+ */
+export async function enableGovernanceScheduleRow(
+  serviceDb: GovernanceScheduleDb,
+  temporalScheduleId: string,
+  ownerUserId = COGNI_SYSTEM_PRINCIPAL_USER_ID
+): Promise<void> {
+  const existingRows = await serviceDb
+    .select({
+      id: schedules.id,
+      cron: schedules.cron,
+      timezone: schedules.timezone,
+    })
+    .from(schedules)
+    .where(
+      and(
+        eq(schedules.ownerUserId, ownerUserId),
+        eq(schedules.temporalScheduleId, temporalScheduleId)
+      )
+    )
+    .limit(1);
+  const existing = existingRows[0];
+  if (!existing) return;
+
+  const nextRunAt = computeNextRun(existing.cron, existing.timezone);
+  await serviceDb
+    .update(schedules)
+    .set({
+      enabled: true,
+      nextRunAt,
+      updatedAt: new Date(),
+    })
+    .where(eq(schedules.id, existing.id));
 }
 
 /** "self" = the operator's own charters only; "all" = own charters + every routable node. */
@@ -195,55 +293,8 @@ export async function runGovernanceSchedulesSyncJob(
             return null;
           }
         },
-        upsertGovernanceScheduleRow: async (params) => {
-          const nextRunAt = computeNextRun(params.cron, params.timezone);
-
-          // Scope lookup to system tenant to avoid cross-tenant collisions
-          const existingRows = await serviceDb
-            .select({ id: schedules.id })
-            .from(schedules)
-            .where(
-              and(
-                eq(schedules.ownerUserId, params.ownerUserId),
-                eq(schedules.temporalScheduleId, params.temporalScheduleId)
-              )
-            )
-            .limit(1);
-          const existing = existingRows[0];
-
-          if (existing) {
-            await serviceDb
-              .update(schedules)
-              .set({
-                executionGrantId: params.executionGrantId,
-                input: params.input,
-                cron: params.cron,
-                timezone: params.timezone,
-                enabled: true,
-                nextRunAt,
-                updatedAt: new Date(),
-              })
-              .where(eq(schedules.id, existing.id));
-            return existing.id;
-          }
-
-          const [row] = await serviceDb
-            .insert(schedules)
-            .values({
-              temporalScheduleId: params.temporalScheduleId,
-              ownerUserId: params.ownerUserId,
-              executionGrantId: params.executionGrantId,
-              graphId: params.graphId,
-              input: params.input,
-              cron: params.cron,
-              timezone: params.timezone,
-              enabled: true,
-              nextRunAt,
-            })
-            .returning();
-          if (!row) throw new Error("Insert returned no row");
-          return row.id;
-        },
+        upsertGovernanceScheduleRow: (params) =>
+          upsertGovernanceScheduleRow(serviceDb, params),
         systemUserId: COGNI_SYSTEM_PRINCIPAL_USER_ID,
         nodeId,
         scheduleControl: container.scheduleControl,
@@ -269,6 +320,8 @@ export async function runGovernanceSchedulesSyncJob(
               return all.filter((id) => id === collectSid);
             },
         disableSchedule,
+        enableSchedule: (temporalScheduleId) =>
+          enableGovernanceScheduleRow(serviceDb, temporalScheduleId),
         log,
       });
 

@@ -80,6 +80,7 @@ export {
 } from "./scopes";
 // Services (pure orchestration — no adapters, no I/O beyond ports)
 export {
+  GOVERNANCE_PRUNE_PAUSE_NOTE,
   type GovernanceScheduleConfig,
   type GovernanceScheduleEntry,
   type GovernanceScheduleSyncDeps,

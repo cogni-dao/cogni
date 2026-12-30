@@ -205,6 +205,8 @@ export {
 } from "./tools/knowledge-index";
 export {
   createKnowledgeReadImplementation,
+  KNOWLEDGE_READ_LIST_ENTRY_MAX_CHARS,
+  KNOWLEDGE_READ_LIST_TOTAL_MAX_CHARS,
   KNOWLEDGE_READ_NAME,
   type KnowledgeReadDeps,
   type KnowledgeReadInput,

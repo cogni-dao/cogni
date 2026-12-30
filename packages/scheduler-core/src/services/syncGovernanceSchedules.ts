@@ -86,6 +86,9 @@ const COLLECT_ROUTE = "/api/internal/attribution/collect";
  */
 const PLATFORM_PROVIDER_KEY = "platform";
 
+/** Temporal pause note set by Step 3 Prune so explicit incident pauses stay distinct. */
+export const GOVERNANCE_PRUNE_PAUSE_NOTE = "cogni:governance_sync:pruned";
+
 /** Minimal governance schedule shape (no @/ imports — pure type) */
 export interface GovernanceScheduleEntry {
   charter: string;
@@ -224,6 +227,8 @@ export interface GovernanceScheduleSyncDeps {
   listGovernanceScheduleIds(): Promise<string[]>;
   /** Disable a governance schedule (DB + Temporal) by its Temporal schedule ID */
   disableSchedule(temporalScheduleId: string): Promise<void>;
+  /** Enable a governance schedule DB row (and recompute nextRunAt) by its Temporal schedule ID */
+  enableSchedule?(temporalScheduleId: string): Promise<void>;
   /** Structured logger */
   log: SyncLogger;
 }
@@ -498,6 +503,7 @@ export async function syncGovernanceSchedules(
 
     try {
       await scheduleControl.createSchedule(desiredParams);
+      await deps.enableSchedule?.(scheduleId);
       result.created.push(scheduleId);
       log.info(
         { scheduleId, cron: schedule.cron },
@@ -512,6 +518,9 @@ export async function syncGovernanceSchedules(
           result.skipped.push(scheduleId);
           continue;
         }
+
+        const isAutoPrunedPause =
+          desc.isPaused && desc.pauseNote === GOVERNANCE_PRUNE_PAUSE_NOTE;
 
         const configChanged = scheduleConfigChanged(
           desc,
@@ -535,18 +544,45 @@ export async function syncGovernanceSchedules(
         if (configChanged || linkDrift || cronDrift) {
           await scheduleControl.updateSchedule(scheduleId, desiredParams);
           if (desc.isPaused) {
-            await scheduleControl.resumeSchedule(scheduleId);
+            if (isAutoPrunedPause) {
+              await scheduleControl.resumeSchedule(scheduleId);
+              await deps.enableSchedule?.(scheduleId);
+              result.updated.push(scheduleId);
+            } else {
+              await deps.disableSchedule(scheduleId);
+              result.updated.push(scheduleId);
+              result.paused.push(scheduleId);
+            }
+          } else {
+            await deps.enableSchedule?.(scheduleId);
+            result.updated.push(scheduleId);
           }
-          result.updated.push(scheduleId);
           log.info(
-            { scheduleId, configChanged, linkDrift, cronDrift },
+            {
+              scheduleId,
+              configChanged,
+              linkDrift,
+              cronDrift,
+              explicitPausePreserved: desc.isPaused && !isAutoPrunedPause,
+            },
             "Updated governance schedule (drift detected)"
           );
         } else if (desc.isPaused) {
-          await scheduleControl.resumeSchedule(scheduleId);
-          result.resumed.push(scheduleId);
-          log.info({ scheduleId }, "Resumed governance schedule");
+          if (isAutoPrunedPause) {
+            await scheduleControl.resumeSchedule(scheduleId);
+            await deps.enableSchedule?.(scheduleId);
+            result.resumed.push(scheduleId);
+            log.info({ scheduleId }, "Resumed governance schedule");
+          } else {
+            await deps.disableSchedule(scheduleId);
+            result.paused.push(scheduleId);
+            log.info(
+              { scheduleId, pauseNote: desc.pauseNote ?? null },
+              "Preserving explicit pause on governance schedule"
+            );
+          }
         } else {
+          await deps.enableSchedule?.(scheduleId);
           result.skipped.push(scheduleId);
           log.info({ scheduleId }, "Governance schedule up to date, skipping");
         }
@@ -561,11 +597,22 @@ export async function syncGovernanceSchedules(
   for (const existingId of allGovernanceIds) {
     if (!configScheduleIds.has(existingId)) {
       try {
-        await scheduleControl.pauseSchedule(existingId);
+        const desc = await scheduleControl.describeSchedule(existingId);
+        if (!desc?.isPaused || desc.pauseNote === GOVERNANCE_PRUNE_PAUSE_NOTE) {
+          await scheduleControl.pauseSchedule(
+            existingId,
+            GOVERNANCE_PRUNE_PAUSE_NOTE
+          );
+        }
         await deps.disableSchedule(existingId);
         result.paused.push(existingId);
         log.warn(
-          { scheduleId: existingId },
+          {
+            scheduleId: existingId,
+            preservedExplicitPause:
+              Boolean(desc?.isPaused) &&
+              desc?.pauseNote !== GOVERNANCE_PRUNE_PAUSE_NOTE,
+          },
           "Paused governance schedule (removed from repo-spec)"
         );
       } catch (error) {

@@ -22,6 +22,9 @@ export const NODE_STREAM_MAXLEN = 2_000;
 /** Default block timeout in ms for XREAD. */
 export const NODE_STREAM_BLOCK_MS = 5_000;
 
+/** Default maximum serialized UTF-8 byte size for a single node stream event. */
+export const NODE_STREAM_MAX_EVENT_BYTES = 32_768;
+
 /** A single entry in a node stream. */
 export interface NodeStreamEntry<T extends NodeEventBase = NodeEventBase> {
   /** Redis stream entry ID (e.g. "1710000000000-0"). */
