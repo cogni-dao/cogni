@@ -33,7 +33,7 @@
   "dependencies": {
     "@cogni/attribution-ledger": "workspace:*",
     "@cogni/ingestion-core": "workspace:*",
-    "@cogni-dao/knowledge-store": "https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.45.2/cogni-dao-knowledge-store-0.45.2.tgz",
+    "@cogni-dao/knowledge-store": "https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.46.0/cogni-dao-knowledge-store-0.46.0.tgz",
     "@cogni/node-contracts": "workspace:*",
     "@cogni/repo-spec": "workspace:*",
     "@temporalio/workflow": "^1.11.7",
