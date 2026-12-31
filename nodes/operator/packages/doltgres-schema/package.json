@@ -37,8 +37,8 @@
   },
   "dependencies": {
     "@cogni-dao/knowledge-base": "https://github.com/cogni-dao/node-template/releases/download/knowledge-base-v0.8.0/cogni-dao-knowledge-base-0.8.0.tgz",
-    "@cogni/knowledge-store": "https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.45.2/cogni-dao-knowledge-store-0.45.2.tgz",
-    "@cogni-dao/knowledge-store": "https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.45.2/cogni-dao-knowledge-store-0.45.2.tgz",
+    "@cogni/knowledge-store": "https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.46.0/cogni-dao-knowledge-store-0.46.0.tgz",
+    "@cogni-dao/knowledge-store": "https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.46.0/cogni-dao-knowledge-store-0.46.0.tgz",
     "drizzle-orm": "^0.44.7"
   },
   "devDependencies": {

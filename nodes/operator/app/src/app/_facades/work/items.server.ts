@@ -427,7 +427,7 @@ function mapStoreError(e: unknown): unknown {
   return e;
 }
 
-const toDto = toWorkItemDto;
+const toDto = (item: WorkItem) => toWorkItemDto(item);
 
 /**
  * MOVES_READ_AT_READ_TIME: add each move's baseline, current reading and verdict to a

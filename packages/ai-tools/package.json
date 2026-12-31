@@ -27,8 +27,8 @@
     "@cogni/ai-core": "workspace:*",
     "@types/json-schema": "^7.0.15",
     "zod": "^4.1.12",
-    "@cogni-dao/knowledge-store": "https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.45.2/cogni-dao-knowledge-store-0.45.2.tgz",
-    "@cogni/work-items": "https://github.com/cogni-dao/node-template/releases/download/work-items-v0.45.2/cogni-dao-work-items-0.45.2.tgz"
+    "@cogni-dao/knowledge-store": "https://github.com/cogni-dao/node-template/releases/download/knowledge-store-v0.46.0/cogni-dao-knowledge-store-0.46.0.tgz",
+    "@cogni/work-items": "https://github.com/cogni-dao/node-template/releases/download/work-items-v0.46.0/cogni-dao-work-items-0.46.0.tgz"
   },
   "devDependencies": {
     "tsup": "^8.5.1",
