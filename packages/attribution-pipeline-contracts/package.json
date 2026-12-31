@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "@cogni/attribution-ledger": "workspace:*",
-    "zod": "^4.1.12"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "tsup": "^8.5.1",
