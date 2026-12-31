@@ -146,14 +146,14 @@ export function NodeAccess({ nodeId, requests }: Props): ReactElement {
   const isEmpty = pending.length === 0 && approved.length === 0;
 
   return (
-    <SectionCard title="Agents" className="mt-4 w-full">
+    <SectionCard title="Access" className="w-full">
       <p className="text-muted-foreground text-sm">
         Approve external agents to act on this node. Each row shows the exact
         capabilities the agent's role grants.
       </p>
 
       {isEmpty ? (
-        <p className="text-muted-foreground text-sm">No access requests yet.</p>
+        <p className="text-muted-foreground text-sm">No grants yet.</p>
       ) : null}
 
       {pending.length > 0 ? (

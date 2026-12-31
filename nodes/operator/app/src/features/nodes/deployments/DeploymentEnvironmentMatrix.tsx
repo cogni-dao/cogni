@@ -93,12 +93,15 @@ function EnvironmentStatus({ row }: { row: DeploymentEnvironmentRow }) {
 export function DeploymentEnvironmentMatrix({
   rows,
   showCompute = false,
+  emptyLabel = "Not deployed",
 }: {
   readonly rows: readonly DeploymentEnvironmentRow[];
   readonly showCompute?: boolean;
+  /** Shown when no lane exists to list. */
+  readonly emptyLabel?: string;
 }): ReactElement {
   if (rows.length === 0) {
-    return <p className="text-muted-foreground text-sm">Not deployed</p>;
+    return <p className="text-muted-foreground text-sm">{emptyLabel}</p>;
   }
 
   const showActions = rows.some((row) => row.action !== undefined);

@@ -42,6 +42,18 @@ export function specNamesOperatorWallet(spec: string): boolean {
   return readSpecOperatorWalletAddress(spec) !== null;
 }
 
+/** The top-level `node_id` the spec names, or null when absent or unparseable (tolerant: no schema check). */
+export function readSpecNodeId(spec: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(spec);
+  } catch {
+    return null;
+  }
+  const nodeId = asRecord(parsed)?.node_id;
+  return typeof nodeId === "string" && nodeId.trim() !== "" ? nodeId : null;
+}
+
 /** Top-level `operator_wallet:` line plus its indented continuation lines. */
 const OPERATOR_WALLET_BLOCK = /(^|\n)operator_wallet:[^\n]*(?:\n[ \t]+[^\n]*)*/;
 

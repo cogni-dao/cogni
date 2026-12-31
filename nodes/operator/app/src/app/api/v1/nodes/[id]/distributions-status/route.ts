@@ -19,6 +19,8 @@
  *     link "merge to persist" (the toks3 revert-to-baseline bug).
  *   - READ_ONLY: never writes to GitHub or Postgres.
  *   - OWNER_OR_DEVELOPER: node owner session OR `node.flight` (mirror of activate-distributions).
+ *   - SPEC_FACTS_NOT_STATUS (task.5504): reads the node's repo-spec through the shared locator
+ *     `resolveNodeSpecLocation`; token + DAO come from the row when set, else from the spec's governance block.
  * Side-effects: IO (GitHub REST reads, Postgres node lookup)
  * Links: src/app/api/v1/nodes/[id]/activate-distributions/route.ts,
  *   src/adapters/server/vcs/github-repo-write.ts (getDistributionActivationStatus),
@@ -27,6 +29,7 @@
  * @public
  */
 
+import { parseRepoSpec } from "@cogni/repo-spec";
 import { NextResponse } from "next/server";
 import { type Address, getAddress } from "viem";
 import { parse as parseYaml } from "yaml";
@@ -37,6 +40,12 @@ import { createNodeRepoWriter } from "@/bootstrap/capabilities/node-repo-write";
 import { resolveServiceDb } from "@/bootstrap/container";
 import { withRootSpan } from "@/bootstrap/otel";
 import { nodeIdOrSlug } from "@/features/nodes/node-lookup";
+import {
+  deriveSetupFacts,
+  isRootSpecLocation,
+  resolveNodeSpecLocation,
+  specReadFromText,
+} from "@/features/nodes/setup-facts";
 import { nodes } from "@/shared/db/nodes";
 import { serverEnv } from "@/shared/env";
 import { createRequestContext, makeLogger } from "@/shared/observability";
@@ -124,17 +133,6 @@ async function handleDistributionsStatus(
       { status: 503 }
     );
   }
-  const mintOwner = env.NODE_MINT_OWNER;
-  if (!mintOwner) {
-    return NextResponse.json(
-      {
-        error: "operator not configured for node minting",
-        reason: "NODE_MINT_OWNER required (env-scoped node-repo owner)",
-      },
-      { status: 503 }
-    );
-  }
-
   const db = resolveServiceDb();
   const existing = await db
     .select()
@@ -165,16 +163,24 @@ async function handleDistributionsStatus(
     }
   }
 
-  // The activation record binds the node token + DAO (emissions holder). Without those the record
-  // check has nothing to verify against — the card degrades to its metadata-only surface.
-  const tokenAddress = checksummedAddress(node.tokenAddress ?? "");
-  const daoAddress = checksummedAddress(node.daoAddress ?? "");
-  if (!tokenAddress || !daoAddress) {
+  // The SAME locator every setup route and the node page use (task.5504). The status writer reads the
+  // repo-root spec, so a spec under a path prefix (an in-repo node) has no distribution record to read.
+  const location = resolveNodeSpecLocation(node, env.NODE_MINT_OWNER);
+  if (!location) {
     return NextResponse.json(
       {
-        error: "node missing token or DAO for distribution status",
-        hasTokenAddress: tokenAddress !== null,
-        hasDaoAddress: daoAddress !== null,
+        error: "operator not configured for node minting",
+        reason: "NODE_MINT_OWNER required (env-scoped node-repo owner)",
+      },
+      { status: 503 }
+    );
+  }
+  if (!isRootSpecLocation(location)) {
+    return NextResponse.json(
+      {
+        error: "unsupported_repo_spec_path",
+        reason:
+          "distribution status reads the repo-root .cogni/repo-spec.yaml; this node's spec lives under a path prefix",
       },
       { status: 409 }
     );
@@ -182,9 +188,38 @@ async function handleDistributionsStatus(
 
   try {
     const writer = createNodeRepoWriter(env);
+    const mainSpec = await writer.fetchFileText({
+      owner: location.owner,
+      repo: location.repo,
+      path: location.path,
+      ref: "main",
+    });
+
+    // The activation record binds the node token + DAO (emissions holder): the row's value when set, else
+    // the repo-spec's governance block (SPEC_FACTS_NOT_STATUS, task.5504). Without those the record check
+    // has nothing to verify against — the card degrades to its metadata-only surface.
+    const facts = deriveSetupFacts(
+      mainSpec === null
+        ? { kind: "absent", reason: "no_file" }
+        : specReadFromText(mainSpec, parseRepoSpec),
+      node
+    );
+    const tokenAddress = checksummedAddress(facts.tokenAddress ?? "");
+    const daoAddress = checksummedAddress(facts.daoAddress ?? "");
+    if (!tokenAddress || !daoAddress) {
+      return NextResponse.json(
+        {
+          error: "node missing token or DAO for distribution status",
+          hasTokenAddress: tokenAddress !== null,
+          hasDaoAddress: daoAddress !== null,
+        },
+        { status: 409 }
+      );
+    }
+
     const status = await writer.getDistributionActivationStatus({
-      owner: mintOwner,
-      repo: node.slug,
+      owner: location.owner,
+      repo: location.repo,
       slug: node.slug,
       tokenAddress,
       emissionsHolderAddress: daoAddress,
@@ -194,20 +229,14 @@ async function handleDistributionsStatus(
     // writer's activation-branch convention (`cogni-operator/activate-distributions-<slug>`) — the
     // one place outside the writer that names it; if the writer ever exposes the PR head ref on
     // DistributionActivationStatus, read it from there instead.
-    const mainSpec = await writer.fetchFileText({
-      owner: mintOwner,
-      repo: node.slug,
-      path: ".cogni/repo-spec.yaml",
-      ref: "main",
-    });
     const recordedDistributorAddress = readSpecDistributorAddress(mainSpec);
 
     let pendingDistributorAddress: Address | null = null;
     if (status.activationPr?.state === "open") {
       const branchSpec = await writer.fetchFileText({
-        owner: mintOwner,
-        repo: node.slug,
-        path: ".cogni/repo-spec.yaml",
+        owner: location.owner,
+        repo: location.repo,
+        path: location.path,
         ref: `cogni-operator/activate-distributions-${node.slug}`,
       });
       pendingDistributorAddress = readSpecDistributorAddress(branchSpec);

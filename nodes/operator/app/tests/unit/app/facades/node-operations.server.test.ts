@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
     daoAddress: null;
     chainId: null;
     deployEnvs: string[];
+    repoSpecPath: string | null;
     createdAt: Date;
   }>,
 }));
@@ -66,7 +67,10 @@ vi.mock("@/shared/env", () => ({
   }),
 }));
 
-import { listAccessibleNodeOperations } from "@/app/_facades/nodes/operations.server";
+import {
+  listAccessibleNodeOperations,
+  readAccessibleNodeOperation,
+} from "@/app/_facades/nodes/operations.server";
 
 function cost(nodeId: string) {
   return {
@@ -116,6 +120,7 @@ describe("listAccessibleNodeOperations", () => {
         daoAddress: null,
         chainId: null,
         deployEnvs: ["production"],
+        repoSpecPath: ".cogni/repo-spec.yaml",
         createdAt: new Date("2026-09-15T00:00:00.000Z"),
       },
     ];
@@ -160,6 +165,65 @@ describe("listAccessibleNodeOperations", () => {
     });
   });
 
+  // SPEC_FACTS_NOT_STATUS (task.5504): the formation status gates nothing; the catalog projection does.
+  it("reads the declared lanes of a published node, whatever its formation status", async () => {
+    state.owned = [
+      {
+        id: NODE_A,
+        slug: "alpha",
+        status: "published",
+        daoAddress: null,
+        chainId: null,
+        deployEnvs: ["production"],
+        repoSpecPath: ".cogni/repo-spec.yaml",
+        createdAt: new Date("2026-09-15T00:00:00.000Z"),
+      },
+    ];
+    reportByNodeIds.mockResolvedValue([]);
+
+    const node = await readAccessibleNodeOperation("user-a", NODE_A);
+
+    expect(getDeployState).toHaveBeenCalledWith({
+      env: "production",
+      node: "alpha",
+    });
+    expect(node?.modules.deployment).toMatchObject({
+      state: "available",
+      status: "healthy",
+    });
+  });
+
+  it("declares no lane for a row the catalog has not projected (the column default is not a declaration)", async () => {
+    state.owned = [
+      {
+        id: NODE_A,
+        slug: "alpha",
+        status: "active",
+        daoAddress: null,
+        chainId: null,
+        deployEnvs: ["candidate-a"],
+        repoSpecPath: null,
+        createdAt: new Date("2026-09-15T00:00:00.000Z"),
+      },
+    ];
+    reportByNodeIds.mockResolvedValue([]);
+
+    const node = await readAccessibleNodeOperation("user-a", NODE_A);
+
+    expect(getDeployState).not.toHaveBeenCalled();
+    expect(node?.modules.deployment).toMatchObject({
+      state: "available",
+      status: "setting_up",
+      environments: [],
+    });
+  });
+
+  it("returns null when the owner has no such node", async () => {
+    await expect(
+      readAccessibleNodeOperation("user-a", NODE_B)
+    ).resolves.toBeNull();
+  });
+
   it("short-circuits all cost and catalog reads when the principal has no nodes", async () => {
     await expect(listAccessibleNodeOperations("user-empty")).resolves.toEqual({
       nodes: [],
@@ -179,6 +243,7 @@ describe("listAccessibleNodeOperations", () => {
         daoAddress: null,
         chainId: null,
         deployEnvs: ["production"],
+        repoSpecPath: ".cogni/repo-spec.yaml",
         createdAt: new Date("2026-09-15T00:00:00.000Z"),
       },
     ];

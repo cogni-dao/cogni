@@ -36,10 +36,15 @@ describe("node operations page boundary", () => {
     const deployments = source(
       "features/nodes/deployments/DeploymentEnvironmentMatrix.tsx"
     );
-    expect(page).toContain('status === "active"');
+    // task.5504: every node shows the same panels; no status either/or picks between them.
+    expect(page).not.toContain('status === "active"');
+    expect(page).not.toContain("<NodeWizard");
+    expect(page).not.toContain("getDeployState");
     expect(page).toContain("<NodeOperationsDetail");
     expect(page).toContain("deploymentControls=");
-    expect(page).toContain("<NodeWizard");
+    expect(page).toContain("<NodeSetupPanel");
+    expect(page).toContain("<NodeAccess");
+    expect(page.match(/<Suspense/g)).toHaveLength(3);
     expect(page).not.toContain("Manage node");
     expect(page).not.toContain("<details");
     expect(operations).toContain("<DeploymentEnvironmentMatrix");
@@ -55,11 +60,24 @@ describe("node operations page boundary", () => {
     const distributions = source("features/nodes/DistributionsCard.client.tsx");
     const danger = source("features/nodes/ResetDaoDangerZone.client.tsx");
 
-    expect(page).toContain('className={operationsNode ? "max-w-6xl" : ""}');
-    expect(page).toContain('className="mt-6 w-full space-y-4"');
+    expect(page).toContain('<PageContainer maxWidth="3xl">');
+    expect(page).not.toContain("max-w-6xl");
     for (const card of [access, distributions, danger]) {
       expect(card).not.toContain("max-w-2xl");
       expect(card).not.toContain("max-w-3xl");
+    }
+  });
+
+  it("gates setup on repo-spec facts, never on the node status", () => {
+    const setupFiles = [
+      "features/nodes/setup/NodeSetupPanel.tsx",
+      "features/nodes/wizard/steps/PaymentActivationStep.client.tsx",
+      "app/_facades/nodes/operations.server.ts",
+    ];
+    for (const file of setupFiles) {
+      expect(source(file)).not.toMatch(
+        /node\.status|row\.status !==|status === "(active|published|wallet_ready)"/
+      );
     }
   });
 

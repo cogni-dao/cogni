@@ -116,7 +116,7 @@ describe("NodeWalletCreate", () => {
     const storageSet = vi.spyOn(Storage.prototype, "setItem");
     const { container } = renderControl();
 
-    fireEvent.click(screen.getByRole("button", { name: "Create node wallet" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create wallet" }));
     const input = await waitFor(() => {
       const el = container.querySelector('input[type="file"]');
       if (!el) throw new Error("file input not shown yet");
@@ -191,7 +191,7 @@ describe("NodeWalletCreate", () => {
 
   it("refuses to create when the loaded file is a different key", async () => {
     const { container } = renderControl();
-    fireEvent.click(screen.getByRole("button", { name: "Create node wallet" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create wallet" }));
     const input = await waitFor(() => {
       const el = container.querySelector('input[type="file"]');
       if (!el) throw new Error("file input not shown yet");
